@@ -164,7 +164,8 @@ class CallbackEndpointTest {
 
     /** The callback endpoint over {@code exchange} and {@code binding}, sharing the fixture's widening. */
     private CallbackEndpoint endpoint(CodeExchange exchange, SessionBinding binding) {
-        return new CallbackEndpoint(exchange, pendingStore, bindingCodec, binding, SESSION_TTL, sessionWidening);
+        return new CallbackEndpoint(exchange, pendingStore, bindingCodec, binding, SESSION_TTL, sessionWidening,
+                new StepUpCompletionPage(GATEWAY_ORIGIN));
     }
 
     /** The {@code name=value} request-cookie pair of a {@code Set-Cookie} header value. */
@@ -1042,11 +1043,22 @@ class CallbackEndpointTest {
             sessionCookie = cookiePair(bound.setCookieHeaders().getFirst());
         }
 
-        /** Stores a widening pending record for {@code sub} and remembers its binding cookie and state. */
+        /**
+         * Stores a scope-widening pending record for {@code sub} with the navigation landing and remembers
+         * its binding cookie and state.
+         */
         private void pendWidening(String sub, PendingAuthorizationRecord.Widening.Attempt attempt) {
+            pendWidening(sub, attempt, PendingAuthorizationRecord.Widening.Landing.NAVIGATION,
+                    PendingAuthorizationRecord.Widening.Purpose.SCOPE);
+        }
+
+        /** As {@link #pendWidening(String, PendingAuthorizationRecord.Widening.Attempt)}, with its landing and purpose. */
+        private void pendWidening(String sub, PendingAuthorizationRecord.Widening.Attempt attempt,
+                PendingAuthorizationRecord.Widening.Landing landing, PendingAuthorizationRecord.Widening.Purpose purpose) {
             FlowContext flow = FlowContext.create(CALLBACK_URI);
             PendingAuthorizationRecord pending = PendingAuthorizationRecord.createWidening(flow, WIDEN_RETURN_URL,
-                    WIDENING_REQUEST, sub, attempt, QUOTA_KEY, T0);
+                    WIDENING_REQUEST, new PendingAuthorizationRecord.Widening(sub, attempt, landing, purpose), QUOTA_KEY,
+                    T0);
             pendingStore.store(pending, T0);
             wideningState = flow.state();
             wideningBindingCookie = cookiePair(bindingCodec.toSetCookieHeader(pending.id()));
@@ -1177,7 +1189,7 @@ class CallbackEndpointTest {
                     return new AuthorizationCodeFlow.AuthorizationRedirect(WIDENING_AUTHORIZATION_URL, context);
                 }, saturated, bindingCodec, GATEWAY_ORIGIN, RETURN_URL, Clock.fixed(T0, ZoneOffset.UTC));
                 CallbackEndpoint refusing = new CallbackEndpoint(successfulExchange(), pendingStore, bindingCodec,
-                        sessionBinding, SESSION_TTL, refusingWidening);
+                        sessionBinding, SESSION_TTL, refusingWidening, new StepUpCompletionPage(GATEWAY_ORIGIN));
                 String query = "error=login_required&state=" + wideningState;
                 String cookies = requestCookies();
 
@@ -1207,7 +1219,7 @@ class CallbackEndpointTest {
                     throw pushRefused;
                 }, pendingStore, bindingCodec, GATEWAY_ORIGIN, RETURN_URL, Clock.fixed(T0, ZoneOffset.UTC));
                 CallbackEndpoint refusing = new CallbackEndpoint(successfulExchange(), pendingStore, bindingCodec,
-                        sessionBinding, SESSION_TTL, refusingWidening);
+                        sessionBinding, SESSION_TTL, refusingWidening, new StepUpCompletionPage(GATEWAY_ORIGIN));
                 String query = "error=login_required&state=" + wideningState;
                 String cookies = requestCookies();
                 int pendingBefore = pendingStore.size();
@@ -1347,6 +1359,80 @@ class CallbackEndpointTest {
                         () -> assertEquals(WIDENING_REQUEST, merged.grantedScopes(), "S is the granted scope"));
                 LogAsserts.assertSingleLogMessagePresent(TestLogLevel.INFO,
                         BffLogMessages.INFO.SESSION_WIDENED.format("orders:read"));
+            }
+
+            @Test
+            @DisplayName("Should answer an opener widening's grant with the completed page, never a redirect")
+            void shouldAnswerTheCompletionPageForAnOpenerWidening() {
+                bindLive(sessionBinding);
+                pendWidening(SUBJECT, PendingAuthorizationRecord.Widening.Attempt.SILENT,
+                        PendingAuthorizationRecord.Widening.Landing.OPENER,
+                        PendingAuthorizationRecord.Widening.Purpose.SCOPE);
+
+                CallbackOutcome outcome = endpoint(fullGrant(), sessionBinding)
+                        .handle("code=widen-code&state=" + wideningState, requestCookies(), QUOTA_KEY, CALLBACK_AT);
+
+                assertAll("the completion page with the merge's cookies",
+                        () -> assertEquals(200, outcome.status()),
+                        () -> assertFalse(outcome.isRedirect(), "the refused API URL is never redirected to"),
+                        () -> assertNull(outcome.location()),
+                        () -> assertNotNull(outcome.body()),
+                        () -> assertTrue(outcome.body().contains("\"outcome\": \"completed\""), outcome.body()),
+                        () -> assertEquals("text/html; charset=utf-8", outcome.headers().get("Content-Type")),
+                        () -> assertTrue(outcome.headers().get("Content-Security-Policy")
+                                .contains("frame-ancestors 'self'")),
+                        () -> assertEquals(2, outcome.setCookieHeaders().size(),
+                                "the re-issued session cookie + the binding clear, exactly as the redirect carries"),
+                        () -> assertEquals(bindingCodec.toClearingSetCookieHeader(), outcome.setCookieHeaders().get(1)));
+                followReissuedCookie(outcome);
+                SessionRecord merged = resolveServerSession();
+                assertAll("merged into the live session",
+                        () -> assertEquals(live.sessionId(), merged.sessionId(), "the same session, never a new one"),
+                        () -> assertEquals(WIDENING_REQUEST, merged.activeScopes()),
+                        () -> assertEquals(LIVE_AUTH_TIME, merged.authTime(), "a scope widening keeps auth_time"));
+            }
+
+            @Test
+            @DisplayName("Should merge an RFC 9470 step-up into the live session, taking the new acr and auth_time")
+            void shouldMergeAnAuthenticationStepUp() {
+                bindLive(sessionBinding);
+                pendWidening(SUBJECT, PendingAuthorizationRecord.Widening.Attempt.INTERACTIVE,
+                        PendingAuthorizationRecord.Widening.Landing.OPENER,
+                        PendingAuthorizationRecord.Widening.Purpose.AUTHENTICATION);
+
+                CallbackOutcome outcome = endpoint(fullGrant(), sessionBinding)
+                        .handle("code=widen-code&state=" + wideningState, requestCookies(), QUOTA_KEY, CALLBACK_AT);
+
+                assertEquals(200, outcome.status(), "the step-up lands on the completion page");
+                assertTrue(outcome.body().contains("\"outcome\": \"completed\""), outcome.body());
+                followReissuedCookie(outcome);
+                SessionRecord merged = resolveServerSession();
+                assertAll("a stronger authentication strengthens the session it belongs to",
+                        () -> assertEquals(live.sessionId(), merged.sessionId(), "the same session id"),
+                        () -> assertEquals(1, sessionStore.size(), "no second session"),
+                        () -> assertEquals(SUBJECT, merged.sub()),
+                        () -> assertEquals(WIDENED_ACR, merged.acr(), "the new acr is taken"),
+                        () -> assertEquals(Instant.ofEpochSecond(1790000000L), merged.authTime(),
+                                "the new ID token's auth_time is taken"),
+                        () -> assertEquals(WIDENED_ACCESS_TOKEN, merged.accessToken()),
+                        () -> assertEquals(live.expiresAt(), merged.expiresAt(), "the absolute expiry is unchanged"));
+            }
+
+            @Test
+            @DisplayName("Should refuse an RFC 9470 step-up grant for another subject, keeping the session")
+            void shouldRefuseAnAuthenticationStepUpForAnotherSubject() {
+                bindLive(sessionBinding);
+                pendWidening(SUBJECT, PendingAuthorizationRecord.Widening.Attempt.INTERACTIVE,
+                        PendingAuthorizationRecord.Widening.Landing.OPENER,
+                        PendingAuthorizationRecord.Widening.Purpose.AUTHENTICATION);
+
+                CodeExchange foreignGrant = grant(OTHER_SUBJECT, ClaimValue.forPlainString("openid profile orders:read"));
+
+                CallbackOutcome outcome = endpoint(foreignGrant, sessionBinding)
+                        .handle("code=widen-code&state=" + wideningState, requestCookies(), QUOTA_KEY, CALLBACK_AT);
+
+                assertRefused(outcome);
+                assertEquals(live, resolveServerSession(), "the subject is re-checked; the live session is unchanged");
             }
 
             @Test

@@ -1918,7 +1918,7 @@ class TokenRefreshCoordinatorTest {
                         ? SessionAuthenticationStage.RefreshResult.noSession()
                         : SessionAuthenticationStage.RefreshResult.mediate(new SessionBinding.BoundSession(
                         Objects.requireNonNullElse(raced.session(), session), raced.setCookieHeaders()));
-            }, Clock.fixed(NOW, ZoneOffset.UTC));
+            }, "/auth/step-up", Clock.fixed(NOW, ZoneOffset.UTC));
 
             UpstreamDecision decision = upstreamLeg.decide(ConfigFixtures.route("orders", "/orders")
                             .upstream(new ResolvedUpstream("https", "orders.example", 443, "")).build(),

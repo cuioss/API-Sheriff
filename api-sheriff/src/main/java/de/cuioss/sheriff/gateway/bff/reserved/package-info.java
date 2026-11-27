@@ -35,7 +35,8 @@
  *       defence), resolves the browser-bound pending-authorization record, and drives the engine's
  *       code exchange and token validation. A login callback creates the session; a widening
  *       callback merges the grant into the live session. Both redirect to the recorded return
- *       URL.</li>
+ *       URL, except a widening with the {@code OPENER} landing, which answers the completion page
+ *       instead of redirecting.</li>
  *   <li>{@link de.cuioss.sheriff.gateway.bff.reserved.LogoutEndpoint} serves RP-initiated logout
  *       and its return leg.</li>
  *   <li>{@link de.cuioss.sheriff.gateway.bff.reserved.BackchannelLogoutEndpoint} receives the
@@ -45,7 +46,13 @@
  *   <li>{@link de.cuioss.sheriff.gateway.bff.reserved.LoginInitiationEndpoint} starts a login for a
  *       browser that asks for one.</li>
  *   <li>{@link de.cuioss.sheriff.gateway.bff.reserved.StepUpEndpoint} starts the widening of a live
- *       session for a browser sent to a session route's {@code step_up_url}.</li>
+ *       session for a browser sent to a session route's {@code step_up_url}. Its second,
+ *       upstream-signalled trigger starts a widening or an RFC 9470 step-up of the live session for a
+ *       browser sent to the {@code step_up_url} of an upstream's challenge, behind a same-origin
+ *       navigation proof.</li>
+ *   <li>{@link de.cuioss.sheriff.gateway.bff.reserved.StepUpCompletionPage} renders the nonce-CSP page
+ *       an upstream-signalled step-up lands on, which reports {@code completed} or {@code refused} to
+ *       the window that opened it.</li>
  *   <li>{@link de.cuioss.sheriff.gateway.bff.reserved.ClientJwksEndpoint} publishes the
  *       client-authentication public key the identity provider verifies the gateway's
  *       {@code private_key_jwt} client assertion with; with a client secret configured it answers

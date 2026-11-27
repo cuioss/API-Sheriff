@@ -663,7 +663,7 @@ class GatewayEdgeGatewayCookieTest {
             // Same-origin proof on every dispatch, so the logout leg ends the session and answers its 302.
             return runtime.dispatch(kind, new BffRuntime.ReservedHttpRequest("", cookie, null,
                     new CsrfDefence.FetchMetadata("same-origin", "navigate", "document", null), null,
-                    "/home", null, null, method, "192.0.2.10"), now);
+                    "/home", null, null, null, method, "192.0.2.10"), now);
         }
 
         @ParameterizedTest(name = "{0} without a session")

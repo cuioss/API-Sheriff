@@ -21,8 +21,11 @@ import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -163,8 +166,9 @@ import org.jspecify.annotations.Nullable;
  *       widening sought beyond the session's granted set ({@code 403} otherwise, so a narrower grant
  *       can never send the browser round the widening again). The grant is then merged into the
  *       <em>live</em> session, which keeps its {@code sessionId}, {@code sessionNonce},
- *       {@code expiresAt} and {@code authTime}, takes the new access, refresh and ID tokens and the
- *       new {@code acr}, and sets both {@code A} and {@code S} to the granted scope. It is written
+ *       {@code expiresAt} and — unless the record is an RFC 9470 step-up, see below — {@code authTime},
+ *       takes the new access, refresh and ID tokens and the new {@code acr}, and sets both {@code A}
+ *       and {@code S} to the granted scope. It is written
  *       through {@link SessionBinding#persistReissuingCookie} — the updating write that also
  *       re-issues the cookie value the browser holds and, like {@code persist}, never creates a
  *       session — and the browser is redirected to the recorded return URL with the cookies that
@@ -173,6 +177,22 @@ import org.jspecify.annotations.Nullable;
  *       (see below). A write the binding cannot hold answers {@code 500}, like a bind failure on
  *       login.</li>
  * </ul>
+ * <strong>The landing of a widening.</strong> A widening record carries a
+ * {@linkplain PendingAuthorizationRecord.Widening.Landing landing}. A
+ * {@link PendingAuthorizationRecord.Widening.Landing#NAVIGATION NAVIGATION} widening — the re-drive of a
+ * navigation to a session route — is answered the {@code 302} to the recorded return URL described above.
+ * An {@link PendingAuthorizationRecord.Widening.Landing#OPENER OPENER} widening — started by the step-up
+ * endpoint for an upstream's challenge — is answered the {@link StepUpCompletionPage completion page}
+ * with the {@code completed} outcome instead, a {@code 200} carrying the same cookies the redirect would
+ * have carried; it never redirects to the API URL the upstream refused.
+ * <p>
+ * <strong>An RFC 9470 step-up merges like a widening.</strong> A widening record of purpose
+ * {@link PendingAuthorizationRecord.Widening.Purpose#AUTHENTICATION AUTHENTICATION} is the re-drive of the
+ * step-up coordinator. Its callback is checked and merged exactly as a scope widening is — the same
+ * subject checks, the same scope check, the same updating write — and the merged session additionally
+ * takes the new ID token's {@code auth_time} (its own when the token carries none), beside the new
+ * {@code acr} every merge takes. The session keeps its id, so a stronger authentication never destroys
+ * the session it strengthens.
  * <strong>A widening re-issues the cookie and keeps the session.</strong> The step-up endpoint and the
  * scope widening both land here, so this one write covers both. In server mode the browser receives a
  * new cookie value and the value it presented stops resolving at once; the session is the same
@@ -261,6 +281,7 @@ public final class CallbackEndpoint {
     private final SessionBinding sessionBinding;
     private final Duration sessionTtl;
     private final SessionWidening sessionWidening;
+    private final StepUpCompletionPage completionPage;
 
     /**
      * Assembles the callback endpoint with the exchange seam and the gateway-side collaborators it drives.
@@ -273,16 +294,20 @@ public final class CallbackEndpoint {
      * @param sessionWidening    the widening coordinator the single interactive re-drive of a silent
      *                           widening goes through; required, because a widening pending record
      *                           can only exist once it has run
+     * @param completionPage     the page a widening with the
+     *                           {@link PendingAuthorizationRecord.Widening.Landing#OPENER OPENER}
+     *                           landing is answered with
      */
     public CallbackEndpoint(CodeExchange codeExchange, PendingAuthorizationStore pendingStore,
             BindingCookieCodec bindingCookieCodec, SessionBinding sessionBinding, Duration sessionTtl,
-            SessionWidening sessionWidening) {
+            SessionWidening sessionWidening, StepUpCompletionPage completionPage) {
         this.codeExchange = Objects.requireNonNull(codeExchange, "codeExchange");
         this.pendingStore = Objects.requireNonNull(pendingStore, "pendingStore");
         this.bindingCookieCodec = Objects.requireNonNull(bindingCookieCodec, "bindingCookieCodec");
         this.sessionBinding = Objects.requireNonNull(sessionBinding, "sessionBinding");
         this.sessionTtl = Objects.requireNonNull(sessionTtl, "sessionTtl");
         this.sessionWidening = Objects.requireNonNull(sessionWidening, "sessionWidening");
+        this.completionPage = Objects.requireNonNull(completionPage, "completionPage");
     }
 
     /**
@@ -436,7 +461,7 @@ public final class CallbackEndpoint {
                 .sid(grantSid != null ? grantSid : live.sid())
                 .expiresAt(live.expiresAt())
                 .acr(claim(idToken, CLAIM_ACR))
-                .authTime(live.authTime())
+                .authTime(mergedAuthTime(idToken, widening, live))
                 .sessionNonce(live.sessionNonce())
                 .activeScopes(granted)
                 // S is what this grant returned, never the union with an earlier one: a scope the
@@ -470,7 +495,26 @@ public final class CallbackEndpoint {
         LOGGER.info(BffLogMessages.INFO.SESSION_WIDENED, String.join(" ", added));
         List<String> setCookies = new ArrayList<>(persisted.get().setCookieHeaders());
         setCookies.add(bindingCookieCodec.toClearingSetCookieHeader());
+        if (widening.landing() == PendingAuthorizationRecord.Widening.Landing.OPENER) {
+            // The step-up was started for an upstream's challenge from a popup or a hidden iframe: the
+            // opener learns the outcome from the page and retries; nothing is redirected to.
+            return CallbackOutcome.page(completionPage.render(StepUpCompletionPage.Outcome.COMPLETED), setCookies);
+        }
         return CallbackOutcome.redirect(pending.returnUrl(), setCookies);
+    }
+
+    /**
+     * The authentication time of the merged session: an RFC 9470 step-up re-authenticated the subject, so
+     * it takes the new ID token's {@code auth_time}, falling back to the session's own when the token
+     * carries none; a scope widening keeps the session's own.
+     */
+    private static @Nullable Instant mergedAuthTime(IdTokenContent idToken,
+            PendingAuthorizationRecord.Widening widening, SessionRecord live) {
+        if (widening.purpose() != PendingAuthorizationRecord.Widening.Purpose.AUTHENTICATION) {
+            return live.authTime();
+        }
+        Instant stepped = claimEpochSeconds(idToken, CLAIM_AUTH_TIME);
+        return stepped != null ? stepped : live.authTime();
     }
 
     /**
@@ -640,24 +684,30 @@ public final class CallbackEndpoint {
     }
 
     /**
-     * The framework-agnostic result of a callback: either a {@code 302} redirect carrying
-     * {@code Set-Cookie} headers, or an error status with no body semantics for the edge
-     * to render. Token material never appears here — only the opaque cookie headers and the
-     * redirect location.
+     * The framework-agnostic result of a callback: a {@code 302} redirect carrying
+     * {@code Set-Cookie} headers, the {@code 200} completion page of an
+     * {@link PendingAuthorizationRecord.Widening.Landing#OPENER OPENER} widening carrying its fixed
+     * headers and the {@code Set-Cookie} headers, or an error status with no body semantics for the edge
+     * to render. Token material never appears here — only the opaque cookie headers, the redirect
+     * location and the fixed page.
      *
-     * @param status         the HTTP status the edge returns
-     * @param location       the redirect target, {@code null} for an error
+     * @param status           the HTTP status the edge returns
+     * @param location         the redirect target, {@code null} for the page and for an error
+     * @param body             the rendered completion page, {@code null} for a redirect and for an error
+     * @param headers          the page's fixed response headers, empty for a redirect and for an error
      * @param setCookieHeaders the {@code Set-Cookie} header values to emit, empty for an error
      * @author API Sheriff Team
      * @since 1.0
      */
     // cui-rewrite:disable AnnotationNewlineFormat
-    public record CallbackOutcome(int status, @Nullable String location, List<String> setCookieHeaders) {
+    public record CallbackOutcome(int status, @Nullable String location, @Nullable String body,
+    Map<String, String> headers, List<String> setCookieHeaders) {
 
         /**
-         * Canonical constructor defensively copying the cookies.
+         * Canonical constructor defensively copying the headers in order and the cookies.
          */
         public CallbackOutcome {
+            headers = headers == null ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(headers));
             setCookieHeaders = setCookieHeaders == null ? List.of() : List.copyOf(setCookieHeaders);
         }
 
@@ -670,7 +720,20 @@ public final class CallbackEndpoint {
          */
         public static CallbackOutcome redirect(String location, List<String> setCookieHeaders) {
             Objects.requireNonNull(location, "location");
-            return new CallbackOutcome(FOUND, location, setCookieHeaders);
+            return new CallbackOutcome(FOUND, location, null, Map.of(), setCookieHeaders);
+        }
+
+        /**
+         * The {@code 200} completion page.
+         *
+         * @param page             the rendered completion page
+         * @param setCookieHeaders the {@code Set-Cookie} header values to emit
+         * @return the page outcome
+         */
+        public static CallbackOutcome page(StepUpCompletionPage.Page page, List<String> setCookieHeaders) {
+            Objects.requireNonNull(page, "page");
+            return new CallbackOutcome(StepUpCompletionPage.STATUS, null, page.body(), page.headers(),
+                    setCookieHeaders);
         }
 
         /**
@@ -680,7 +743,7 @@ public final class CallbackEndpoint {
          * @return the error outcome
          */
         public static CallbackOutcome error(int status) {
-            return new CallbackOutcome(status, null, List.of());
+            return new CallbackOutcome(status, null, null, Map.of(), List.of());
         }
 
         /**

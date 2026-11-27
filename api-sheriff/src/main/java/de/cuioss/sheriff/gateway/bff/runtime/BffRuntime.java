@@ -424,10 +424,24 @@ public final class BffRuntime {
             case USER_INFO -> render(requireNonNull(userInfoEndpoint).handle(req.cookieHeader(), req.claimsParam(), now));
             case LOGIN -> render(requireNonNull(loginInitiationEndpoint).initiate(req.returnUrlParam(),
                     req.cookieHeader(), req.quotaKey(), now));
-            case STEP_UP -> render(requireNonNull(stepUpEndpoint).handle(req.returnUrlParam(), req.cookieHeader(),
-                    req.quotaKey(), now));
+            case STEP_UP -> render(stepUp(req, now));
             case CLIENT_JWKS -> render(requireNonNull(clientJwksEndpoint).handle(req.httpMethod()));
         };
+    }
+
+    /**
+     * Routes the step-up reserved path to one of its two triggers: a request carrying a {@code scope},
+     * {@code acr_values} or {@code max_age} parameter is the upstream-signalled trigger, which is judged
+     * by its navigation provenance and lands on the completion page; every other request is the route
+     * trigger, which reads {@code returnUrl}.
+     */
+    private StepUpEndpoint.StepUpOutcome stepUp(ReservedHttpRequest req, Instant now) {
+        StepUpEndpoint endpoint = requireNonNull(stepUpEndpoint);
+        if (req.upstreamTrigger().isPresent()) {
+            return endpoint.handleUpstream(req.upstreamTrigger(), req.origin(), req.fetchMetadata(),
+                    req.cookieHeader(), req.quotaKey(), now);
+        }
+        return endpoint.handle(req.returnUrlParam(), req.cookieHeader(), req.quotaKey(), now);
     }
 
     /**
@@ -453,7 +467,9 @@ public final class BffRuntime {
     }
 
     private static ReservedHttpResponse render(CallbackEndpoint.CallbackOutcome outcome) {
-        return new ReservedHttpResponse(outcome.status(), outcome.location(), null, Map.of(),
+        // A redirect and an error carry no body and no headers; the completion page of an OPENER widening
+        // carries its HTML body and its fixed headers.
+        return new ReservedHttpResponse(outcome.status(), outcome.location(), outcome.body(), outcome.headers(),
                 outcome.setCookieHeaders());
     }
 
@@ -488,8 +504,17 @@ public final class BffRuntime {
     }
 
     private ReservedHttpResponse render(StepUpEndpoint.StepUpOutcome outcome) {
-        // A redirect carries no body; the 401 no-session answer carries the fixed problem body.
-        String body = outcome.body().isEmpty() ? null : requireNonNull(gatewayJson).toJson(outcome.body());
+        // A redirect carries no body; the 401 no-session answer carries the fixed problem body; the
+        // completion page of the upstream-signalled trigger carries its rendered HTML.
+        String html = outcome.html();
+        String body;
+        if (html != null) {
+            body = html;
+        } else if (outcome.body().isEmpty()) {
+            body = null;
+        } else {
+            body = requireNonNull(gatewayJson).toJson(outcome.body());
+        }
         return new ReservedHttpResponse(outcome.status(), outcome.location(), body, outcome.headers(),
                 outcome.setCookieHeaders());
     }
@@ -518,7 +543,8 @@ public final class BffRuntime {
      *                       duplicated {@code code}/{@code state} (BFF-13)
      * @param cookieHeader   the raw request {@code Cookie} header value, may be absent
      * @param origin         the request's first {@code Origin} header value, may be absent — part of
-     *                       the provenance the logout leg demands before it ends a session
+     *                       the provenance the logout leg demands before it ends a session, and the
+     *                       step-up endpoint's upstream-signalled trigger before it starts a step-up
      * @param fetchMetadata  the request's Fetch Metadata headers ({@code Sec-Fetch-Site},
      *                       {@code Sec-Fetch-Mode}, {@code Sec-Fetch-Dest}) and its speculative-load
      *                       marker ({@code Sec-Purpose}, or, when that header is absent, a {@code prefetch}
@@ -526,8 +552,11 @@ public final class BffRuntime {
      *                       rest of that provenance; {@code null} normalizes to
      *                       {@link CsrfDefence.FetchMetadata#ABSENT}
      * @param claimsParam    the raw {@code claims} selector for the user-info fold, may be absent
-     * @param returnUrlParam the raw {@code returnUrl} target for the login fold and the step-up endpoint,
-     *                       may be absent
+     * @param returnUrlParam the raw {@code returnUrl} target for the login fold and the step-up endpoint's
+     *                       route trigger, may be absent
+     * @param upstreamTrigger the decoded {@code scope}, {@code acr_values} and {@code max_age} parameters of
+     *                       the step-up endpoint's upstream-signalled trigger; {@code null} normalizes to
+     *                       {@link StepUpEndpoint.UpstreamTrigger#ABSENT}
      * @param stateParam     the {@code state} the IdP returned on a logout-return leg, may be absent
      * @param rawFormBody    the raw {@code application/x-www-form-urlencoded} body — carried for
      *                       back-channel logout, the one reserved path that still consumes a body. The
@@ -557,6 +586,7 @@ public final class BffRuntime {
     CsrfDefence.FetchMetadata fetchMetadata,
     @Nullable String claimsParam,
     @Nullable String returnUrlParam,
+    StepUpEndpoint.UpstreamTrigger upstreamTrigger,
     @Nullable String stateParam,
     @Nullable String rawFormBody,
     String httpMethod,
@@ -564,14 +594,16 @@ public final class BffRuntime {
 
         /**
          * Canonical constructor normalizing an absent raw query to the empty string, absent Fetch
-         * Metadata to {@link CsrfDefence.FetchMetadata#ABSENT} and an absent HTTP method to {@code GET}
-         * (the CSRF-safe default), and rejecting an absent quota key.
+         * Metadata to {@link CsrfDefence.FetchMetadata#ABSENT}, an absent upstream trigger to
+         * {@link StepUpEndpoint.UpstreamTrigger#ABSENT} and an absent HTTP method to {@code GET} (the
+         * CSRF-safe default), and rejecting an absent quota key.
          *
          * @throws NullPointerException when {@code quotaKey} is {@code null}
          */
         public ReservedHttpRequest {
             rawQuery = Objects.requireNonNullElse(rawQuery, "");
             fetchMetadata = Objects.requireNonNullElse(fetchMetadata, CsrfDefence.FetchMetadata.ABSENT);
+            upstreamTrigger = Objects.requireNonNullElse(upstreamTrigger, StepUpEndpoint.UpstreamTrigger.ABSENT);
             httpMethod = Objects.requireNonNullElse(httpMethod, "GET");
             Objects.requireNonNull(quotaKey, "quotaKey");
         }
@@ -590,8 +622,9 @@ public final class BffRuntime {
      * The normalized response the edge renders for a dispatched reserved path: the HTTP status, an
      * optional redirect {@code Location}, an optional already-rendered body (the JSON of the user-info
      * fold, the step-up endpoint's no-session problem and the published client key set, and the HTML
-     * of the logout confirmation page), the fixed response headers — which name the body's media type
-     * — and the {@code Set-Cookie} header values to emit.
+     * of the logout confirmation page and of the step-up completion page), the fixed response headers —
+     * which name the body's media type, and which the edge writes over a gateway security header of the
+     * same name — and the {@code Set-Cookie} header values to emit.
      * <p>
      * One location carries token material: the end-session redirect of an RP-initiated logout,
      * whose query holds the {@code id_token_hint} for the identity provider. Access and refresh
@@ -603,8 +636,8 @@ public final class BffRuntime {
      * @param location         the redirect target, present only for a redirect outcome
      * @param body             the already-rendered body, present only for the user-info fold, the
      *                         step-up endpoint's {@code 401} problem, the client key set a {@code GET}
-     *                         on the client JWKS path publishes (all JSON), and the logout
-     *                         confirmation page (HTML)
+     *                         on the client JWKS path publishes (all JSON), the logout
+     *                         confirmation page and the step-up completion page (HTML)
      * @param headers          the fixed response headers the edge emits verbatim
      * @param setCookieHeaders the {@code Set-Cookie} header values to emit
      * @author API Sheriff Team

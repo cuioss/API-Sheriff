@@ -46,6 +46,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -801,7 +802,9 @@ class PendingAuthorizationStoreTest {
             PendingAuthorizationRecord login = PendingAuthorizationRecord.create(flow, "/app", REQUESTED_SCOPES,
                     SOURCE_B, T0);
             PendingAuthorizationRecord widening = PendingAuthorizationRecord.createWidening(flow(), "/orders",
-                    REQUESTED_SCOPES, "user-sub-1", Widening.Attempt.SILENT, SOURCE_C, T0);
+                    REQUESTED_SCOPES, new Widening("user-sub-1", Widening.Attempt.SILENT, Widening.Landing.OPENER,
+                            Widening.Purpose.SCOPE),
+                    SOURCE_C, T0);
 
             String rendered = login.toString();
             String renderedWidening = widening.toString();
@@ -833,19 +836,25 @@ class PendingAuthorizationStoreTest {
 
         private static final String SUBJECT = "user-sub-1";
 
-        @Test
-        @DisplayName("Should round-trip a widening record through the store with its subject and attempt")
-        void shouldRoundTripWideningRecord() {
+        private static Widening widening(Widening.Attempt attempt) {
+            return new Widening(SUBJECT, attempt, Widening.Landing.NAVIGATION, Widening.Purpose.SCOPE);
+        }
+
+        @ParameterizedTest(name = "landing {0}, purpose {1} round-trips through the store")
+        @CsvSource({"NAVIGATION, SCOPE", "OPENER, SCOPE", "OPENER, AUTHENTICATION"})
+        @DisplayName("Should round-trip a widening record through the store with its subject, attempt, landing and purpose")
+        void shouldRoundTripWideningRecord(Widening.Landing landing, Widening.Purpose purpose) {
             InMemoryPendingAuthorizationStore store = newStore(4);
             FlowContext flow = flow();
+            Widening marker = new Widening(SUBJECT, Widening.Attempt.SILENT, landing, purpose);
             PendingAuthorizationRecord stored = PendingAuthorizationRecord.createWidening(flow, "/orders",
-                    REQUESTED_SCOPES, SUBJECT, Widening.Attempt.SILENT, SOURCE_C, T0);
+                    REQUESTED_SCOPES, marker, SOURCE_C, T0);
             store.store(stored, T0);
 
             PendingAuthorizationRecord consumed = store.consume(stored.id(), T0.plusSeconds(1)).orElseThrow();
 
-            assertEquals(new Widening(SUBJECT, Widening.Attempt.SILENT), consumed.widening(),
-                    "the callback reads the live identity and the attempt back");
+            assertEquals(marker, consumed.widening(),
+                    "the callback reads the live identity, the attempt, the landing and the purpose back");
             assertSame(flow, consumed.flowContext());
             assertEquals("/orders", consumed.returnUrl());
             assertEquals(Set.copyOf(REQUESTED_SCOPES), consumed.requestedScopes());
@@ -859,27 +868,62 @@ class PendingAuthorizationStoreTest {
         @DisplayName("Should record the interactive attempt and a fresh id per widening record")
         void shouldRecordInteractiveAttempt() {
             PendingAuthorizationRecord silent = PendingAuthorizationRecord.createWidening(flow(), "/orders",
-                    REQUESTED_SCOPES, SUBJECT, Widening.Attempt.SILENT, SOURCE_A, T0);
+                    REQUESTED_SCOPES, widening(Widening.Attempt.SILENT), SOURCE_A, T0);
             PendingAuthorizationRecord interactive = PendingAuthorizationRecord.createWidening(flow(), "/orders",
-                    REQUESTED_SCOPES, SUBJECT, Widening.Attempt.INTERACTIVE, SOURCE_A, T0);
+                    REQUESTED_SCOPES, widening(Widening.Attempt.INTERACTIVE), SOURCE_A, T0);
 
             assertEquals(Widening.Attempt.INTERACTIVE, interactive.widening().attempt());
             assertNotEquals(silent.id(), interactive.id());
         }
 
         @Test
-        @DisplayName("Should reject a widening marker without a subject or an attempt")
+        @DisplayName("Should reject a widening marker without a subject, an attempt, a landing or a purpose")
         void shouldRejectIncompleteWidening() {
             FlowContext flow = flow();
+            Widening complete = widening(Widening.Attempt.SILENT);
 
-            assertThrows(NullPointerException.class, () -> new Widening(null, Widening.Attempt.SILENT));
-            assertThrows(NullPointerException.class, () -> new Widening(SUBJECT, null));
+            assertThrows(NullPointerException.class, () -> new Widening(null, Widening.Attempt.SILENT,
+                    Widening.Landing.NAVIGATION, Widening.Purpose.SCOPE));
+            assertThrows(NullPointerException.class,
+                    () -> new Widening(SUBJECT, null, Widening.Landing.NAVIGATION, Widening.Purpose.SCOPE));
+            assertThrows(NullPointerException.class,
+                    () -> new Widening(SUBJECT, Widening.Attempt.SILENT, null, Widening.Purpose.SCOPE));
+            assertThrows(NullPointerException.class,
+                    () -> new Widening(SUBJECT, Widening.Attempt.SILENT, Widening.Landing.NAVIGATION, null));
             assertThrows(NullPointerException.class, () -> PendingAuthorizationRecord.createWidening(flow,
-                    "/orders", REQUESTED_SCOPES, null, Widening.Attempt.SILENT, SOURCE_A, T0));
+                    "/orders", REQUESTED_SCOPES, null, SOURCE_A, T0));
             assertThrows(NullPointerException.class, () -> PendingAuthorizationRecord.createWidening(flow,
-                    "/orders", null, SUBJECT, Widening.Attempt.SILENT, SOURCE_A, T0));
+                    "/orders", null, complete, SOURCE_A, T0));
             assertThrows(NullPointerException.class, () -> PendingAuthorizationRecord.createWidening(flow,
-                    "/orders", REQUESTED_SCOPES, SUBJECT, Widening.Attempt.SILENT, null, T0));
+                    "/orders", REQUESTED_SCOPES, complete, null, T0));
+        }
+
+        @Test
+        @DisplayName("Should count a step-up widening record against the per-source cap of 256 like a login")
+        void shouldCountAStepUpWideningAgainstThePerSourceCap() {
+            int cap = InMemoryPendingAuthorizationStore.MAX_PENDING_PER_SOURCE;
+            InMemoryPendingAuthorizationStore store = new InMemoryPendingAuthorizationStore(cap * 2, _ -> {
+            });
+            PendingAuthorizationRecord stepUp = PendingAuthorizationRecord.createWidening(flow(), "/",
+                    REQUESTED_SCOPES, new Widening(SUBJECT, Widening.Attempt.INTERACTIVE, Widening.Landing.OPENER,
+                            Widening.Purpose.AUTHENTICATION),
+                    SOURCE_A, T0);
+            store.store(stepUp, T0);
+            for (int i = 1; i < cap; i++) {
+                store.store(PendingAuthorizationRecord.create(flow(), "/app", REQUESTED_SCOPES, SOURCE_A, T0), T0);
+            }
+            assertEquals(cap, store.size(), "precondition: the step-up record and the logins fill the source's share");
+            PendingAuthorizationRecord oneTooMany = PendingAuthorizationRecord.create(flow(), "/app",
+                    REQUESTED_SCOPES, SOURCE_A, T0);
+
+            store.store(oneTooMany, T0);
+
+            assertAll("the step-up record is the source's oldest, so the source's next record evicts it",
+                    () -> assertEquals(cap, store.size(), "one source never holds more than its share"),
+                    () -> assertTrue(store.consume(stepUp.id(), T0).isEmpty(),
+                            "the step-up record was counted under its source and evicted as its oldest"),
+                    () -> assertTrue(store.consume(oneTooMany.id(), T0).isPresent(),
+                            "the newest record of the source is admitted"));
         }
     }
 

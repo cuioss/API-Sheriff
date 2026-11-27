@@ -70,6 +70,7 @@ import de.cuioss.sheriff.gateway.bff.reserved.LoginInitiationEndpoint;
 import de.cuioss.sheriff.gateway.bff.reserved.LogoutEndpoint;
 import de.cuioss.sheriff.gateway.bff.reserved.ReservedPathRegistry;
 import de.cuioss.sheriff.gateway.bff.reserved.ReservedPathRegistry.ReservedEndpoint;
+import de.cuioss.sheriff.gateway.bff.reserved.StepUpCompletionPage;
 import de.cuioss.sheriff.gateway.bff.reserved.StepUpEndpoint;
 import de.cuioss.sheriff.gateway.bff.reserved.UserInfoEndpoint;
 import de.cuioss.sheriff.gateway.bff.runtime.BffRuntime;
@@ -824,7 +825,8 @@ public class GatewayEdgeRouteBffWiringTest {
         @DisplayName("CALLBACK with a stateless query yields 400 from the callback handler")
         void shouldDispatchCallback() {
             BffRuntime.ReservedHttpResponse response = runtime.dispatch(ReservedEndpoint.CALLBACK,
-                    new BffRuntime.ReservedHttpRequest("", null, null, null, null, null, null, null, "GET", QUOTA_KEY),
+                    new BffRuntime.ReservedHttpRequest("", null, null, null, null, null, null, null, null, "GET",
+                            QUOTA_KEY),
                     now);
             assertEquals(400, response.status());
         }
@@ -835,7 +837,7 @@ public class GatewayEdgeRouteBffWiringTest {
             BffRuntime.ReservedHttpResponse response = runtime.dispatch(ReservedEndpoint.LOGOUT,
                     new BffRuntime.ReservedHttpRequest("", null, null,
                             new CsrfDefence.FetchMetadata("same-origin", "navigate", "document", null), null, null,
-                            null, null, "GET", QUOTA_KEY), now);
+                            null, null, null, "GET", QUOTA_KEY), now);
             assertEquals(302, response.status());
         }
 
@@ -845,7 +847,7 @@ public class GatewayEdgeRouteBffWiringTest {
             BffRuntime.ReservedHttpResponse response = runtime.dispatch(ReservedEndpoint.LOGOUT,
                     new BffRuntime.ReservedHttpRequest("", null, null,
                             new CsrfDefence.FetchMetadata("cross-site", "navigate", "document", null), null, null,
-                            null, null, "GET", QUOTA_KEY), now);
+                            null, null, null, "GET", QUOTA_KEY), now);
 
             assertAll("the confirmation page through the dispatch",
                     () -> assertEquals(200, response.status()),
@@ -868,7 +870,8 @@ public class GatewayEdgeRouteBffWiringTest {
         @DisplayName("BACKCHANNEL_LOGOUT with no form body yields 400 and is uncacheable")
         void shouldDispatchBackchannel() {
             BffRuntime.ReservedHttpResponse response = runtime.dispatch(ReservedEndpoint.BACKCHANNEL_LOGOUT,
-                    new BffRuntime.ReservedHttpRequest("", null, null, null, null, null, null, null, "POST", QUOTA_KEY),
+                    new BffRuntime.ReservedHttpRequest("", null, null, null, null, null, null, null, null, "POST",
+                            QUOTA_KEY),
                     now);
             assertEquals(400, response.status());
             assertEquals("no-store", response.headers().get("Cache-Control"));
@@ -883,11 +886,11 @@ public class GatewayEdgeRouteBffWiringTest {
                     .expiresAt(now.plus(Duration.ofHours(1))).build(), cookieHandle, now);
             String cookie = SessionCookieCodec.DEFAULT_COOKIE_NAME + "=" + cookieHandle;
             BffRuntime.ReservedHttpResponse response = runtime.dispatch(ReservedEndpoint.LOGIN,
-                    new BffRuntime.ReservedHttpRequest("", cookie, null, null, null, "/home", null, null, "GET",
-                            QUOTA_KEY), now);
+                    new BffRuntime.ReservedHttpRequest("", cookie, null, null, null, "/home", null, null, null,
+                            "GET", QUOTA_KEY), now);
             BffRuntime.ReservedHttpResponse crossOrigin = runtime.dispatch(ReservedEndpoint.LOGIN,
                     new BffRuntime.ReservedHttpRequest("", cookie, null, null, null, "https://evil.example.com/home",
-                            null, null, "GET", QUOTA_KEY), now);
+                            null, null, null, "GET", QUOTA_KEY), now);
 
             assertEquals(302, response.status());
             // "The validated return URL" is a value, not a presence: asserting only that SOME Location
@@ -919,7 +922,7 @@ public class GatewayEdgeRouteBffWiringTest {
         @DisplayName("STEP_UP without a session yields 401 problem+json and no redirect")
         void shouldDispatchStepUpWithoutSession() {
             BffRuntime.ReservedHttpResponse response = runtime.dispatch(ReservedEndpoint.STEP_UP,
-                    new BffRuntime.ReservedHttpRequest("", null, null, null, null, "/home", null, null, "GET",
+                    new BffRuntime.ReservedHttpRequest("", null, null, null, null, "/home", null, null, null, "GET",
                             QUOTA_KEY), now);
 
             assertAll(
@@ -927,6 +930,27 @@ public class GatewayEdgeRouteBffWiringTest {
                     () -> assertEquals("application/problem+json", response.headers().get("Content-Type")),
                     () -> assertTrue(response.locationOptional().isEmpty(), "no IdP redirect without a session"),
                     () -> assertTrue(response.setCookieHeaders().isEmpty()));
+        }
+
+        @Test
+        @DisplayName("STEP_UP with a scope parameter is the upstream trigger: no session answers the refused completion page")
+        void shouldDispatchTheUpstreamTriggerToTheCompletionPage() {
+            BffRuntime.ReservedHttpResponse response = runtime.dispatch(ReservedEndpoint.STEP_UP,
+                    new BffRuntime.ReservedHttpRequest("scope=orders%3Awrite", null, null,
+                            new CsrfDefence.FetchMetadata("same-origin", "navigate", "iframe", null), null, null,
+                            new StepUpEndpoint.UpstreamTrigger("orders:write", null, null), null, null, "GET",
+                            QUOTA_KEY), now);
+
+            assertAll("the completion page through the dispatch",
+                    () -> assertEquals(200, response.status()),
+                    () -> assertEquals("text/html; charset=utf-8", response.headers().get("Content-Type")),
+                    () -> assertEquals("SAMEORIGIN", response.headers().get("X-Frame-Options"),
+                            "a same-origin hidden iframe may host the page"),
+                    () -> assertTrue(response.headers().get("Content-Security-Policy").contains("frame-ancestors 'self'")),
+                    () -> assertTrue(response.locationOptional().isEmpty(), "no IdP redirect without a session"),
+                    () -> assertTrue(response.setCookieHeaders().isEmpty()),
+                    () -> assertTrue(response.bodyOptional().orElseThrow().contains("\"outcome\": \"refused\""),
+                            "the body is the completion page reporting the refusal"));
         }
 
         @Test
@@ -939,11 +963,11 @@ public class GatewayEdgeRouteBffWiringTest {
             String cookie = SessionCookieCodec.DEFAULT_COOKIE_NAME + "=" + cookieHandle;
 
             BffRuntime.ReservedHttpResponse response = runtime.dispatch(ReservedEndpoint.STEP_UP,
-                    new BffRuntime.ReservedHttpRequest("", cookie, null, null, null, "/home", null, null, "GET",
-                            QUOTA_KEY), now);
+                    new BffRuntime.ReservedHttpRequest("", cookie, null, null, null, "/home", null, null, null,
+                            "GET", QUOTA_KEY), now);
             BffRuntime.ReservedHttpResponse crossOrigin = runtime.dispatch(ReservedEndpoint.STEP_UP,
                     new BffRuntime.ReservedHttpRequest("", cookie, null, null, null, "https://evil.example.com/home",
-                            null, null, "GET", QUOTA_KEY), now);
+                            null, null, null, "GET", QUOTA_KEY), now);
 
             assertEquals(302, response.status());
             assertEquals(Optional.of("/home"), response.locationOptional(),
@@ -953,7 +977,7 @@ public class GatewayEdgeRouteBffWiringTest {
         }
 
         private BffRuntime.ReservedHttpRequest request(String cookie, String claims) {
-            return new BffRuntime.ReservedHttpRequest("", cookie, null, null, claims, null, null, null, "GET",
+            return new BffRuntime.ReservedHttpRequest("", cookie, null, null, claims, null, null, null, null, "GET",
                     QUOTA_KEY);
         }
     }
@@ -1008,7 +1032,7 @@ public class GatewayEdgeRouteBffWiringTest {
         /** A {@code response_mode=query} callback: GET, {@code code}/{@code state} in the raw query, no body. */
         private BffRuntime.ReservedHttpRequest queryCallback(String rawQuery) {
             return new BffRuntime.ReservedHttpRequest(rawQuery, bindingCookieHeader, null, null, null, null, null,
-                    null, "GET", QUOTA_KEY);
+                    null, null, "GET", QUOTA_KEY);
         }
 
         @Test
@@ -1075,7 +1099,7 @@ public class GatewayEdgeRouteBffWiringTest {
         void shouldRejectStrayPostBodyless() {
             BffRuntime.ReservedHttpResponse response = runtime.dispatch(ReservedEndpoint.CALLBACK,
                     new BffRuntime.ReservedHttpRequest("", bindingCookieHeader, null, null, null, null, null, null,
-                            "POST", QUOTA_KEY), now);
+                            null, "POST", QUOTA_KEY), now);
 
             assertEquals(400, response.status(),
                     "an absent form body normalizes to the empty string and fails for a missing state");
@@ -1094,7 +1118,8 @@ public class GatewayEdgeRouteBffWiringTest {
                 // path, so the exchange grants no refresh token — the shape an authorization server
                 // that issues none produces, and the one that keeps this runtime's session inert.
                 return new AuthorizationCodeFlow.AuthenticationResult(access, id, null);
-            }, pendingStore, bindingCodec, sessionBinding, Duration.ofHours(1), widening);
+            }, pendingStore, bindingCodec, sessionBinding, Duration.ofHours(1), widening,
+                    new StepUpCompletionPage(ORIGIN));
 
             SessionAuthenticationStage sessionStage = engineFreeSessionStage(sessionBinding);
             StepUpCoordinator stepUp = new StepUpCoordinator(
@@ -1102,7 +1127,7 @@ public class GatewayEdgeRouteBffWiringTest {
                     challenge -> {
                         throw new AssertionError("engine step-up must not be reached");
                     },
-                    pendingStore, bindingCodec, ORIGIN, ROOT_RETURN_TARGET, List.of(), Clock.systemUTC());
+                    pendingStore, bindingCodec, ROOT_RETURN_TARGET, List.of(), Clock.systemUTC());
             LoginFlow loginFlow = new LoginFlow(scopes -> {
                 throw new AssertionError("engine authorize must not be reached");
             }, pendingStore, bindingCodec, ORIGIN, ROOT_RETURN_TARGET, Clock.systemUTC());
@@ -1121,10 +1146,10 @@ public class GatewayEdgeRouteBffWiringTest {
 
             return new BffRuntime(sessionStage, new CsrfDefence(Set.of(ORIGIN)), stepUp, callback,
                     () -> logoutEndpoint(sessionBinding), backchannel, userInfo, login,
-                    engineFreeStepUpEndpoint(widening, sessionBinding), ClientJwksEndpoint.withheld(),
+                    engineFreeStepUpEndpoint(widening, sessionBinding, stepUp), ClientJwksEndpoint.withheld(),
                     gatewayJson(), new SessionRelayRegistry(16, Clock.systemUTC()), sessionId -> true,
                     untrustingQuotaKeys(), new UpstreamStepUp(sessionBinding, UNCHANGED_SCOPE_REFRESH,
-                            Clock.systemUTC()));
+                            STEP_UP_PATH, Clock.systemUTC()));
         }
     }
 
@@ -2634,12 +2659,12 @@ public class GatewayEdgeRouteBffWiringTest {
                 challenge -> {
                     throw new AssertionError("engine step-up must not be reached");
                 },
-                pendingStore, bindingCodec, ORIGIN, ROOT_RETURN_TARGET, List.of(), Clock.systemUTC());
+                pendingStore, bindingCodec, ROOT_RETURN_TARGET, List.of(), Clock.systemUTC());
 
         SessionWidening widening = engineFreeSessionWidening(pendingStore, bindingCodec);
         CallbackEndpoint callback = new CallbackEndpoint((context, params) -> {
             throw new AssertionError("engine exchange must not be reached");
-        }, pendingStore, bindingCodec, binding, ttl, widening);
+        }, pendingStore, bindingCodec, binding, ttl, widening, new StepUpCompletionPage(ORIGIN));
 
         BackchannelLogoutEndpoint backchannel = new BackchannelLogoutEndpoint(new BackchannelLogoutReceiver(
                 rawToken -> {
@@ -2656,9 +2681,9 @@ public class GatewayEdgeRouteBffWiringTest {
                 engineFreeReturnTargetScopes());
 
         return new BffRuntime(sessionStage, csrf, stepUp, callback, () -> logoutEndpoint(binding), backchannel,
-                userInfo, login, engineFreeStepUpEndpoint(widening, binding), clientJwksEndpoint, gatewayJson(),
-                sessionRelays, sessionHeld, quotaKeys, new UpstreamStepUp(binding, upstreamScopeRefresh,
-                        Clock.systemUTC()));
+                userInfo, login, engineFreeStepUpEndpoint(widening, binding, stepUp), clientJwksEndpoint,
+                gatewayJson(), sessionRelays, sessionHeld, quotaKeys, new UpstreamStepUp(binding,
+                        upstreamScopeRefresh, STEP_UP_PATH, Clock.systemUTC()));
     }
 
     /**
@@ -2723,10 +2748,14 @@ public class GatewayEdgeRouteBffWiringTest {
      * The step-up endpoint for the engine-free fixtures, over the runtime's one {@link SessionWidening}.
      * Its return-target resolver maps every target to the empty scope set, which every granted set
      * covers, so a live-session request always takes the direct redirect and the widening seam — which
-     * throws — is never reached.
+     * throws — is never reached. Its upstream-signalled trigger judges provenance by the
+     * gateway-origin-trusting defence production hands it, re-drives an authentication context through
+     * {@code stepUp}, and lands on a completion page for the fixture's origin.
      */
-    private static StepUpEndpoint engineFreeStepUpEndpoint(SessionWidening widening, SessionBinding binding) {
-        return new StepUpEndpoint(widening, binding, engineFreeReturnTargetScopes(), ORIGIN, ROOT_RETURN_TARGET);
+    private static StepUpEndpoint engineFreeStepUpEndpoint(SessionWidening widening, SessionBinding binding,
+            StepUpCoordinator stepUp) {
+        return new StepUpEndpoint(widening, binding, engineFreeReturnTargetScopes(), ORIGIN, ROOT_RETURN_TARGET,
+                new CsrfDefence(Set.of(ORIGIN)).withGatewayOrigin(ORIGIN), stepUp, new StepUpCompletionPage(ORIGIN));
     }
 
     /**

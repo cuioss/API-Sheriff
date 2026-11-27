@@ -42,6 +42,7 @@ import de.cuioss.sheriff.gateway.bff.refresh.EndedRefreshTokens;
 import de.cuioss.sheriff.gateway.bff.refresh.TokenRefreshCoordinator;
 import de.cuioss.sheriff.gateway.bff.reserved.CallbackEndpoint;
 import de.cuioss.sheriff.gateway.bff.reserved.CallbackEndpoint.CallbackOutcome;
+import de.cuioss.sheriff.gateway.bff.reserved.StepUpCompletionPage;
 import de.cuioss.sheriff.gateway.bff.runtime.PendingQuotaKeys;
 import de.cuioss.sheriff.gateway.bff.runtime.SessionAuthenticationStage;
 import de.cuioss.sheriff.gateway.bff.session.InMemorySessionStore;
@@ -271,7 +272,8 @@ class SessionScopeTruthfulnessFlowTest {
                 },
                 (live, returnUrl, neededScopes, quotaKey, now) -> {
                     LoginFlow.LoginRedirect redirect = sessionWidening.initiate(live, returnUrl, neededScopes,
-                            PendingAuthorizationRecord.Widening.Attempt.SILENT, quotaKey, now);
+                            PendingAuthorizationRecord.Widening.Attempt.SILENT,
+                            PendingAuthorizationRecord.Widening.Landing.NAVIGATION, quotaKey, now);
                     return new SessionAuthenticationStage.LoginChallenge(redirect.authorizationUrl(),
                             redirect.setCookieHeaders());
                 },
@@ -290,7 +292,7 @@ class SessionScopeTruthfulnessFlowTest {
         String bindingCookie = cookiePair(navigation.responseSetCookies().getLast());
         String state = wideningCalls.getLast().context().state();
         CallbackEndpoint callback = new CallbackEndpoint((context, params) -> authorizationGrant(grantScope),
-                pendingStore, bindingCodec, binding, SESSION_TTL, sessionWidening);
+                pendingStore, bindingCodec, binding, SESSION_TTL, sessionWidening, new StepUpCompletionPage(ORIGIN));
         CallbackOutcome outcome = callback.handle("code=widening-code&state=" + state,
                 bindingCookie + "; " + sessionCookie, "192.0.2.10", NOW);
         // A merged widening re-issues the session cookie value; the browser holds the returned one from

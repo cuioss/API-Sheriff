@@ -47,7 +47,9 @@ import org.jspecify.annotations.Nullable;
  *       ({@link Exit#ORIGIN_RELAY}, {@link Exit#UPSTREAM_ASSET}): the gateway never replaces what an
  *       upstream said. {@link EventType#SOURCE_BLOCKED} keeps its shape too: a blocked source is
  *       answered {@code 429} before admission, before any pipeline request exists to negotiate
- *       with. {@link EventType#PRE_TRUST_INTERNAL_FAILURE} is classified here only because it is
+ *       with. {@link EventType#UPSTREAM_STEP_UP_REQUIRED} keeps its shape because its
+ *       {@code step_up_url} extension member is the answer, and an HTML page carries no extension
+ *       member. {@link EventType#PRE_TRUST_INTERNAL_FAILURE} is classified here only because it is
  *       never rendered as itself: its answer is rendered as {@link EventType#NO_ROUTE_MATCHED} and
  *       negotiates as that event does. {@link EventType#PENDING_AUTHORIZATION_OWN_OLDEST_EVICTED} is
  *       classified here because it never answers a request at all: the login start whose store call
@@ -147,6 +149,9 @@ public class ErrorPageClassifier {
                 RESERVED_BODY_TOO_LARGE, INBOUND_BODY_ABORTED, REQUEST_BODY_TIMEOUT, TOKEN_MISSING, TOKEN_INVALID,
                 SESSION_CREATED, SESSION_DESTROYED,
                 SESSION_REFRESH_FAILED, BACKCHANNEL_LOGOUT, LOGOUT_TOKEN_INVALID, WEBSOCKET_ORIGIN_REJECTED,
+                // UPSTREAM_STEP_UP_REQUIRED answers the API request whose upstream answer it replaced; its
+                // step_up_url member is what the client acts on, and an HTML page would drop it.
+                UPSTREAM_STEP_UP_REQUIRED,
                 // SOURCE_BLOCKED is answered on the event loop before admission, so before any pipeline
                 // request exists to negotiate an HTML page for: the 429 keeps its problem document.
                 WEBSOCKET_IDLE_TIMEOUT, SOURCE_TRIPPED, SOURCE_BLOCKED,

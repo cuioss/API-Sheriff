@@ -27,13 +27,16 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 
+import de.cuioss.sheriff.gateway.bff.csrf.CsrfDefence;
 import de.cuioss.sheriff.gateway.bff.login.ReturnTargetScopes;
 import de.cuioss.sheriff.gateway.bff.login.SessionWidening;
 import de.cuioss.sheriff.gateway.bff.pending.BindingCookieCodec;
 import de.cuioss.sheriff.gateway.bff.pending.InMemoryPendingAuthorizationStore;
 import de.cuioss.sheriff.gateway.bff.pending.PendingAuthorizationRecord;
 import de.cuioss.sheriff.gateway.bff.pending.PendingAuthorizationRecord.Widening;
+import de.cuioss.sheriff.gateway.bff.refresh.StepUpCoordinator;
 import de.cuioss.sheriff.gateway.bff.reserved.StepUpEndpoint.StepUpOutcome;
+import de.cuioss.sheriff.gateway.bff.reserved.StepUpEndpoint.UpstreamTrigger;
 import de.cuioss.sheriff.gateway.bff.session.InMemorySessionStore;
 import de.cuioss.sheriff.gateway.bff.session.ServerSessionBinding;
 import de.cuioss.sheriff.gateway.bff.session.SessionCookieCodec;
@@ -49,6 +52,8 @@ import de.cuioss.sheriff.gateway.routing.Route;
 import de.cuioss.sheriff.gateway.routing.RouteTable;
 import de.cuioss.sheriff.token.client.flow.AuthorizationCodeFlow;
 import de.cuioss.sheriff.token.client.flow.FlowContext;
+import de.cuioss.sheriff.token.client.flow.StepUpChallengeParser.StepUpChallenge;
+import de.cuioss.sheriff.token.client.flow.StepUpHandler;
 import de.cuioss.test.generator.Generators;
 import de.cuioss.test.generator.junit.EnableGeneratorController;
 import org.junit.jupiter.api.BeforeEach;
@@ -65,7 +70,10 @@ import org.junit.jupiter.params.provider.ValueSource;
  * control-character return URL falls back to the configured default and so can never become a redirect
  * location, and that the decision between a direct redirect and a widening is taken against the
  * session's granted-scope set {@code S} — a direct {@code 302} when the target route's needed scopes lie
- * inside it, a silent widening for {@code S ∪ needed} otherwise.
+ * inside it, a silent widening for {@code S ∪ needed} otherwise. The upstream-signalled trigger is held to
+ * more: it demands a same-origin navigation proof and a live session, reads its parameters again under
+ * the challenge grammar, and lands on the completion page — {@code refused} for every refusal, a widening
+ * or an RFC 9470 re-drive with the opener landing otherwise.
  * <p>
  * The endpoint is exercised with the real {@link SessionWidening} over a hand-built authorization seam
  * (a call list proves whether and how the widening ran), a real {@link InMemorySessionStore} and the
@@ -88,6 +96,11 @@ class StepUpEndpointTest {
     /** The request's quota key, the source a widening's pending record is counted under. */
     private static final String QUOTA_KEY = "192.0.2.10";
     private static final int PENDING_CAPACITY = 8;
+    private static final String STEP_UP_AUTHORIZATION_URL =
+            "https://idp.example.com/authorize?client_id=api-sheriff&request_uri=step-up";
+    /** The provenance of a same-origin hidden iframe navigation — the upstream trigger's proof. */
+    private static final CsrfDefence.FetchMetadata IFRAME_NAVIGATION =
+            new CsrfDefence.FetchMetadata("same-origin", "navigate", "iframe", null);
 
     /** One widening-seam call: the scope set it was asked for and whether it was silent. */
     private record SeamCall(Collection<String> scopes, boolean silent) {
@@ -100,6 +113,12 @@ class StepUpEndpointTest {
     private ServerSessionBinding sessionBinding;
     private List<SeamCall> seamCalls;
     private SessionWidening sessionWidening;
+    private CsrfDefence stepUpDefence;
+    /** Whether the step-up coordinator's silent-satisfaction seam reports the challenge as already met. */
+    private boolean alreadySatisfied;
+    private List<StepUpChallenge> stepUpInitiations;
+    private StepUpCoordinator stepUpCoordinator;
+    private StepUpCompletionPage completionPage;
     private StepUpEndpoint endpoint;
 
     @BeforeEach
@@ -120,8 +139,19 @@ class StepUpEndpointTest {
         });
         sessionCodec = new SessionCookieCodec(SessionCookieCodec.DEFAULT_COOKIE_NAME, SESSION_TTL);
         sessionBinding = new ServerSessionBinding(sessionStore, sessionCodec);
+        stepUpDefence = new CsrfDefence(Set.of()).withGatewayOrigin(GATEWAY_ORIGIN);
+        alreadySatisfied = false;
+        stepUpInitiations = new ArrayList<>();
+        stepUpCoordinator = new StepUpCoordinator(
+                (session, challenge, now) -> alreadySatisfied ? Optional.of(session) : Optional.empty(),
+                challenge -> {
+                    stepUpInitiations.add(challenge);
+                    return new StepUpHandler.StepUpRequest(STEP_UP_AUTHORIZATION_URL,
+                            FlowContext.create(GATEWAY_ORIGIN + "/auth/callback"));
+                }, pendingStore, bindingCodec, CONFIGURED_DEFAULT, OIDC_SCOPES, Clock.fixed(T0, ZoneOffset.UTC));
+        completionPage = new StepUpCompletionPage(GATEWAY_ORIGIN);
         endpoint = new StepUpEndpoint(sessionWidening, sessionBinding, returnTargetScopes(), GATEWAY_ORIGIN,
-                CONFIGURED_DEFAULT);
+                CONFIGURED_DEFAULT, stepUpDefence, stepUpCoordinator, completionPage);
     }
 
     /** A route table with one {@code require: session} route under {@code /dashboard}. */
@@ -378,15 +408,266 @@ class StepUpEndpointTest {
 
             assertAll(
                     () -> assertThrows(NullPointerException.class, () -> new StepUpEndpoint(null, sessionBinding,
-                            scopes, GATEWAY_ORIGIN, CONFIGURED_DEFAULT)),
+                            scopes, GATEWAY_ORIGIN, CONFIGURED_DEFAULT, stepUpDefence, stepUpCoordinator,
+                            completionPage)),
                     () -> assertThrows(NullPointerException.class, () -> new StepUpEndpoint(sessionWidening, null,
-                            scopes, GATEWAY_ORIGIN, CONFIGURED_DEFAULT)),
+                            scopes, GATEWAY_ORIGIN, CONFIGURED_DEFAULT, stepUpDefence, stepUpCoordinator,
+                            completionPage)),
                     () -> assertThrows(NullPointerException.class, () -> new StepUpEndpoint(sessionWidening,
-                            sessionBinding, null, GATEWAY_ORIGIN, CONFIGURED_DEFAULT)),
+                            sessionBinding, null, GATEWAY_ORIGIN, CONFIGURED_DEFAULT, stepUpDefence,
+                            stepUpCoordinator, completionPage)),
                     () -> assertThrows(NullPointerException.class, () -> new StepUpEndpoint(sessionWidening,
-                            sessionBinding, scopes, null, CONFIGURED_DEFAULT)),
+                            sessionBinding, scopes, null, CONFIGURED_DEFAULT, stepUpDefence, stepUpCoordinator,
+                            completionPage)),
                     () -> assertThrows(NullPointerException.class, () -> new StepUpEndpoint(sessionWidening,
-                            sessionBinding, scopes, GATEWAY_ORIGIN, null)));
+                            sessionBinding, scopes, GATEWAY_ORIGIN, null, stepUpDefence, stepUpCoordinator,
+                            completionPage)),
+                    () -> assertThrows(NullPointerException.class, () -> new StepUpEndpoint(sessionWidening,
+                            sessionBinding, scopes, GATEWAY_ORIGIN, CONFIGURED_DEFAULT, null, stepUpCoordinator,
+                            completionPage)),
+                    () -> assertThrows(NullPointerException.class, () -> new StepUpEndpoint(sessionWidening,
+                            sessionBinding, scopes, GATEWAY_ORIGIN, CONFIGURED_DEFAULT, stepUpDefence, null,
+                            completionPage)),
+                    () -> assertThrows(NullPointerException.class, () -> new StepUpEndpoint(sessionWidening,
+                            sessionBinding, scopes, GATEWAY_ORIGIN, CONFIGURED_DEFAULT, stepUpDefence,
+                            stepUpCoordinator, null)));
+        }
+
+        @Test
+        @DisplayName("Should reject an absent trigger, provenance, quota key or instant on the upstream trigger")
+        void shouldRejectNullUpstreamArguments() {
+            UpstreamTrigger trigger = new UpstreamTrigger("orders:write", null, null);
+
+            assertAll(
+                    () -> assertThrows(NullPointerException.class,
+                            () -> endpoint.handleUpstream(null, null, IFRAME_NAVIGATION, null, QUOTA_KEY, T0)),
+                    () -> assertThrows(NullPointerException.class,
+                            () -> endpoint.handleUpstream(trigger, null, null, null, QUOTA_KEY, T0)),
+                    () -> assertThrows(NullPointerException.class,
+                            () -> endpoint.handleUpstream(trigger, null, IFRAME_NAVIGATION, null, null, T0)),
+                    () -> assertThrows(NullPointerException.class,
+                            () -> endpoint.handleUpstream(trigger, null, IFRAME_NAVIGATION, null, QUOTA_KEY, null)));
+        }
+    }
+
+    /**
+     * The upstream-signalled trigger: a {@code scope}, {@code acr_values} or {@code max_age} parameter in
+     * place of {@code returnUrl}. Every refusal is the completion page with the {@code refused} outcome —
+     * no identity-provider redirect, no pending record, no cookie.
+     */
+    @Nested
+    @DisplayName("Upstream-signalled trigger")
+    class UpstreamSignalled {
+
+        private static final String DEMANDED = "orders:write";
+
+        private StepUpOutcome upstream(UpstreamTrigger trigger, CsrfDefence.FetchMetadata provenance,
+                String cookie) {
+            return endpoint.handleUpstream(trigger, null, provenance, cookie, QUOTA_KEY, T0);
+        }
+
+        private void assertRefused(StepUpOutcome outcome) {
+            assertCompletionPage(outcome, "refused");
+            assertAll("a refusal starts nothing",
+                    () -> assertTrue(outcome.setCookieHeaders().isEmpty(), "no binding cookie"),
+                    () -> assertTrue(seamCalls.isEmpty(), "no widening authorization request"),
+                    () -> assertTrue(stepUpInitiations.isEmpty(), "no step-up authorization request"),
+                    () -> assertEquals(0, pendingStore.size(), "no pending record"));
+        }
+
+        private void assertCompletionPage(StepUpOutcome outcome, String literal) {
+            assertAll("the completion page",
+                    () -> assertEquals(200, outcome.status()),
+                    () -> assertFalse(outcome.isRedirect(), "the page never redirects"),
+                    () -> assertNull(outcome.location()),
+                    () -> assertTrue(outcome.body().isEmpty(), "no problem body"),
+                    () -> assertNotNull(outcome.html()),
+                    () -> assertTrue(outcome.html().contains("\"outcome\": \"" + literal + "\""), outcome.html()),
+                    () -> assertEquals("text/html; charset=utf-8", outcome.headers().get("Content-Type")),
+                    () -> assertEquals("SAMEORIGIN", outcome.headers().get("X-Frame-Options")));
+        }
+
+        @Test
+        @DisplayName("Should refuse without a same-origin navigation proof, even with a live session")
+        void shouldRefuseWithoutProof() {
+            String cookie = liveSessionCookie(OIDC_SCOPES);
+
+            StepUpOutcome outcome = upstream(new UpstreamTrigger(DEMANDED, null, null),
+                    new CsrfDefence.FetchMetadata("cross-site", "navigate", "iframe", null), cookie);
+
+            assertRefused(outcome);
+        }
+
+        @Test
+        @DisplayName("Should refuse a speculative load, even with a live session")
+        void shouldRefuseASpeculativeLoad() {
+            String cookie = liveSessionCookie(OIDC_SCOPES);
+
+            StepUpOutcome outcome = upstream(new UpstreamTrigger(DEMANDED, null, null),
+                    new CsrfDefence.FetchMetadata("same-origin", "navigate", "document", "prefetch"), cookie);
+
+            assertRefused(outcome);
+        }
+
+        @Test
+        @DisplayName("Should refuse without a live session — no identity-provider redirect")
+        void shouldRefuseWithoutSession() {
+            StepUpOutcome outcome = upstream(new UpstreamTrigger(DEMANDED, null, null), IFRAME_NAVIGATION, null);
+
+            assertRefused(outcome);
+        }
+
+        @ParameterizedTest(name = "scope \"{0}\" is refused")
+        @ValueSource(strings = {"", " ", "orders:write ", "a  b", "orders\"write", "orders\\write",
+                "a b c d e f g h i"})
+        @DisplayName("Should refuse a scope outside the scope-token grammar or the token bound")
+        void shouldRefuseAnUnreadableScope(String scope) {
+            String cookie = liveSessionCookie(OIDC_SCOPES);
+
+            StepUpOutcome outcome = upstream(new UpstreamTrigger(scope, null, null), IFRAME_NAVIGATION, cookie);
+
+            assertRefused(outcome);
+        }
+
+        @Test
+        @DisplayName("Should refuse a scope token longer than the length bound")
+        void shouldRefuseAnOverlongScopeToken() {
+            String cookie = liveSessionCookie(OIDC_SCOPES);
+            String overlong = "s".repeat(129);
+
+            StepUpOutcome outcome = upstream(new UpstreamTrigger(overlong, null, null), IFRAME_NAVIGATION, cookie);
+
+            assertRefused(outcome);
+        }
+
+        @Test
+        @DisplayName("Should refuse a request naming both a scope and an authentication context")
+        void shouldRefuseBothKinds() {
+            String cookie = liveSessionCookie(OIDC_SCOPES);
+
+            StepUpOutcome outcome = upstream(new UpstreamTrigger(DEMANDED, "urn:example:gold", null),
+                    IFRAME_NAVIGATION, cookie);
+
+            assertRefused(outcome);
+        }
+
+        @ParameterizedTest(name = "max_age \"{0}\" is refused")
+        @ValueSource(strings = {"", "-1", "1e3", "abc", "1234567890"})
+        @DisplayName("Should refuse a max_age that is not a plain decimal of at most nine digits")
+        void shouldRefuseAnUnreadableMaxAge(String maxAge) {
+            String cookie = liveSessionCookie(OIDC_SCOPES);
+
+            StepUpOutcome outcome = upstream(new UpstreamTrigger(null, null, maxAge), IFRAME_NAVIGATION, cookie);
+
+            assertRefused(outcome);
+        }
+
+        @Test
+        @DisplayName("Should start a silent widening for S united with the scope, landing on the opener page")
+        void shouldStartAnOpenerWidening() {
+            String cookie = liveSessionCookie(OIDC_SCOPES);
+
+            StepUpOutcome outcome = upstream(new UpstreamTrigger(DEMANDED, null, null), IFRAME_NAVIGATION, cookie);
+
+            PendingAuthorizationRecord pending = consumeBoundRecord(outcome);
+            Widening widening = pending.widening();
+            assertAll("the opener widening",
+                    () -> assertEquals(302, outcome.status()),
+                    () -> assertEquals(AUTHORIZATION_URL, outcome.location()),
+                    () -> assertEquals(1, seamCalls.size(), "exactly one authorization request"),
+                    () -> assertTrue(seamCalls.getFirst().silent(), "prompt=none first"),
+                    () -> assertEquals(Set.of("openid", "profile", DEMANDED), Set.copyOf(seamCalls.getFirst().scopes()),
+                            "S united with the upstream's scope"),
+                    () -> assertNotNull(widening),
+                    () -> assertEquals(Widening.Attempt.SILENT, widening.attempt()),
+                    () -> assertEquals(Widening.Landing.OPENER, widening.landing(),
+                            "the callback answers the completion page"),
+                    () -> assertEquals(Widening.Purpose.SCOPE, widening.purpose()),
+                    () -> assertEquals(CONFIGURED_DEFAULT, pending.returnUrl(), "no return URL is named"),
+                    () -> assertEquals(QUOTA_KEY, pending.quotaKey()));
+        }
+
+        @Test
+        @DisplayName("Should accept a top-level document navigation with a trusted Origin")
+        void shouldAcceptADocumentNavigationWithTrustedOrigin() {
+            String cookie = liveSessionCookie(OIDC_SCOPES);
+
+            StepUpOutcome outcome = endpoint.handleUpstream(new UpstreamTrigger(DEMANDED, null, null), GATEWAY_ORIGIN,
+                    new CsrfDefence.FetchMetadata("same-origin", "navigate", "document", null), cookie, QUOTA_KEY, T0);
+
+            assertEquals(302, outcome.status(), "a popup carries the proof as a document navigation");
+            assertEquals(1, seamCalls.size());
+        }
+
+        @Test
+        @DisplayName("Should re-drive an authentication context through the step-up coordinator with the opener landing")
+        void shouldReDriveAnAuthenticationContext() {
+            String cookie = liveSessionCookie(OIDC_SCOPES);
+            String sub = sessionBinding.resolve(cookie, T0).orElseThrow().sub();
+
+            StepUpOutcome outcome = upstream(new UpstreamTrigger(null, "urn:example:gold", "300"), IFRAME_NAVIGATION,
+                    cookie);
+
+            PendingAuthorizationRecord pending = consumeBoundRecord(outcome);
+            assertAll("the RFC 9470 re-drive",
+                    () -> assertEquals(302, outcome.status()),
+                    () -> assertEquals(STEP_UP_AUTHORIZATION_URL, outcome.location()),
+                    () -> assertEquals(1, stepUpInitiations.size(), "exactly one step-up authorization request"),
+                    () -> assertEquals(Optional.of("urn:example:gold"), stepUpInitiations.getFirst().getAcrValues()),
+                    () -> assertEquals(Optional.of("300"),
+                            stepUpInitiations.getFirst().getMaxAge().map(String::valueOf)),
+                    () -> assertTrue(seamCalls.isEmpty(), "an authentication context is never a scope widening"),
+                    () -> assertEquals(new Widening(sub, Widening.Attempt.INTERACTIVE, Widening.Landing.OPENER,
+                            Widening.Purpose.AUTHENTICATION), pending.widening(),
+                            "the callback merges into the live session and answers the completion page"));
+        }
+
+        @Test
+        @DisplayName("Should answer the completed page without a re-drive when the session already meets the context")
+        void shouldCompleteAnAlreadySatisfiedContext() {
+            String cookie = liveSessionCookie(OIDC_SCOPES);
+            alreadySatisfied = true;
+
+            StepUpOutcome outcome = upstream(new UpstreamTrigger(null, "urn:example:gold", null), IFRAME_NAVIGATION,
+                    cookie);
+
+            assertCompletionPage(outcome, "completed");
+            assertTrue(outcome.setCookieHeaders().isEmpty(), "no binding cookie without a re-drive");
+            assertEquals(0, pendingStore.size(), "no pending record without a re-drive");
+        }
+
+        @Test
+        @DisplayName("Should raise PENDING_AUTHORIZATION_SATURATED for a scope when the pending store is full")
+        void shouldRefuseWhenSaturated() {
+            String cookie = liveSessionCookie(OIDC_SCOPES);
+            for (int i = 0; i < PENDING_CAPACITY; i++) {
+                pendingStore.store(PendingAuthorizationRecord.create(FlowContext.create(GATEWAY_ORIGIN + "/auth/callback"),
+                        "/held", OIDC_SCOPES, "203.0.113." + i, T0), T0);
+            }
+            UpstreamTrigger trigger = new UpstreamTrigger(DEMANDED, null, null);
+
+            GatewayException thrown = assertThrows(GatewayException.class,
+                    () -> upstream(trigger, IFRAME_NAVIGATION, cookie));
+
+            assertEquals(EventType.PENDING_AUTHORIZATION_SATURATED, thrown.getEventType());
+            assertEquals(503, thrown.getEventType().httpStatus());
+            assertEquals(PENDING_CAPACITY, pendingStore.size(), "no widening record was stored");
+            assertTrue(sessionBinding.resolve(cookie, T0).isPresent(), "the live session is left as it was");
+        }
+
+        @Test
+        @DisplayName("Should keep the parameter values out of the trigger's string form")
+        void shouldRedactTheTrigger() {
+            UpstreamTrigger trigger = new UpstreamTrigger(DEMANDED, "urn:example:gold", "300");
+
+            String text = trigger.toString();
+
+            assertAll("presence only",
+                    () -> assertFalse(text.contains(DEMANDED), text),
+                    () -> assertFalse(text.contains("urn:example:gold"), text),
+                    () -> assertFalse(text.contains("300"), text),
+                    () -> assertTrue(trigger.isPresent()),
+                    () -> assertFalse(UpstreamTrigger.ABSENT.isPresent(), "no parameter, the route trigger"));
         }
     }
 }

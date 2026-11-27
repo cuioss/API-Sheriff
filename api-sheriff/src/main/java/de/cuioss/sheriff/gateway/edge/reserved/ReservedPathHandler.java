@@ -16,6 +16,7 @@
 package de.cuioss.sheriff.gateway.edge.reserved;
 
 import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -25,6 +26,7 @@ import java.util.Optional;
 import de.cuioss.sheriff.gateway.bff.csrf.CsrfDefence;
 import de.cuioss.sheriff.gateway.bff.reserved.ReservedPathRegistry;
 import de.cuioss.sheriff.gateway.bff.reserved.ReservedPathRegistry.ReservedEndpoint;
+import de.cuioss.sheriff.gateway.bff.reserved.StepUpEndpoint;
 import de.cuioss.sheriff.gateway.bff.runtime.BffRuntime;
 import de.cuioss.sheriff.gateway.edge.end.ResponseEnds;
 import de.cuioss.sheriff.gateway.edge.error.ErrorResponseWriter;
@@ -57,6 +59,9 @@ public final class ReservedPathHandler {
 
     private static final String CLAIMS_PARAM = "claims";
     private static final String RETURN_URL_PARAM = "returnUrl";
+    private static final String SCOPE_PARAM = "scope";
+    private static final String ACR_VALUES_PARAM = "acr_values";
+    private static final String MAX_AGE_PARAM = "max_age";
     private static final String STATE_PARAM = "state";
     private static final String COOKIE_HEADER = "Cookie";
     private static final String ORIGIN_HEADER = "Origin";
@@ -174,17 +179,21 @@ public final class ReservedPathHandler {
         // re-parses.
         String rawFormBody = kind == ReservedEndpoint.BACKCHANNEL_LOGOUT ? ReservedBodyReader.readFormBody(ctx) : null;
         // Origin and the Fetch Metadata headers are the provenance the logout leg demands before it ends a
-        // session; every other handler ignores them.
+        // session, and the step-up endpoint's upstream-signalled trigger before it starts a step-up; every
+        // other handler ignores them.
         CsrfDefence.FetchMetadata fetchMetadata = new CsrfDefence.FetchMetadata(
                 request.firstHeader(SEC_FETCH_SITE_HEADER).orElse(null),
                 request.firstHeader(SEC_FETCH_MODE_HEADER).orElse(null),
                 request.firstHeader(SEC_FETCH_DEST_HEADER).orElse(null),
                 speculativeMarker(request));
+        StepUpEndpoint.UpstreamTrigger upstreamTrigger = new StepUpEndpoint.UpstreamTrigger(
+                firstQueryParam(ctx, SCOPE_PARAM), firstQueryParam(ctx, ACR_VALUES_PARAM),
+                firstQueryParam(ctx, MAX_AGE_PARAM));
         BffRuntime.ReservedHttpRequest reservedRequest = new BffRuntime.ReservedHttpRequest(
                 ctx.request().query(), cookieHeader, request.firstHeader(ORIGIN_HEADER).orElse(null),
                 fetchMetadata, firstQueryParam(ctx, CLAIMS_PARAM),
-                firstQueryParam(ctx, RETURN_URL_PARAM), firstQueryParam(ctx, STATE_PARAM), rawFormBody, method,
-                bffRuntime.pendingQuotaKey(request));
+                firstQueryParam(ctx, RETURN_URL_PARAM), upstreamTrigger, firstQueryParam(ctx, STATE_PARAM),
+                rawFormBody, method, bffRuntime.pendingQuotaKey(request));
         BffRuntime.ReservedHttpResponse response = bffRuntime.dispatch(kind, reservedRequest, Instant.now());
         renderReserved(ctx, request, kind, response);
     }
@@ -215,7 +224,8 @@ public final class ReservedPathHandler {
      * status without a {@code Location} — negotiates an HTML error page
      * ({@link ErrorPageClassifier.Exit#CALLBACK_FAILURE}); its own {@code Set-Cookie} lines ride
      * on the page. Every other reserved outcome written here, the user-info JSON, the logout
-     * confirmation page and every redirect included, is written in its current shape.
+     * confirmation page, the step-up completion page and every redirect included, is written in its
+     * current shape.
      * <p>
      * <strong>One outcome is not written here at all</strong>: the {@code 404} of the client JWKS
      * endpoint's withheld form (client-secret mode, where there is no key set to publish). It is
@@ -225,6 +235,13 @@ public final class ReservedPathHandler {
      * imitation. A {@code 404} written in a shape of its own would let an anonymous caller tell a
      * client-secret gateway from a gateway without the endpoint. The path stays reserved all the same:
      * the request was matched by the reserved-path registry and never reaches route selection.
+     * <p>
+     * <strong>An outcome's own headers win.</strong> A stage header — a gateway {@code security_headers}
+     * entry among them — whose name, compared case-insensitively, the outcome sets itself is not written:
+     * the outcome's value replaces it. The step-up completion page relies on this: its
+     * {@code Content-Security-Policy} ({@code frame-ancestors 'self'}) and its
+     * {@code X-Frame-Options: SAMEORIGIN} replace a configured {@code frame_deny} for that one response,
+     * so a same-origin hidden iframe can host it while no other origin can frame it.
      */
     private void renderReserved(RoutingContext ctx, PipelineRequest request, ReservedEndpoint kind,
             BffRuntime.ReservedHttpResponse response) {
@@ -237,7 +254,8 @@ public final class ReservedPathHandler {
                 response.setCookieHeaders())) {
             return;
         }
-        Map<String, String> stageHeaders = request.gatewayAuthoredResponseHeaders();
+        Map<String, String> stageHeaders = withoutNamesOf(request.gatewayAuthoredResponseHeaders(),
+                response.headers());
         List<String> stageSetCookies = request.responseSetCookies();
         ctx.vertx().runOnContext(v -> {
             HttpServerResponse httpResponse = ctx.response();
@@ -254,6 +272,24 @@ public final class ReservedPathHandler {
             ResponseEnds.endResponse(ctx,
                     () -> response.bodyOptional().map(httpResponse::end).orElseGet(httpResponse::end));
         });
+    }
+
+    /**
+     * The stage headers minus every name, compared case-insensitively, the outcome sets itself — so the
+     * outcome's value is the one written, whatever casing either side uses.
+     */
+    private static Map<String, String> withoutNamesOf(Map<String, String> stageHeaders,
+            Map<String, String> outcomeHeaders) {
+        if (outcomeHeaders.isEmpty()) {
+            return stageHeaders;
+        }
+        Map<String, String> kept = new LinkedHashMap<>();
+        stageHeaders.forEach((name, value) -> {
+            if (outcomeHeaders.keySet().stream().noneMatch(name::equalsIgnoreCase)) {
+                kept.put(name, value);
+            }
+        });
+        return kept;
     }
 
     /**
@@ -275,7 +311,8 @@ public final class ReservedPathHandler {
 
     /**
      * Reads the first <em>decoded</em> value of a reserved-path query parameter ({@code claims},
-     * {@code returnUrl}, {@code state}) from the transport. The pipeline query carries the raw,
+     * {@code returnUrl}, {@code scope}, {@code acr_values}, {@code max_age}, {@code state}) from the
+     * transport. The pipeline query carries the raw,
      * still-encoded pair sequence (ADR-0047), which is the wrong form for these consumers: they compare or
      * redirect on the value's meaning, so they read Vert.x's decoded view instead.
      * <p>

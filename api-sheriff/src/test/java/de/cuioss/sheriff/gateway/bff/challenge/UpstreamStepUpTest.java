@@ -52,7 +52,8 @@ import org.junit.jupiter.params.provider.EnumSource;
 
 /**
  * The per-request decision of the upstream-signalled step-up leg: refresh first and replay a bodyless
- * request exactly once, or answer with the browser leg.
+ * request exactly once, or answer with the browser leg — the {@code 403} step-up problem whose only
+ * extension member is a {@code step_up_url} on the configured step-up path.
  * <p>
  * Every case runs against a real server-mode {@link SessionBinding} holding one live session, and a
  * scripted {@link ScopeRefresh} that records each call. The bodyless flag every case hands the decision is
@@ -62,6 +63,9 @@ import org.junit.jupiter.params.provider.EnumSource;
 @EnableGeneratorController
 @DisplayName("UpstreamStepUp — refresh first, replay a bodyless request once")
 class UpstreamStepUpTest {
+
+    /** The configured {@code oidc.step_up.path} every {@code step_up_url} is built on. */
+    private static final String STEP_UP_PATH = "/auth/step-up";
 
     private final List<Set<String>> refreshCalls = new ArrayList<>();
 
@@ -127,8 +131,8 @@ class UpstreamStepUpTest {
 
         /**
          * The dispatch frames only {@code GET} and {@code HEAD} without a declared length as bodyless. Every
-         * other method is framed as streamed — an {@code OPTIONS} or a {@code DELETE} with no declared length
-         * may still carry a chunked body — so it cannot be sent a second time framed like the first.
+         * other request is framed as streamed, whatever length it declares, so it cannot be sent a second
+         * time framed like the first.
          */
         @ParameterizedTest(name = "{0} declaring length {1} is not replayed and gets the browser leg")
         @CsvSource({"POST, 12", "DELETE, 1", "PUT, -1", "PATCH, -1", "DELETE, -1", "OPTIONS, -1"})
@@ -157,7 +161,8 @@ class UpstreamStepUpTest {
         @DisplayName("transparent refresh off: the pass-through obtains nothing and the browser leg answers")
         void shouldAnswerTheBrowserLegWithTransparentRefreshOff() {
             UpstreamStepUp passThrough = new UpstreamStepUp(binding, (live, cookie, requested, now) ->
-                    RefreshResult.mediate(new SessionBinding.BoundSession(live, List.of())), Clock.systemUTC());
+                    RefreshResult.mediate(new SessionBinding.BoundSession(live, List.of())), STEP_UP_PATH,
+                    Clock.systemUTC());
 
             UpstreamDecision decision = passThrough.decide(route, scopeChallenge(), cookieHeader,
                     session.accessToken(), true);
@@ -207,6 +212,108 @@ class UpstreamStepUpTest {
 
             assertBrowserLeg(decision, List.of());
             assertTrue(refreshCalls.isEmpty(), "an RFC 9470 challenge is never answered by a refresh");
+        }
+    }
+
+    @Nested
+    @DisplayName("the step_up_url of the browser leg")
+    class StepUpUrl {
+
+        @Test
+        @DisplayName("a scope challenge outside the grant points at the step-up path with the scope only")
+        void shouldBuildTheScopeUrl() {
+            UpstreamDecision decision = stepUp().decide(route,
+                    new UpstreamChallenge.InsufficientScope(Set.of("ungranted-" + challengedScope)), cookieHeader,
+                    session.accessToken(), true);
+
+            assertBrowserLeg(decision, List.of());
+            assertEquals(STEP_UP_PATH + "?scope=ungranted-" + challengedScope, stepUpUrl(decision),
+                    "the step-up path and the demanded scope — no request query, no token, no session id");
+        }
+
+        @Test
+        @DisplayName("several demanded scopes are space-joined and percent-encoded, in challenge order")
+        void shouldPercentEncodeAndSpaceJoinTheScopes() {
+            UpstreamChallenge demanded = UpstreamChallenge.InsufficientScope.of("orders:write a+b&c=d/e")
+                    .orElseThrow();
+
+            UpstreamDecision decision = stepUp().decide(route, demanded, cookieHeader, session.accessToken(), true);
+
+            assertBrowserLeg(decision, List.of());
+            assertEquals(STEP_UP_PATH + "?scope=orders%3Awrite%20a%2Bb%26c%3Dd%2Fe", stepUpUrl(decision),
+                    "a space is %20 and every reserved character of the upstream text is percent-encoded");
+        }
+
+        @Test
+        @DisplayName("a body-bearing request challenged for a granted scope still points at that scope")
+        void shouldBuildTheScopeUrlForABodyBearingRequest() {
+            UpstreamDecision decision = decideScope(false, session.accessToken());
+
+            assertBrowserLeg(decision, List.of());
+            assertEquals(STEP_UP_PATH + "?scope=" + challengedScope, stepUpUrl(decision));
+        }
+
+        @Test
+        @DisplayName("an RFC 9470 challenge points at the step-up path with acr_values and max_age")
+        void shouldBuildTheAuthenticationUrl() {
+            UpstreamDecision decision = stepUp().decide(route, authenticationChallenge(
+                    "Bearer error=\"insufficient_user_authentication\", acr_values=\"urn:example:gold\", max_age=300"),
+                    cookieHeader, session.accessToken(), true);
+
+            assertBrowserLeg(decision, List.of());
+            assertEquals(STEP_UP_PATH + "?acr_values=urn%3Aexample%3Agold&max_age=300", stepUpUrl(decision));
+        }
+
+        @Test
+        @DisplayName("an RFC 9470 challenge naming acr_values alone carries no max_age parameter")
+        void shouldOmitAnUnnamedMaxAge() {
+            UpstreamDecision decision = stepUp().decide(route, authenticationChallenge(
+                    "Bearer error=\"insufficient_user_authentication\", acr_values=\"urn:example:gold urn:example:silver\""),
+                    cookieHeader, session.accessToken(), true);
+
+            assertBrowserLeg(decision, List.of());
+            assertEquals(STEP_UP_PATH + "?acr_values=urn%3Aexample%3Agold%20urn%3Aexample%3Asilver",
+                    stepUpUrl(decision));
+        }
+
+        @Test
+        @DisplayName("an RFC 9470 challenge naming max_age alone carries no acr_values parameter")
+        void shouldOmitUnnamedAcrValues() {
+            UpstreamDecision decision = stepUp().decide(route, authenticationChallenge(
+                    "Bearer error=\"insufficient_user_authentication\", max_age=60"),
+                    cookieHeader, session.accessToken(), true);
+
+            assertBrowserLeg(decision, List.of());
+            assertEquals(STEP_UP_PATH + "?max_age=60", stepUpUrl(decision));
+        }
+
+        @Test
+        @DisplayName("without oidc.step_up.path the step-up problem carries no extension member")
+        void shouldCarryNoMemberWithoutAStepUpPath() {
+            UpstreamDecision decision = stepUp(null).decide(route,
+                    new UpstreamChallenge.InsufficientScope(Set.of("ungranted-" + challengedScope)), cookieHeader,
+                    session.accessToken(), true);
+
+            UpstreamDecision.Answer answer = assertInstanceOf(UpstreamDecision.Answer.class, decision);
+            assertEquals(EventType.UPSTREAM_STEP_UP_REQUIRED, answer.problem().getEventType());
+            assertTrue(answer.problem().getProblemExtensions().isEmpty(), "no URL to answer with, no member");
+        }
+
+        @Test
+        @DisplayName("the step-up problem's internal message names the route only, never the challenge text")
+        void shouldKeepTheChallengeOutOfTheMessage() {
+            UpstreamDecision decision = stepUp().decide(route,
+                    new UpstreamChallenge.InsufficientScope(Set.of("ungranted-" + challengedScope)), cookieHeader,
+                    session.accessToken(), true);
+
+            UpstreamDecision.Answer answer = assertInstanceOf(UpstreamDecision.Answer.class, decision);
+            assertFalse(answer.problem().getMessage().contains(challengedScope),
+                    "the upstream's scope text reaches the client only inside the encoded step_up_url");
+        }
+
+        private UpstreamChallenge authenticationChallenge(String header) {
+            return new UpstreamChallenge.InsufficientUserAuthentication(
+                    new StepUpChallengeParser().parse(header).orElseThrow());
         }
     }
 
@@ -294,10 +401,14 @@ class UpstreamStepUpTest {
     }
 
     private UpstreamStepUp stepUp() {
+        return stepUp(STEP_UP_PATH);
+    }
+
+    private UpstreamStepUp stepUp(@Nullable String stepUpPath) {
         return new UpstreamStepUp(binding, (live, cookie, requested, now) -> {
             refreshCalls.add(Set.copyOf(requested));
             return scriptedRefresh;
-        }, Clock.systemUTC());
+        }, stepUpPath, Clock.systemUTC());
     }
 
     /** A refresh keeping the session, re-bound with the refreshed token and carrying {@code activeScopes}. */
@@ -318,8 +429,18 @@ class UpstreamStepUpTest {
         UpstreamDecision.Answer answer = assertInstanceOf(UpstreamDecision.Answer.class, decision,
                 "the browser leg answers instead of relaying or replaying");
         assertAll("the step-up answer",
-                () -> assertEquals(EventType.SCOPE_MISSING, answer.problem().getEventType(), "the step-up problem"),
+                () -> assertEquals(EventType.UPSTREAM_STEP_UP_REQUIRED, answer.problem().getEventType(),
+                        "the step-up problem"),
+                () -> assertEquals(List.of(UpstreamStepUp.STEP_UP_URL_MEMBER),
+                        List.copyOf(answer.problem().getProblemExtensions().keySet()),
+                        "step_up_url is the problem's only extension member — never missing_scopes"),
                 () -> assertEquals(setCookies, answer.setCookieHeaders(), "the answer's own Set-Cookie lines"));
+    }
+
+    /** The {@code step_up_url} member of a browser-leg answer. */
+    private static Object stepUpUrl(UpstreamDecision decision) {
+        UpstreamDecision.Answer answer = assertInstanceOf(UpstreamDecision.Answer.class, decision);
+        return answer.problem().getProblemExtensions().get(UpstreamStepUp.STEP_UP_URL_MEMBER);
     }
 
     private static void assertRefreshFailure(UpstreamDecision decision, List<String> setCookies) {

@@ -15,12 +15,17 @@
  */
 package de.cuioss.sheriff.gateway.bff.challenge;
 
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.StringJoiner;
 import java.util.TreeSet;
 
 
@@ -31,6 +36,7 @@ import de.cuioss.sheriff.gateway.bff.session.SessionRecord;
 import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.events.GatewayException;
 import de.cuioss.sheriff.gateway.routing.Route;
+import de.cuioss.sheriff.token.client.flow.StepUpChallengeParser.StepUpChallenge;
 import de.cuioss.tools.logging.CuiLogger;
 import org.jspecify.annotations.Nullable;
 
@@ -79,13 +85,29 @@ import org.jspecify.annotations.Nullable;
  * response is already in hand, so no login redirect is offered here.
  * <p>
  * <strong>The browser leg.</strong> Every other challenge — a scope outside {@code S}, a body-bearing
- * request, a request relayed without a bearer, a stale {@code Cookie} header, and every RFC 9470
- * {@code insufficient_user_authentication} challenge — is answered with the step-up problem instead of
- * the upstream answer, without a refresh call.
+ * request, a request relayed without a bearer, a stale {@code Cookie} header, a refresh that did not
+ * obtain the scopes, and every RFC 9470 {@code insufficient_user_authentication} challenge — is answered
+ * with the step-up problem instead of the upstream answer: {@code 403} {@code application/problem+json}
+ * ({@link EventType#UPSTREAM_STEP_UP_REQUIRED}) whose one extension member, {@code step_up_url}, points
+ * at the step-up endpoint on {@code oidc.step_up.path}:
+ * <ul>
+ *   <li>{@code {oidc.step_up.path}?scope={s}} for a scope challenge — the demanded tokens space-joined
+ *       and percent-encoded;</li>
+ *   <li>{@code {oidc.step_up.path}?acr_values={…}&max_age={…}} for an RFC 9470 challenge, each parameter
+ *       present only when the challenge names it, {@code acr_values} percent-encoded.</li>
+ * </ul>
+ * The application opens that URL in a popup or a hidden iframe; the step-up endpoint widens or steps up
+ * the live session and lands on a completion page that reports the outcome to the application. The URL
+ * carries no request query, no token and no session id, and the problem carries no
+ * {@code missing_scopes} member — that member names boot-configured scopes only. A gateway without
+ * {@code oidc.step_up.path} — which boot validation refuses to combine with {@code upstream_step_up} —
+ * answers the problem without the member.
  * <p>
- * <strong>Untrusted input.</strong> The scope names come from the upstream; they passed the grammar and
- * bounds of {@link UpstreamChallenge} and are compared against the session's sets only. Nothing of the
- * challenge, of a token or of the session is logged: the diagnostics name the route id alone.
+ * <strong>Untrusted input.</strong> The scope names and the authentication context come from the
+ * upstream; they passed the grammar and bounds of {@link UpstreamChallenge}, are compared against the
+ * session's sets only, and reach the client only percent-encoded inside the gateway-built
+ * {@code step_up_url} (ADR-0081). Nothing of the challenge, of a token or of the session is logged: the
+ * diagnostics name the route id alone.
  * <p>
  * Framework-free and thread-safe: the instance holds immutable collaborators only.
  *
@@ -96,8 +118,16 @@ public final class UpstreamStepUp {
 
     private static final CuiLogger LOGGER = new CuiLogger(UpstreamStepUp.class);
 
+    /** The problem extension member naming the URL the browser leg is started at. */
+    public static final String STEP_UP_URL_MEMBER = "step_up_url";
+
+    private static final String SCOPE_PARAMETER = "scope";
+    private static final String ACR_VALUES_PARAMETER = "acr_values";
+    private static final String MAX_AGE_PARAMETER = "max_age";
+
     private final SessionBinding sessionBinding;
     private final ScopeRefresh scopeRefresh;
+    private final @Nullable String stepUpPath;
     private final Clock clock;
 
     /**
@@ -108,11 +138,16 @@ public final class UpstreamStepUp {
      * @param scopeRefresh   the scope-driven refresh seam the session stage uses — the refresh
      *                       coordinator's scope-driven leg, or the pass-through binding when transparent
      *                       refresh is off, which sends every scope challenge to the browser leg
+     * @param stepUpPath     the configured {@code oidc.step_up.path} the {@code step_up_url} is built on;
+     *                       {@code null} when none is configured, in which case the browser leg's problem
+     *                       carries no {@code step_up_url}
      * @param clock          the reference clock (TTL anchor for session resolution and refresh)
      */
-    public UpstreamStepUp(SessionBinding sessionBinding, ScopeRefresh scopeRefresh, Clock clock) {
+    public UpstreamStepUp(SessionBinding sessionBinding, ScopeRefresh scopeRefresh, @Nullable String stepUpPath,
+            Clock clock) {
         this.sessionBinding = Objects.requireNonNull(sessionBinding, "sessionBinding");
         this.scopeRefresh = Objects.requireNonNull(scopeRefresh, "scopeRefresh");
+        this.stepUpPath = stepUpPath;
         this.clock = Objects.requireNonNull(clock, "clock");
     }
 
@@ -137,7 +172,8 @@ public final class UpstreamStepUp {
             case UpstreamChallenge.None _ -> UpstreamDecision.relay();
             case UpstreamChallenge.InsufficientScope(Set<String> scopes) ->
                 decideScope(route, scopes, cookieHeader, relayedBearer, bodyless);
-            case UpstreamChallenge.InsufficientUserAuthentication _ -> browserStepUp(route, List.of());
+            case UpstreamChallenge.InsufficientUserAuthentication(StepUpChallenge stepUp) ->
+                browserStepUp(route, authenticationQuery(stepUp), List.of());
         };
     }
 
@@ -148,7 +184,7 @@ public final class UpstreamStepUp {
     private UpstreamDecision decideScope(Route route, Set<String> scopes, @Nullable String cookieHeader,
             @Nullable String relayedBearer, boolean bodyless) {
         if (!bodyless || relayedBearer == null) {
-            return browserStepUp(route, List.of());
+            return browserStepUp(route, scopeQuery(scopes), List.of());
         }
         Instant now = clock.instant();
         Optional<SessionRecord> resolved = sessionBinding.resolve(cookieHeader, now);
@@ -161,7 +197,7 @@ public final class UpstreamStepUp {
         }
         SessionRecord session = resolved.get();
         if (!relayedBearer.equals(session.accessToken()) || !session.grantedScopes().containsAll(scopes)) {
-            return browserStepUp(route, List.of());
+            return browserStepUp(route, scopeQuery(scopes), List.of());
         }
         Set<String> requested = new TreeSet<>(session.activeScopes());
         requested.addAll(scopes);
@@ -175,7 +211,7 @@ public final class UpstreamStepUp {
                 }
                 // Kept, but the refresh did not obtain the set — a narrower grant, a refresh that is
                 // backing off, or no refresh path at all. The request is never replayed short.
-                yield browserStepUp(route, bound.setCookieHeaders());
+                yield browserStepUp(route, scopeQuery(scopes), bound.setCookieHeaders());
             }
             case RefreshResult.SessionEnded() -> refreshFailure(route, sessionBinding.clearingSetCookieHeaders());
             case RefreshResult.RequestFailed() -> refreshFailure(route, List.of());
@@ -186,13 +222,43 @@ public final class UpstreamStepUp {
     }
 
     /**
-     * The browser leg: the step-up problem instead of the upstream answer, emitting {@code setCookies}.
+     * The browser leg: the step-up problem instead of the upstream answer, carrying the
+     * {@code step_up_url} built from {@code query} and emitting {@code setCookies}.
      */
-    private static UpstreamDecision browserStepUp(Route route, List<String> setCookies) {
+    private UpstreamDecision browserStepUp(Route route, String query, List<String> setCookies) {
         LOGGER.debug("Upstream of route '%s' answered a step-up challenge — answering the step-up instead of "
                 + "relaying it", route.id());
-        return UpstreamDecision.answer(new GatewayException(EventType.SCOPE_MISSING,
-                "upstream signalled a step-up challenge on route " + route.id()), setCookies);
+        Map<String, Object> members = new LinkedHashMap<>();
+        if (stepUpPath != null) {
+            members.put(STEP_UP_URL_MEMBER, stepUpPath + "?" + query);
+        }
+        return UpstreamDecision.answer(new GatewayException(EventType.UPSTREAM_STEP_UP_REQUIRED,
+                "upstream signalled a step-up challenge on route " + route.id(), members), setCookies);
+    }
+
+    /** The {@code step_up_url} query of a scope challenge: the tokens space-joined, percent-encoded. */
+    private static String scopeQuery(Set<String> scopes) {
+        return SCOPE_PARAMETER + "=" + percentEncoded(String.join(" ", scopes));
+    }
+
+    /**
+     * The {@code step_up_url} query of an RFC 9470 challenge: {@code acr_values} percent-encoded and
+     * {@code max_age}, each only when the challenge names it.
+     */
+    private static String authenticationQuery(StepUpChallenge challenge) {
+        StringJoiner query = new StringJoiner("&");
+        challenge.getAcrValues().ifPresent(acr -> query.add(ACR_VALUES_PARAMETER + "=" + percentEncoded(acr)));
+        challenge.getMaxAge().ifPresent(maxAge -> query.add(MAX_AGE_PARAMETER + "=" + maxAge));
+        return query.toString();
+    }
+
+    /**
+     * Percent-encodes a query value: the form encoding of {@link URLEncoder}, with its {@code +} for a
+     * space written as {@code %20}. A literal {@code +} is already {@code %2B} by then, so every
+     * remaining {@code +} was a space.
+     */
+    private static String percentEncoded(String value) {
+        return URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20");
     }
 
     /**

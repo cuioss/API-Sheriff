@@ -59,6 +59,7 @@ import de.cuioss.sheriff.gateway.bff.reserved.ClientJwksEndpoint;
 import de.cuioss.sheriff.gateway.bff.reserved.LoginInitiationEndpoint;
 import de.cuioss.sheriff.gateway.bff.reserved.LogoutEndpoint;
 import de.cuioss.sheriff.gateway.bff.reserved.ReservedPathRegistry;
+import de.cuioss.sheriff.gateway.bff.reserved.StepUpCompletionPage;
 import de.cuioss.sheriff.gateway.bff.reserved.StepUpEndpoint;
 import de.cuioss.sheriff.gateway.bff.reserved.UserInfoEndpoint;
 import de.cuioss.sheriff.gateway.bff.runtime.BffRuntime;
@@ -719,8 +720,12 @@ public class BffRuntimeProducer {
         CallbackEndpoint.CodeExchange codeExchange = (context, params) -> applyRefreshPolicy(
                 authorizationCodeFlow.exchange(metadata.get(), context, params, clientAuthentication),
                 refreshEnabled);
+        // The page an upstream-signalled step-up lands on, for the step-up endpoint's refusals and the
+        // callback of an OPENER widening alike. It holds its nonce generator per instance and is built
+        // here, at run time, so the native image needs no run-time initialisation entry for it.
+        StepUpCompletionPage completionPage = new StepUpCompletionPage(gatewayOrigin);
         CallbackEndpoint callbackEndpoint = new CallbackEndpoint(codeExchange, pendingStore, bindingCookieCodec,
-                sessionBinding, sessionTtl, sessionWidening);
+                sessionBinding, sessionTtl, sessionWidening, completionPage);
 
         // D7/D9 transparent refresh — near-expiry decision + engine RefreshFlow, session persistence.
         // Assembled ONLY when refresh.enabled: with the switch off no coordinator exists and the
@@ -775,9 +780,11 @@ public class BffRuntimeProducer {
                     return new SessionAuthenticationStage.LoginChallenge(redirect.authorizationUrl(),
                             redirect.setCookieHeaders());
                 },
+                // A navigation to a session route is re-driven back to the URL it asked for.
                 (live, returnUrl, neededScopes, quotaKey, now) -> {
                     LoginFlow.LoginRedirect redirect = sessionWidening.initiate(live, returnUrl, neededScopes,
-                            PendingAuthorizationRecord.Widening.Attempt.SILENT, quotaKey, now);
+                            PendingAuthorizationRecord.Widening.Attempt.SILENT,
+                            PendingAuthorizationRecord.Widening.Landing.NAVIGATION, quotaKey, now);
                     return new SessionAuthenticationStage.LoginChallenge(redirect.authorizationUrl(),
                             redirect.setCookieHeaders());
                 },
@@ -787,8 +794,10 @@ public class BffRuntimeProducer {
                 clock);
 
         // D7 RFC 9470 step-up — the engine StepUpHandler mints the step-up transaction inside
-        // ScopedEngineFlows#stepUp. No edge code drives the step-up coordinator: the re-drive is assembled
-        // here and proven at unit level, but a running gateway never reaches it.
+        // ScopedEngineFlows#stepUp. The step-up endpoint drives the coordinator when the browser follows
+        // the step_up_url the upstream-signalled leg answered an insufficient_user_authentication challenge
+        // with; the re-drive's pending record is a widening record of the live session with the OPENER
+        // landing, so the callback merges into that session and answers the completion page.
         // The step-up request names the static oidc.scopes as its scope set and response_mode=query,
         // exactly like the login leg, so the callback stays a top-level GET and the re-drive records
         // oidc.scopes as its requested set (the PLAN-20 residual, ADR-0083). Like the login request it
@@ -797,7 +806,7 @@ public class BffRuntimeProducer {
         StepUpCoordinator stepUpCoordinator = new StepUpCoordinator(
                 (sessionRecord, challenge, now) -> Optional.empty(),
                 challenge -> scopedFlows.stepUp(metadata.get(), challenge, oidc.scopes()),
-                pendingStore, bindingCookieCodec, gatewayOrigin, defaultReturnUrl, oidc.scopes(), clock);
+                pendingStore, bindingCookieCodec, defaultReturnUrl, oidc.scopes(), clock);
 
         // D11 user-info fold — the ID token is validated through the engine first, then its claims are
         // read in their native JSON types through the library's raw-claims view, capped by the
@@ -816,13 +825,22 @@ public class BffRuntimeProducer {
         LoginInitiationEndpoint loginInitiationEndpoint = new LoginInitiationEndpoint(loginFlow, sessionBinding,
                 gatewayOrigin, returnTargetScopes);
 
+        // The one session CSRF defence: the edge enforces it on unsafe-method session requests, and the
+        // logout leg judges its provenance by a derivation of the same trusted origins that also trusts
+        // the gateway's own origin — the origin its confirmation page posts back from — whatever
+        // session.csrf.trusted_origins lists. The step-up endpoint's upstream-signalled trigger judges its
+        // navigation proof by that same derivation.
+        CsrfDefence csrfDefence = new CsrfDefence(trustedOrigins);
+        CsrfDefence logoutDefence = csrfDefence.withGatewayOrigin(gatewayOrigin);
+
         // Step-up endpoint (oidc.step_up.path). It reuses the runtime's ONE SessionWidening (the instance
         // the callback re-drives through), never a second, and the same return-target resolver as the
-        // login fold.
+        // login fold. Its upstream-signalled trigger starts a widening through that same instance, or the
+        // RFC 9470 re-drive through the runtime's one step-up coordinator, and lands on the completion page.
         // It is dispatched only when the registry reserved oidc.step_up.path, so wiring it
         // unconditionally costs nothing when the key is absent.
         StepUpEndpoint stepUpEndpoint = new StepUpEndpoint(sessionWidening, sessionBinding, returnTargetScopes,
-                gatewayOrigin, defaultReturnUrl);
+                gatewayOrigin, defaultReturnUrl, logoutDefence, stepUpCoordinator, completionPage);
 
         // D2c back-channel logout — JWKS signature verification through the engine, then the claim residual.
         // The endpoint stays wired in both modes: it is gated on the binding's IdP-destruction
@@ -854,13 +872,8 @@ public class BffRuntimeProducer {
         // RevocationClient and one ClientAuthentication: once the LogoutEndpoint has destroyed the local
         // session, the session's refresh token is revoked at the identity provider (RFC 7009),
         // synchronously and before the end-session redirect is built. The local destruction stays the
-        // authoritative logout; a failed revocation never turns the logout into an error.
-        // The one session CSRF defence: the edge enforces it on unsafe-method session requests, and the
-        // logout leg judges its provenance by a derivation of the same trusted origins that also trusts
-        // the gateway's own origin — the origin its confirmation page posts back from — whatever
-        // session.csrf.trusted_origins lists.
-        CsrfDefence csrfDefence = new CsrfDefence(trustedOrigins);
-        CsrfDefence logoutDefence = csrfDefence.withGatewayOrigin(gatewayOrigin);
+        // authoritative logout; a failed revocation never turns the logout into an error. The logout leg
+        // judges its provenance by the gateway-origin-trusting defence assembled above.
         // The assembly reads no provider metadata (see buildLogoutEndpoint), so it is built here, once.
         LogoutEndpoint assembledLogoutEndpoint = buildLogoutEndpoint(oidc, gatewayOrigin, metadata, sessionBinding,
                 revocationClient, clientAuthentication, logoutDefence);
@@ -875,7 +888,10 @@ public class BffRuntimeProducer {
         // coordinator's scope-driven leg, sharing its single-flight exclusion and record-named write, so a
         // refresh that loses a race to a widening reports no session — or, with transparent refresh off,
         // through the pass-through that obtains nothing and sends every scope challenge to the browser leg.
-        UpstreamStepUp upstreamStepUp = new UpstreamStepUp(sessionBinding, scopeRefresh, clock);
+        // The browser leg's step_up_url is built on oidc.step_up.path, which boot validation requires
+        // wherever upstream_step_up is declared.
+        UpstreamStepUp upstreamStepUp = new UpstreamStepUp(sessionBinding, scopeRefresh,
+                stepUp == null ? null : stepUp.path(), clock);
         return new BffRuntime(sessionStage, csrfDefence, stepUpCoordinator, callbackEndpoint, logoutEndpoint,
                 backchannelLogoutEndpoint, userInfoEndpoint, loginInitiationEndpoint, stepUpEndpoint,
                 clientCredential.jwksEndpoint(), gatewayJson, sessionRelays, sessionHeld, pendingQuotaKeys,

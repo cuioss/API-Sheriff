@@ -323,7 +323,7 @@ class BffRuntimeProducerTest {
             assertTrue(assembled.isActive(),
                     "an unreachable issuer still yields an active runtime, because discovery is deferred");
             assertEquals(401, assembled.dispatch(ReservedEndpoint.USER_INFO,
-                            new BffRuntime.ReservedHttpRequest("", null, null, null, null, null, null, null, "GET", QUOTA_KEY),
+                            new BffRuntime.ReservedHttpRequest("", null, null, null, null, null, null, null, null, "GET", QUOTA_KEY),
                             Instant.parse("2026-07-25T10:00:00Z")).status(),
                     "the reserved endpoints are wired although no discovery ever ran");
         }
@@ -332,7 +332,8 @@ class BffRuntimeProducerTest {
         @DisplayName("Should keep the back-channel path un-gated — an absent logout_token yields the 400 contract")
         void shouldNotGateBackchannelInServerMode() {
             BffRuntime.ReservedHttpResponse response = runtime.dispatch(ReservedEndpoint.BACKCHANNEL_LOGOUT,
-                    new BffRuntime.ReservedHttpRequest("", null, null, null, null, null, null, "other=value", "POST", QUOTA_KEY),
+                    new BffRuntime.ReservedHttpRequest("", null, null, null, null, null, null, null, "other=value", "POST",
+                            QUOTA_KEY),
                     Instant.parse("2026-07-25T10:00:00Z"));
 
             assertEquals(400, response.status(),
@@ -343,7 +344,7 @@ class BffRuntimeProducerTest {
         @DisplayName("Should wire the user-info fold reachably — no session yields 401")
         void shouldWireUserInfo() {
             BffRuntime.ReservedHttpResponse response = runtime.dispatch(ReservedEndpoint.USER_INFO,
-                    new BffRuntime.ReservedHttpRequest("", null, null, null, null, null, null, null, "GET", QUOTA_KEY),
+                    new BffRuntime.ReservedHttpRequest("", null, null, null, null, null, null, null, null, "GET", QUOTA_KEY),
                     Instant.parse("2026-07-25T10:00:00Z"));
             assertEquals(401, response.status());
         }
@@ -767,7 +768,7 @@ class BffRuntimeProducerTest {
         @DisplayName("Should wire the same reserved endpoints — no session yields 401 from the user-info fold")
         void shouldWireTheSameReservedEndpoints() {
             BffRuntime.ReservedHttpResponse response = runtime.dispatch(ReservedEndpoint.USER_INFO,
-                    new BffRuntime.ReservedHttpRequest("", null, null, null, null, null, null, null, "GET", QUOTA_KEY),
+                    new BffRuntime.ReservedHttpRequest("", null, null, null, null, null, null, null, null, "GET", QUOTA_KEY),
                     Instant.parse("2026-07-25T10:00:00Z"));
             assertEquals(401, response.status(), "both modes drive identical wiring above the session binding");
         }
@@ -776,7 +777,7 @@ class BffRuntimeProducerTest {
         @DisplayName("Should still register the back-channel path, answering a deliberate uncacheable 404")
         void shouldRegisterBackchannelPathGatedTo404() {
             BffRuntime.ReservedHttpResponse response = runtime.dispatch(ReservedEndpoint.BACKCHANNEL_LOGOUT,
-                    new BffRuntime.ReservedHttpRequest("", null, null, null, null, null, null,
+                    new BffRuntime.ReservedHttpRequest("", null, null, null, null, null, null, null,
                             "logout_token=abc.def.ghi", "POST", QUOTA_KEY),
                     Instant.parse("2026-07-25T10:00:00Z"));
 
@@ -1062,7 +1063,8 @@ class BffRuntimeProducerTest {
                                 "the configured key reserves the step-up path on the OIDC host");
                         BffRuntime runtime = producer(oidc).bffRuntime();
                         BffRuntime.ReservedHttpResponse response = runtime.dispatch(ReservedEndpoint.STEP_UP,
-                                new BffRuntime.ReservedHttpRequest("", null, null, null, null, "/orders", null, null, "GET", QUOTA_KEY), NOW);
+                                new BffRuntime.ReservedHttpRequest("", null, null, null, null, "/orders", null, null,
+                                        null, "GET", QUOTA_KEY), NOW);
                         assertEquals(401, response.status(),
                                 "a wired step-up endpoint answers a request without a session 401");
                         assertEquals("application/problem+json", response.headers().get("Content-Type"));
@@ -2040,7 +2042,7 @@ class BffRuntimeProducerTest {
         void shouldRejectUseOfInert() {
             BffRuntime runtime = BffRuntime.inert();
             BffRuntime.ReservedHttpRequest request =
-                    new BffRuntime.ReservedHttpRequest("", null, null, null, null, null, null, null, "GET", QUOTA_KEY);
+                    new BffRuntime.ReservedHttpRequest("", null, null, null, null, null, null, null, null, "GET", QUOTA_KEY);
             Instant now = Instant.now();
             assertThrows(IllegalStateException.class, runtime::sessionStage);
             assertThrows(IllegalStateException.class,
@@ -2252,7 +2254,7 @@ class BffRuntimeProducerTest {
                     .build();
             BffRuntime runtime = producer(oidc, oidcHostname(false), TestTlsConfigurationRegistry.empty()).bffRuntime();
             BffRuntime.ReservedHttpRequest login =
-                    new BffRuntime.ReservedHttpRequest("", null, null, null, null, "/", null, null, "GET", QUOTA_KEY);
+                    new BffRuntime.ReservedHttpRequest("", null, null, null, null, "/", null, null, null, "GET", QUOTA_KEY);
             Instant now = Instant.parse("2026-07-25T10:00:00Z");
 
             GatewayException refused = assertThrows(GatewayException.class,
@@ -2912,7 +2914,7 @@ class BffRuntimeProducerTest {
 
             StubIdentityProvider.ReceivedRequest pushed = receivedBy(
                     StubIdentityProvider.Endpoint.PUSHED_AUTHORIZATION_REQUEST,
-                    () -> coordinated.set(runtime.stepUpCoordinator().coordinate(session, challenge, "/orders/42", QUOTA_KEY, NOW)));
+                    () -> coordinated.set(runtime.stepUpCoordinator().coordinate(session, challenge, QUOTA_KEY, NOW)));
 
             StepUpCoordinator.StepUpOutcome outcome = coordinated.get();
             Map<String, String> form = pushed.form();
@@ -3977,7 +3979,7 @@ class BffRuntimeProducerTest {
                     () -> redirected.set(login(runtime, "/")));
             StubIdentityProvider.ReceivedRequest stepUpPush = receivedBy(
                     StubIdentityProvider.Endpoint.PUSHED_AUTHORIZATION_REQUEST,
-                    () -> coordinated.set(runtime.stepUpCoordinator().coordinate(session, challenge, "/orders/42", QUOTA_KEY, NOW)));
+                    () -> coordinated.set(runtime.stepUpCoordinator().coordinate(session, challenge, QUOTA_KEY, NOW)));
 
             assertPresentsTheBasicCredentialOnly(fixture, loginPush, "the pushed request of the login");
             assertPresentsTheBasicCredentialOnly(fixture, stepUpPush, "the pushed request of the step-up");
@@ -4356,7 +4358,7 @@ class BffRuntimeProducerTest {
             return runtime.dispatch(ReservedEndpoint.LOGOUT,
                     new BffRuntime.ReservedHttpRequest("", sessionCookie, null,
                             new CsrfDefence.FetchMetadata("same-origin", "navigate", "document", null), null, null,
-                            null, null, "POST", QUOTA_KEY),
+                            null, null, null, "POST", QUOTA_KEY),
                     NOW);
         }
 
@@ -4494,7 +4496,8 @@ class BffRuntimeProducerTest {
 
         private static BffRuntime.ReservedHttpResponse clientJwks(BffRuntime runtime, String method) {
             return runtime.dispatch(ReservedEndpoint.CLIENT_JWKS,
-                    new BffRuntime.ReservedHttpRequest("", null, null, null, null, null, null, null, method, QUOTA_KEY), NOW);
+                    new BffRuntime.ReservedHttpRequest("", null, null, null, null, null, null, null, null, method,
+                            QUOTA_KEY), NOW);
         }
 
         /** The one key a {@code GET} on the client JWKS path publishes, asserting that there is exactly one. */
@@ -4584,21 +4587,24 @@ class BffRuntimeProducerTest {
         /** Dispatches the reserved login path for {@code returnUrl} on a browser that holds no session. */
         private static BffRuntime.ReservedHttpResponse login(BffRuntime runtime, String returnUrl) {
             return runtime.dispatch(ReservedEndpoint.LOGIN,
-                    new BffRuntime.ReservedHttpRequest("", null, null, null, null, returnUrl, null, null, "GET", QUOTA_KEY), NOW);
+                    new BffRuntime.ReservedHttpRequest("", null, null, null, null, returnUrl, null, null, null, "GET",
+                            QUOTA_KEY), NOW);
         }
 
         /** Dispatches the reserved step-up path for {@code returnUrl} on a browser presenting {@code sessionCookie}. */
         private static BffRuntime.ReservedHttpResponse stepUp(BffRuntime runtime, String sessionCookie,
                 String returnUrl) {
             return runtime.dispatch(ReservedEndpoint.STEP_UP,
-                    new BffRuntime.ReservedHttpRequest("", sessionCookie, null, null, null, returnUrl, null, null, "GET", QUOTA_KEY), NOW);
+                    new BffRuntime.ReservedHttpRequest("", sessionCookie, null, null, null, returnUrl, null, null, null,
+                            "GET", QUOTA_KEY), NOW);
         }
 
         /** Dispatches the reserved callback path with the raw query and the {@code Cookie} header given. */
         private static BffRuntime.ReservedHttpResponse callback(BffRuntime runtime, String rawQuery,
                 String cookieHeader) {
             return runtime.dispatch(ReservedEndpoint.CALLBACK,
-                    new BffRuntime.ReservedHttpRequest(rawQuery, cookieHeader, null, null, null, null, null, null, "GET", QUOTA_KEY), NOW);
+                    new BffRuntime.ReservedHttpRequest(rawQuery, cookieHeader, null, null, null, null, null, null, null,
+                            "GET", QUOTA_KEY), NOW);
         }
 
         /** The {@code name=value} pair of the browser-binding cookie a redirect set. */
@@ -4701,7 +4707,7 @@ class BffRuntimeProducerTest {
             return runtime.dispatch(ReservedEndpoint.CALLBACK,
                     new BffRuntime.ReservedHttpRequest(
                             "code=" + code + "&state=" + URLEncoder.encode(state, StandardCharsets.UTF_8),
-                            bindingCookie, null, null, null, null, null, null, "GET", QUOTA_KEY),
+                            bindingCookie, null, null, null, null, null, null, null, "GET", QUOTA_KEY),
                     NOW);
         }
 
