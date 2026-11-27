@@ -25,6 +25,8 @@ import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 
+import de.cuioss.sheriff.gateway.bff.challenge.UpstreamChallenge;
+import de.cuioss.sheriff.gateway.bff.challenge.UpstreamDecision;
 import de.cuioss.sheriff.gateway.bff.csrf.CsrfDefence;
 import de.cuioss.sheriff.gateway.bff.refresh.StepUpCoordinator;
 import de.cuioss.sheriff.gateway.bff.reserved.BackchannelLogoutEndpoint;
@@ -36,7 +38,11 @@ import de.cuioss.sheriff.gateway.bff.reserved.ReservedPathRegistry.ReservedEndpo
 import de.cuioss.sheriff.gateway.bff.reserved.StepUpEndpoint;
 import de.cuioss.sheriff.gateway.bff.reserved.UserInfoEndpoint;
 import de.cuioss.sheriff.gateway.bff.session.SessionRelayRegistry;
+import de.cuioss.sheriff.gateway.events.EventType;
+import de.cuioss.sheriff.gateway.events.GatewayException;
 import de.cuioss.sheriff.gateway.pipeline.PipelineRequest;
+import de.cuioss.sheriff.gateway.routing.Route;
+import de.cuioss.tools.logging.CuiLogger;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -73,6 +79,9 @@ import org.jspecify.annotations.Nullable;
  *       {@link ReservedHttpRequest}, so a pending record the login, step-up or callback re-drive arm
  *       stores is counted under the requester's source, exactly as the session stage counts its
  *       own.</li>
+ *   <li>{@link #decideUpstreamAnswer} — the upstream-signalled step-up leg: the edge hands it the
+ *       head of an upstream answer it has not relayed a byte of yet, and is told whether to relay the
+ *       answer or to discard it and answer a problem instead.</li>
  * </ol>
  * The runtime is framework-agnostic (raw request pieces in, a {@link ReservedHttpResponse} out — no
  * JAX-RS / Vert.x coupling), so it is unit-testable without a container. The engine-dependent
@@ -86,6 +95,8 @@ import org.jspecify.annotations.Nullable;
  * @since 1.0
  */
 public final class BffRuntime {
+
+    private static final CuiLogger LOGGER = new CuiLogger(BffRuntime.class);
 
     private static final String CACHE_CONTROL = "Cache-Control";
     private static final String NO_STORE = "no-store";
@@ -228,6 +239,57 @@ public final class BffRuntime {
             sessionRelays.sessionEnded(sessionId);
         }
         return tracked;
+    }
+
+    /**
+     * Reads the head of an upstream answer for a step-up challenge, before the edge has relayed a byte
+     * of it, and decides whether the answer is relayed or replaced — the upstream-signalled step-up leg.
+     * <p>
+     * The leg runs only when all three hold; otherwise the decision is {@link UpstreamDecision#relay()
+     * relay}, and the answer reaches the client exactly as without the leg:
+     * <ul>
+     *   <li>this runtime is active (a BFF variant is configured);</li>
+     *   <li>the route's effective {@code auth} block declares {@code upstream_step_up: true}
+     *       ({@link de.cuioss.sheriff.gateway.config.model.AuthConfig#effectiveUpstreamStepUp()});</li>
+     *   <li>the request was let through on a session — a {@code require: session} route, or the session
+     *       branch of a {@code session_fallback} route. A request let through on a bearer it brought
+     *       itself is never answered for its upstream's challenge.</li>
+     * </ul>
+     * When the leg runs, the upstream status and its {@code WWW-Authenticate} lines are classified by
+     * {@link UpstreamChallenge#parse}. An answer carrying no challenge the leg recognises is relayed. An
+     * {@code insufficient_scope} or an {@code insufficient_user_authentication} challenge is answered the
+     * {@code 403} step-up problem instead, without a refresh call, and the challenged upstream response is
+     * discarded. The decision logs no upstream header text.
+     *
+     * @param route            the selected route
+     * @param admittingSession the session the request was let through with, {@code null} when it was let
+     *                         through without one
+     * @param cookieHeader     the raw request {@code Cookie} header value, may be absent — the session
+     *                         the scope leg refreshes is re-resolved from it
+     * @param upstreamStatus   the upstream response status
+     * @param wwwAuthenticate  every {@code WWW-Authenticate} value of the upstream response, one entry
+     *                         per header line; empty when the header is absent
+     * @param bodyless         whether the request was dispatched without a body — only such a request
+     *                         can be sent to the upstream a second time
+     * @return the decision the edge acts on
+     */
+    public UpstreamDecision decideUpstreamAnswer(Route route,
+            PipelineRequest.@Nullable AdmittingSession admittingSession, @Nullable String cookieHeader,
+            int upstreamStatus, List<String> wwwAuthenticate, boolean bodyless) {
+        Objects.requireNonNull(route, "route");
+        Objects.requireNonNull(wwwAuthenticate, "wwwAuthenticate");
+        if (!active || admittingSession == null || !route.effectiveAuth().effectiveUpstreamStepUp()) {
+            return UpstreamDecision.relay();
+        }
+        return switch (UpstreamChallenge.parse(upstreamStatus, wwwAuthenticate)) {
+            case UpstreamChallenge.None _ -> UpstreamDecision.relay();
+            case UpstreamChallenge.InsufficientScope _, UpstreamChallenge.InsufficientUserAuthentication _ -> {
+                LOGGER.debug("Upstream of route '%s' answered a step-up challenge — answering the step-up "
+                        + "instead of relaying it", route.id());
+                yield UpstreamDecision.answer(new GatewayException(EventType.SCOPE_MISSING,
+                        "upstream signalled a step-up challenge"));
+            }
+        };
     }
 
     /**

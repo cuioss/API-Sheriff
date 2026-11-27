@@ -34,6 +34,7 @@ import de.cuioss.http.security.config.SecurityConfiguration;
 import de.cuioss.sheriff.gateway.ApiSheriffLogMessages;
 import de.cuioss.sheriff.gateway.asset.AssetSource;
 import de.cuioss.sheriff.gateway.asset.DirectoryAssetSource;
+import de.cuioss.sheriff.gateway.bff.challenge.UpstreamDecision;
 import de.cuioss.sheriff.gateway.bff.runtime.BffRuntime;
 import de.cuioss.sheriff.gateway.bff.session.SessionRelayRegistry;
 import de.cuioss.sheriff.gateway.config.model.ResolvedUpstream;
@@ -146,6 +147,10 @@ public final class TerminalDispatch {
     /** The {@code Vary} response header a redirect answer carries for its route's header matchers. */
     private static final String VARY_HEADER = "Vary";
     private static final String CONTENT_LENGTH_HEADER = "Content-Length";
+    /** The request header the upstream-signalled step-up leg re-resolves the session from. */
+    private static final String COOKIE_HEADER = "Cookie";
+    /** The upstream response header the upstream-signalled step-up leg reads its challenge from. */
+    private static final String WWW_AUTHENTICATE_HEADER = "WWW-Authenticate";
     private static final int SERVICE_UNAVAILABLE = 503;
     private static final int NOT_FOUND = 404;
     private static final int BAD_GATEWAY = 502;
@@ -222,6 +227,17 @@ public final class TerminalDispatch {
      * Serves an HTTP or GraphQL route's terminal action: the buffered asset response for an asset
      * route, otherwise the streamed, byte-capped upstream dispatch followed by the streamed response
      * relay.
+     * <p>
+     * <strong>Upstream-signalled step-up.</strong> Once the upstream response head is in hand, and before
+     * any byte of it is written to the client, the head is handed to
+     * {@link BffRuntime#decideUpstreamAnswer} with the route, the session the request was let through with,
+     * the request's {@code Cookie} header, the upstream status, its {@code WWW-Authenticate} lines and
+     * whether the request was dispatched without a body. A route whose effective {@code auth} block does
+     * not declare {@code upstream_step_up: true}, and a request let through without a session, are relayed
+     * exactly as before. When the decision is to answer instead, the upstream response is discarded unread
+     * — its exchange is reset — and the decision's problem is raised to the edge's error path, which
+     * answers it with the route's response headers and the pipeline's {@code Set-Cookie} lines. Only this
+     * proxy path consults the leg: asset, redirect, gRPC and WebSocket routes never do.
      *
      * @param ctx     the request
      * @param request the pipeline request, through stage 5
@@ -256,6 +272,17 @@ public final class TerminalDispatch {
                 request.method(), uri, forward.headers(), inboundBody(ctx), framing));
         sheriffMetrics.recordUpstreamDuration(route.id(), Duration.ofNanos(System.nanoTime() - upstreamStartNanos));
         gatewayEventCounter.increment(EventType.REQUEST_FORWARDED);
+        // The upstream-signalled step-up leg reads the head while nothing of it has reached the client.
+        // A challenged response the leg answers instead is discarded unread: its exchange is reset on the
+        // event loop, like every other release of an upstream response, and the problem goes to the edge's
+        // error path, which writes the stage headers and Set-Cookie lines with it.
+        UpstreamDecision decision = bffRuntime.decideUpstreamAnswer(route, request.admittingSession().orElse(null),
+                request.firstHeader(COOKIE_HEADER).orElse(null), upstream.statusCode(),
+                upstream.headers().getAll(WWW_AUTHENTICATE_HEADER), framing.bodyless());
+        if (decision instanceof UpstreamDecision.Answer(GatewayException problem)) {
+            ctx.vertx().runOnContext(v -> upstream.request().reset());
+            throw problem;
+        }
         // The relay mutates the Vert.x HttpServerResponse (status, headers) and subscribes the
         // upstream pipe — all of which are event-loop-bound and NOT safe to touch from this
         // virtual thread. Hop back onto the event loop exactly like every other terminal path
