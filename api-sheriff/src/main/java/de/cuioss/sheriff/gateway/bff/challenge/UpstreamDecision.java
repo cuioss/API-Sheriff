@@ -15,6 +15,7 @@
  */
 package de.cuioss.sheriff.gateway.bff.challenge;
 
+import java.util.List;
 import java.util.Objects;
 
 
@@ -26,9 +27,13 @@ import de.cuioss.sheriff.gateway.events.GatewayException;
  * <ul>
  *   <li>{@link Relay} — the answer carries no step-up challenge the leg acts on, or the leg does not run
  *       for the request: the upstream response is relayed exactly as without the leg;</li>
+ *   <li>{@link Replay} — the upstream response is discarded unread, and the bodyless request is sent to
+ *       the upstream exactly once more, with only its {@code Authorization} header changed to the
+ *       refreshed access token. The second response is the client's one response, carrying the refresh's
+ *       {@code Set-Cookie} lines beside the ones the pipeline stages accumulated;</li>
  *   <li>{@link Answer} — the upstream response is discarded unread, and the client is answered the
  *       problem instead, through the edge's ordinary error path, with the {@code Set-Cookie} lines the
- *       pipeline stages accumulated.</li>
+ *       pipeline stages accumulated and the ones the decision itself carries.</li>
  * </ul>
  * Immutable and thread-safe.
  *
@@ -45,11 +50,29 @@ public sealed interface UpstreamDecision {
     }
 
     /**
+     * @param accessToken      the refreshed access token the replay carries as {@code Authorization: Bearer}
+     * @param setCookieHeaders the {@code Set-Cookie} values the refresh's re-bind produced
+     * @return the decision to discard the upstream response and replay the request once
+     */
+    static UpstreamDecision replay(String accessToken, List<String> setCookieHeaders) {
+        return new Replay(accessToken, setCookieHeaders);
+    }
+
+    /**
      * @param problem the problem the client is answered instead of the upstream response
      * @return the decision to discard the upstream response and answer {@code problem}
      */
     static UpstreamDecision answer(GatewayException problem) {
-        return new Answer(problem);
+        return new Answer(problem, List.of());
+    }
+
+    /**
+     * @param problem          the problem the client is answered instead of the upstream response
+     * @param setCookieHeaders the {@code Set-Cookie} values the answer carries beside the pipeline's
+     * @return the decision to discard the upstream response and answer {@code problem}
+     */
+    static UpstreamDecision answer(GatewayException problem, List<String> setCookieHeaders) {
+        return new Answer(problem, setCookieHeaders);
     }
 
     /**
@@ -65,19 +88,62 @@ public sealed interface UpstreamDecision {
     }
 
     /**
-     * Discard the upstream response and answer the problem instead.
+     * Discard the upstream response and send the bodyless request once more with the refreshed token.
      *
-     * @param problem the problem rendered to the client; its message is for the log only
+     * @param accessToken      the refreshed access token, the only header value the replay changes
+     * @param setCookieHeaders the {@code Set-Cookie} values the refresh's re-bind produced, emitted on the
+     *                         client's one response
      * @author API Sheriff Team
      * @since 1.0
      */
-    record Answer(GatewayException problem) implements UpstreamDecision {
+    record Replay(String accessToken, List<String> setCookieHeaders) implements UpstreamDecision {
+
+        /**
+         * @throws NullPointerException when {@code accessToken} is {@code null}
+         */
+        public Replay {
+            Objects.requireNonNull(accessToken, "accessToken");
+            setCookieHeaders = setCookieHeaders == null ? List.of() : List.copyOf(setCookieHeaders);
+        }
+
+        /**
+         * Overridden to omit the token and the cookie values: both are credentials.
+         *
+         * @return the number of cookies only
+         */
+        @Override
+        public String toString() {
+            return "Replay[accessToken=<redacted>, setCookieHeaders=" + setCookieHeaders.size() + "]";
+        }
+    }
+
+    /**
+     * Discard the upstream response and answer the problem instead.
+     *
+     * @param problem          the problem rendered to the client; its message is for the log only
+     * @param setCookieHeaders the {@code Set-Cookie} values the answer carries beside the pipeline's — the
+     *                         clearing cookies of a session a refresh ended, or a re-bind's cookies
+     * @author API Sheriff Team
+     * @since 1.0
+     */
+    record Answer(GatewayException problem, List<String> setCookieHeaders) implements UpstreamDecision {
 
         /**
          * @throws NullPointerException when {@code problem} is {@code null}
          */
         public Answer {
             Objects.requireNonNull(problem, "problem");
+            setCookieHeaders = setCookieHeaders == null ? List.of() : List.copyOf(setCookieHeaders);
+        }
+
+        /**
+         * Overridden to omit the cookie values: a {@code Set-Cookie} value can be a session credential.
+         *
+         * @return the problem's event type and the number of cookies
+         */
+        @Override
+        public String toString() {
+            return "Answer[problem=" + problem.getEventType() + ", setCookieHeaders=" + setCookieHeaders.size() + "]";
         }
     }
 }

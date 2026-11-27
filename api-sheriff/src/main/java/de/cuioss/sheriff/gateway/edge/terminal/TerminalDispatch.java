@@ -16,6 +16,7 @@
 package de.cuioss.sheriff.gateway.edge.terminal;
 
 import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -65,6 +66,7 @@ import de.cuioss.sheriff.gateway.routing.Route;
 import de.cuioss.tools.logging.CuiLogger;
 import io.vertx.core.Context;
 import io.vertx.core.Future;
+import io.vertx.core.Handler;
 import io.vertx.core.MultiMap;
 import io.vertx.core.Promise;
 import io.vertx.core.buffer.Buffer;
@@ -151,6 +153,9 @@ public final class TerminalDispatch {
     private static final String COOKIE_HEADER = "Cookie";
     /** The upstream response header the upstream-signalled step-up leg reads its challenge from. */
     private static final String WWW_AUTHENTICATE_HEADER = "WWW-Authenticate";
+    /** The forwarded request header a replay carries the refreshed access token in. */
+    private static final String AUTHORIZATION_HEADER = "Authorization";
+    private static final String BEARER_PREFIX = "Bearer ";
     private static final int SERVICE_UNAVAILABLE = 503;
     private static final int NOT_FOUND = 404;
     private static final int BAD_GATEWAY = 502;
@@ -236,7 +241,14 @@ public final class TerminalDispatch {
      * not declare {@code upstream_step_up: true}, and a request let through without a session, are relayed
      * exactly as before. When the decision is to answer instead, the upstream response is discarded unread
      * — its exchange is reset — and the decision's problem is raised to the edge's error path, which
-     * answers it with the route's response headers and the pipeline's {@code Set-Cookie} lines. Only this
+     * answers it with the route's response headers and the pipeline's {@code Set-Cookie} lines, the
+     * decision's own appended. When the decision is to replay, the upstream response is discarded the same
+     * way and the request is dispatched exactly once more: the same method, URI and forwarded headers with
+     * only {@code Authorization} carrying the refreshed access token, under the same bodyless framing, so no
+     * body is sent and none is buffered (ADR-0060). The replayed response is relayed as the client's one
+     * response with the refresh's {@code Set-Cookie} lines appended, and is never read for a second
+     * replay. A client that leaves while the replay waits for its upstream head is noticed by the guard's
+     * timeout rather than at once, since the client's request has already been read to its end. Only this
      * proxy path consults the leg: asset, redirect, gRPC and WebSocket routes never do.
      *
      * @param ctx     the request
@@ -267,22 +279,34 @@ public final class TerminalDispatch {
                 hardening.requestBodyIdleTimeoutMillis(), hardening.requestBodyDeadlineMillis(), upstreamFailureMapper);
         DispatchStage.BodyFraming framing = DispatchStage.BodyFraming.of(request.method(),
                 request.declaredContentLength(), lateBodyRefusal(ctx));
-        long upstreamStartNanos = System.nanoTime();
-        HttpClientResponse upstream = dispatchMarkingUnreadBody(ctx, () -> dispatchStage.dispatch(route,
+        HttpClientResponse challenged = dispatchUpstream(ctx, route, () -> dispatchStage.dispatch(route,
                 request.method(), uri, forward.headers(), inboundBody(ctx), framing));
-        sheriffMetrics.recordUpstreamDuration(route.id(), Duration.ofNanos(System.nanoTime() - upstreamStartNanos));
-        gatewayEventCounter.increment(EventType.REQUEST_FORWARDED);
         // The upstream-signalled step-up leg reads the head while nothing of it has reached the client.
-        // A challenged response the leg answers instead is discarded unread: its exchange is reset on the
-        // event loop, like every other release of an upstream response, and the problem goes to the edge's
-        // error path, which writes the stage headers and Set-Cookie lines with it.
+        // A challenged response the leg replays or answers instead is discarded unread: its exchange is reset
+        // on the event loop, like every other release of an upstream response.
         UpstreamDecision decision = bffRuntime.decideUpstreamAnswer(route, request.admittingSession().orElse(null),
-                request.firstHeader(COOKIE_HEADER).orElse(null), upstream.statusCode(),
-                upstream.headers().getAll(WWW_AUTHENTICATE_HEADER), framing.bodyless());
-        if (decision instanceof UpstreamDecision.Answer(GatewayException problem)) {
-            ctx.vertx().runOnContext(v -> upstream.request().reset());
-            throw problem;
-        }
+                request.firstHeader(COOKIE_HEADER).orElse(null), request.mediatedBearer().orElse(null),
+                challenged.statusCode(), challenged.headers().getAll(WWW_AUTHENTICATE_HEADER), framing.bodyless());
+        HttpClientResponse upstream = switch (decision) {
+            case UpstreamDecision.Relay _ -> challenged;
+            case UpstreamDecision.Answer(GatewayException problem, List<String> setCookies) -> {
+                // The problem goes to the edge's error path, which writes the stage headers and the
+                // accumulated Set-Cookie lines — the answer's own among them — with it.
+                discardUnread(ctx, challenged);
+                setCookies.forEach(request::addResponseSetCookie);
+                throw problem;
+            }
+            case UpstreamDecision.Replay(String accessToken, List<String> setCookies) -> {
+                // The one replay: the same method, URI and forwarded headers with only Authorization
+                // changed, framed bodyless exactly like the first dispatch. Its response is relayed as the
+                // client's one response, with the refresh's Set-Cookie lines; it is never replayed again.
+                discardUnread(ctx, challenged);
+                setCookies.forEach(request::addResponseSetCookie);
+                Map<String, String> replayHeaders = withBearer(forward.headers(), accessToken);
+                yield dispatchUpstream(ctx, route, () -> dispatchStage.dispatch(route, request.method(), uri,
+                        replayHeaders, new EndedBody(), framing));
+            }
+        };
         // The relay mutates the Vert.x HttpServerResponse (status, headers) and subscribes the
         // upstream pipe — all of which are event-loop-bound and NOT safe to touch from this
         // virtual thread. Hop back onto the event loop exactly like every other terminal path
@@ -863,6 +887,96 @@ public final class TerminalDispatch {
                 connectionRetirement.markFramingRejection(ctx);
             }
             throw rejected;
+        }
+    }
+
+    /**
+     * Runs one proxied upstream dispatch through {@link #dispatchMarkingUnreadBody}, recording its upstream
+     * duration and counting the request as forwarded — once per dispatch, so a replayed request counts
+     * twice.
+     */
+    private HttpClientResponse dispatchUpstream(RoutingContext ctx, Route route, Supplier<HttpClientResponse> dispatch) {
+        long upstreamStartNanos = System.nanoTime();
+        HttpClientResponse upstream = dispatchMarkingUnreadBody(ctx, dispatch);
+        sheriffMetrics.recordUpstreamDuration(route.id(), Duration.ofNanos(System.nanoTime() - upstreamStartNanos));
+        gatewayEventCounter.increment(EventType.REQUEST_FORWARDED);
+        return upstream;
+    }
+
+    /**
+     * Releases an upstream response the step-up leg replays or answers instead, without reading a byte of
+     * it: its exchange is reset on the event loop, like every other release of an upstream response.
+     */
+    private static void discardUnread(RoutingContext ctx, HttpClientResponse upstream) {
+        ctx.vertx().runOnContext(v -> upstream.request().reset());
+    }
+
+    /**
+     * The forwarded headers of a replay: {@code headers} with the value of its {@code Authorization} field
+     * — matched case-insensitively, kept under its name and in its place — replaced by
+     * {@code Bearer accessToken}, and every other field unchanged. The field is appended when absent.
+     *
+     * @param headers     the forwarded headers of the first dispatch
+     * @param accessToken the refreshed access token
+     * @return a new map; {@code headers} is not modified
+     */
+    static Map<String, String> withBearer(Map<String, String> headers, String accessToken) {
+        Map<String, String> replayed = new LinkedHashMap<>();
+        boolean replaced = false;
+        for (Map.Entry<String, String> header : headers.entrySet()) {
+            if (AUTHORIZATION_HEADER.equalsIgnoreCase(header.getKey())) {
+                replayed.put(header.getKey(), BEARER_PREFIX + accessToken);
+                replaced = true;
+            } else {
+                replayed.put(header.getKey(), header.getValue());
+            }
+        }
+        if (!replaced) {
+            replayed.put(AUTHORIZATION_HEADER, BEARER_PREFIX + accessToken);
+        }
+        return replayed;
+    }
+
+    /**
+     * The request body of a replay: a stream that has already ended and never delivers a byte. A replay
+     * is made only for a request dispatched without a body, and the client's request has been read to its
+     * end by the first dispatch, so it cannot be subscribed to again; the replay's bodyless framing watches
+     * this stream instead, which can carry no stray byte. Every handler but the end handler is ignored; an
+     * end handler is told at once that the stream has ended.
+     */
+    static final class EndedBody implements ReadStream<Buffer> {
+
+        @Override
+        public ReadStream<Buffer> exceptionHandler(@Nullable Handler<Throwable> handler) {
+            return this;
+        }
+
+        @Override
+        public ReadStream<Buffer> handler(@Nullable Handler<Buffer> handler) {
+            return this;
+        }
+
+        @Override
+        public ReadStream<Buffer> pause() {
+            return this;
+        }
+
+        @Override
+        public ReadStream<Buffer> resume() {
+            return this;
+        }
+
+        @Override
+        public ReadStream<Buffer> fetch(long amount) {
+            return this;
+        }
+
+        @Override
+        public ReadStream<Buffer> endHandler(@Nullable Handler<Void> endHandler) {
+            if (endHandler != null) {
+                endHandler.handle(null);
+            }
+            return this;
         }
     }
 

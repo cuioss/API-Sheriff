@@ -31,6 +31,7 @@ import java.util.function.Supplier;
 import de.cuioss.http.security.monitoring.SecurityEventCounter;
 import de.cuioss.sheriff.gateway.auth.GatewayValidator;
 import de.cuioss.sheriff.gateway.auth.JwksTrustProfileResolver;
+import de.cuioss.sheriff.gateway.bff.challenge.UpstreamStepUp;
 import de.cuioss.sheriff.gateway.bff.client.ClientSigningKey;
 import de.cuioss.sheriff.gateway.bff.cookie.CookieKeyMaterial;
 import de.cuioss.sheriff.gateway.bff.cookie.CookieSessionBinding;
@@ -870,9 +871,15 @@ public class BffRuntimeProducer {
         LOGGER.debug("%s-mode BFF runtime assembled for origin %s (issuer %s)",
                 session.isCookieMode() ? OidcConfig.Session.MODE_COOKIE : OidcConfig.Session.MODE_SERVER,
                 gatewayOrigin, issuer);
+        // The upstream-signalled step-up leg refreshes through the session stage's own scope seam — the
+        // coordinator's scope-driven leg, sharing its single-flight exclusion and record-named write, so a
+        // refresh that loses a race to a widening reports no session — or, with transparent refresh off,
+        // through the pass-through that obtains nothing and sends every scope challenge to the browser leg.
+        UpstreamStepUp upstreamStepUp = new UpstreamStepUp(sessionBinding, scopeRefresh, clock);
         return new BffRuntime(sessionStage, csrfDefence, stepUpCoordinator, callbackEndpoint, logoutEndpoint,
                 backchannelLogoutEndpoint, userInfoEndpoint, loginInitiationEndpoint, stepUpEndpoint,
-                clientCredential.jwksEndpoint(), gatewayJson, sessionRelays, sessionHeld, pendingQuotaKeys);
+                clientCredential.jwksEndpoint(), gatewayJson, sessionRelays, sessionHeld, pendingQuotaKeys,
+                upstreamStepUp);
     }
 
     /**

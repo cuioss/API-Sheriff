@@ -19,14 +19,21 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import de.cuioss.sheriff.gateway.bff.runtime.BffRuntime;
+import de.cuioss.sheriff.gateway.bff.runtime.SessionAuthenticationStage;
 import de.cuioss.sheriff.gateway.bff.session.SessionBinding;
 import de.cuioss.sheriff.gateway.bff.session.SessionRecord;
 import de.cuioss.sheriff.gateway.config.model.AuthConfig;
@@ -55,7 +62,10 @@ import org.junit.jupiter.api.Test;
 /**
  * The upstream-signalled step-up leg at the edge: {@code TerminalDispatch} hands the head of an upstream
  * answer to {@link BffRuntime#decideUpstreamAnswer} before a byte of it reaches the client, and either
- * relays it or discards it and answers the step-up problem instead.
+ * relays it, discards it and replays the bodyless request once with a refreshed token, or discards it and
+ * answers the step-up problem instead. The leg's refresh seam is scripted: it records each scope set it is
+ * asked for, and either obtains that set under a new access token and a re-bind cookie or keeps the session
+ * as it is.
  * <p>
  * Every case drives a real request through {@link GatewayEdgeRoute} against a scripted upstream, over a
  * server-mode session the engine-free active runtime of {@link GatewayEdgeRouteBffWiringTest} lets
@@ -81,7 +91,8 @@ class GatewayEdgeRouteUpstreamStepUpTest {
     private static final String ACR = "urn:example:upstream-gold";
     private static final String USER_AUTHENTICATION_CHALLENGE =
             "Bearer error=\"insufficient_user_authentication\", acr_values=\"" + ACR + "\"";
-    private static final String SCOPE_CHALLENGE = "Bearer error=\"insufficient_scope\", scope=\"orders:write\"";
+    private static final String CHALLENGED_SCOPE = "orders:write";
+    private static final String SCOPE_CHALLENGE = "Bearer error=\"insufficient_scope\", scope=\"" + CHALLENGED_SCOPE + "\"";
 
     /**
      * The verbs every route of this test admits. The seed route admits {@code GET} alone, which the per-route
@@ -101,7 +112,15 @@ class GatewayEdgeRouteUpstreamStepUpTest {
     }
 
     private final AtomicReference<Scripted> script = new AtomicReference<>(new Scripted(200, null));
+    /** What the scripted upstream answers every request after the first with, when set. */
+    private final AtomicReference<@Nullable Scripted> laterScript = new AtomicReference<>();
     private final AtomicInteger upstreamRequests = new AtomicInteger();
+    /** The headers of every request the upstream received, names lower-cased, in arrival order. */
+    private final List<Map<String, List<String>>> upstreamHeaders = new CopyOnWriteArrayList<>();
+    /** The scope sets the step-up leg's refresh seam was asked for, in call order. */
+    private final List<Set<String>> refreshCalls = new CopyOnWriteArrayList<>();
+    /** Whether the step-up leg's refresh obtains the requested scopes; when not, it keeps the session as it is. */
+    private final AtomicBoolean refreshObtainsScopes = new AtomicBoolean(true);
 
     private Vertx vertx;
     private ExecutorService virtualThreadExecutor;
@@ -111,6 +130,8 @@ class GatewayEdgeRouteUpstreamStepUpTest {
     private SessionBinding binding;
     private String upstreamBody;
     private String upstreamMarker;
+    private String refreshedToken;
+    private String rebindCookie;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -118,10 +139,17 @@ class GatewayEdgeRouteUpstreamStepUpTest {
         virtualThreadExecutor = Executors.newVirtualThreadPerTaskExecutor();
         upstreamBody = Generators.letterStrings(16, 32).next();
         upstreamMarker = Generators.letterStrings(8, 16).next();
+        refreshedToken = Generators.letterStrings(16, 32).next();
+        rebindCookie = "rebound=" + Generators.letterStrings(8, 16).next() + "; Path=/; HttpOnly";
         upstream = Awaits.connect(vertx.createHttpServer().requestHandler(request -> {
-            upstreamRequests.incrementAndGet();
+            boolean first = upstreamRequests.incrementAndGet() == 1;
+            Map<String, List<String>> received = new TreeMap<>();
+            request.headers().forEach(header -> received.computeIfAbsent(header.getKey().toLowerCase(Locale.ROOT),
+                    name -> new ArrayList<>()).add(header.getValue()));
+            upstreamHeaders.add(received);
             request.body().onComplete(ignored -> {
-                Scripted answer = script.get();
+                Scripted later = laterScript.get();
+                Scripted answer = first || later == null ? script.get() : later;
                 HttpServerResponse response = request.response().setStatusCode(answer.status())
                         .putHeader(UPSTREAM_MARKER_HEADER, upstreamMarker);
                 if (answer.wwwAuthenticate() != null) {
@@ -132,7 +160,16 @@ class GatewayEdgeRouteUpstreamStepUpTest {
         }).listen(0, LoopbackHost.ADDRESS), "the scripted upstream to start listening");
 
         binding = GatewayEdgeRouteBffWiringTest.serverBinding(GatewayEdgeRouteBffWiringTest.newStore());
-        BffRuntime runtime = GatewayEdgeRouteBffWiringTest.activeRuntime(binding);
+        BffRuntime runtime = GatewayEdgeRouteBffWiringTest.activeRuntime(binding,
+                (session, cookieHeader, requested, now) -> {
+                    refreshCalls.add(Set.copyOf(requested));
+                    if (!refreshObtainsScopes.get()) {
+                        return SessionAuthenticationStage.RefreshResult.mediate(
+                                new SessionBinding.BoundSession(session, List.of()));
+                    }
+                    return SessionAuthenticationStage.RefreshResult.mediate(
+                            new SessionBinding.BoundSession(refreshed(session, requested), List.of(rebindCookie)));
+                });
         front = EdgeFixtures.edge(vertx, virtualThreadExecutor)
                 .routes(route("on", KEY_ON, Require.SESSION, true),
                         route("off", KEY_OFF, Require.SESSION, false),
@@ -203,11 +240,15 @@ class GatewayEdgeRouteUpstreamStepUpTest {
     @DisplayName("key on, insufficient_scope on a body-bearing request: answered, the upstream asked once")
     void shouldAnswerTheScopeChallengeOfABodyBearingRequestWithTheKeyOn() throws Exception {
         script.set(new Scripted(403, SCOPE_CHALLENGE));
+        laterScript.set(new Scripted(200, null));
 
-        EdgeAnswer answer = send(HttpMethod.POST, KEY_ON, login(), Generators.letterStrings(8, 16).next());
+        EdgeAnswer answer = send(HttpMethod.POST, KEY_ON, login(Set.of(CHALLENGED_SCOPE)),
+                Generators.letterStrings(8, 16).next());
 
         assertAnsweredInstead(answer);
-        assertEquals(1, upstreamRequests.get(), "the body-bearing request is sent to the upstream once");
+        assertAll("the granted scope is not refreshed for a request that cannot be replayed",
+                () -> assertEquals(1, upstreamRequests.get(), "the body-bearing request is sent to the upstream once"),
+                () -> assertTrue(refreshCalls.isEmpty(), "no refresh for a body-bearing request"));
     }
 
     @Test
@@ -220,6 +261,73 @@ class GatewayEdgeRouteUpstreamStepUpTest {
         assertRelayed(answer, 401);
         assertEquals(List.of(USER_AUTHENTICATION_CHALLENGE), answer.headers().getAll(WWW_AUTHENTICATE),
                 "a request the gateway let through on no session is never answered for its upstream's challenge");
+    }
+
+    /**
+     * The refresh-first leg end to end: a bodyless request challenged for a scope its session was granted is
+     * refreshed once and sent to the upstream a second time, and the client receives only the second answer.
+     */
+    @Test
+    @DisplayName("key on, insufficient_scope for a granted scope on a GET: refreshed once, replayed once with only Authorization changed")
+    void shouldReplayABodylessRequestOnceWithTheRefreshedToken() throws Exception {
+        script.set(new Scripted(403, SCOPE_CHALLENGE));
+        laterScript.set(new Scripted(200, null));
+
+        EdgeAnswer answer = get(KEY_ON, login(Set.of(CHALLENGED_SCOPE)));
+
+        assertAll("the client receives exactly one response — the replay's",
+                () -> assertEquals(200, answer.status(), "the replayed request's status"),
+                () -> assertEquals(upstreamMarker, answer.headers().get(UPSTREAM_MARKER_HEADER),
+                        "the replayed response's own header"),
+                () -> assertEquals(upstreamBody, answer.body(), "the replayed response's own body"),
+                () -> assertTrue(answer.headers().getAll("Set-Cookie").contains(rebindCookie),
+                        "the refresh's Set-Cookie rides the replayed response: " + answer.headers().getAll("Set-Cookie")),
+                () -> assertEquals(List.of(Set.of(CHALLENGED_SCOPE)), refreshCalls,
+                        "one refresh, for the session's active set united with the challenged scope"),
+                () -> assertEquals(2, upstreamRequests.get(), "the upstream sees the request twice"));
+        Map<String, List<String>> first = upstreamHeaders.getFirst();
+        Map<String, List<String>> replayed = upstreamHeaders.get(1);
+        assertAll("the replay differs from the first request in Authorization only",
+                () -> assertEquals(List.of("Bearer " + refreshedToken), replayed.get("authorization"),
+                        "the replay carries the refreshed token"),
+                () -> assertNotEquals(first.get("authorization"), replayed.get("authorization"),
+                        "the first request carried the session's earlier token"),
+                () -> assertEquals(withoutAuthorization(first), withoutAuthorization(replayed),
+                        "every other header is the same"));
+    }
+
+    @Test
+    @DisplayName("key on, insufficient_scope the refresh does not obtain: the step-up answer, the upstream asked once")
+    void shouldAnswerWhenTheRefreshDoesNotObtainTheScope() throws Exception {
+        script.set(new Scripted(403, SCOPE_CHALLENGE));
+        laterScript.set(new Scripted(200, null));
+        refreshObtainsScopes.set(false);
+
+        EdgeAnswer answer = get(KEY_ON, login(Set.of(CHALLENGED_SCOPE)));
+
+        assertAnsweredInstead(answer);
+        assertAll("one refresh and no replay",
+                () -> assertEquals(1, refreshCalls.size(), "the refresh was tried once"),
+                () -> assertEquals(1, upstreamRequests.get(), "a request whose scope was not obtained is not replayed"));
+    }
+
+    private static Map<String, List<String>> withoutAuthorization(Map<String, List<String>> headers) {
+        Map<String, List<String>> rest = new TreeMap<>(headers);
+        rest.remove("authorization");
+        return rest;
+    }
+
+    /** The session after a refresh that obtained {@code requested}: the refreshed token, {@code requested} active. */
+    private SessionRecord refreshed(SessionRecord session, Set<String> requested) {
+        return SessionRecord.builder().sessionId(session.sessionId())
+                .accessToken(refreshedToken)
+                .refreshToken(Generators.letterStrings(16, 32).next())
+                .idToken(session.idToken())
+                .sub(session.sub())
+                .expiresAt(session.expiresAt())
+                .activeScopes(Set.copyOf(requested))
+                .grantedScopes(session.grantedScopes())
+                .build();
     }
 
     private void assertRelayed(EdgeAnswer answer, int status) {
@@ -246,10 +354,20 @@ class GatewayEdgeRouteUpstreamStepUpTest {
 
     /** Logs a server-mode session in and returns the {@code Cookie} value its browser sends back. */
     private String login() {
+        return login(Set.of());
+    }
+
+    /**
+     * Logs a server-mode session in whose granted scope set is {@code granted} and whose active set is empty,
+     * and returns the {@code Cookie} value its browser sends back.
+     */
+    private String login(Set<String> granted) {
         SessionRecord session = SessionRecord.builder().sessionId(SessionRecord.newSessionId())
                 .accessToken(Generators.letterStrings(16, 32).next())
+                .refreshToken(Generators.letterStrings(16, 32).next())
                 .idToken(Generators.letterStrings(16, 32).next())
                 .sub(Generators.letterStrings(8, 16).next())
+                .grantedScopes(granted)
                 .expiresAt(Instant.now().plus(Duration.ofHours(1))).build();
         String setCookie = binding.bind(session, Instant.now()).setCookieHeaders().getFirst();
         return setCookie.substring(0, setCookie.indexOf(';'));

@@ -44,6 +44,7 @@ import de.cuioss.http.forwarded.ForwardedResolverConfig;
 import de.cuioss.http.security.config.SecurityConfiguration;
 import de.cuioss.http.security.monitoring.SecurityEventCounter;
 import de.cuioss.sheriff.gateway.auth.AuthBranch;
+import de.cuioss.sheriff.gateway.bff.challenge.UpstreamStepUp;
 import de.cuioss.sheriff.gateway.bff.client.ClientSigningKey;
 import de.cuioss.sheriff.gateway.bff.cookie.CookieSessionBinding;
 import de.cuioss.sheriff.gateway.bff.cookie.SealedSessionCookieCodec;
@@ -181,6 +182,14 @@ public class GatewayEdgeRouteBffWiringTest {
      * absolute lifetime is the only deadline in play unless a case sets its own.
      */
     static final Duration NO_IDLE_EFFECT = Duration.ofHours(8);
+    /**
+     * The scope-driven refresh seam of the engine-free fixtures: it hands the session back unchanged, so a
+     * session short of a scope is never refreshed into one that carries it. The session stage and the
+     * upstream-signalled step-up leg share it, as they share the coordinator's leg in production.
+     */
+    private static final SessionAuthenticationStage.ScopeRefresh UNCHANGED_SCOPE_REFRESH =
+            (session, cookieHeader, requestedScopes, instant) -> SessionAuthenticationStage.RefreshResult.mediate(
+                    new SessionBinding.BoundSession(session, List.of()));
 
     /**
      * A fixture store: sixteen sessions, no per-subject bound a fixture reaches, and nobody told of
@@ -1114,7 +1123,8 @@ public class GatewayEdgeRouteBffWiringTest {
                     () -> logoutEndpoint(sessionBinding), backchannel, userInfo, login,
                     engineFreeStepUpEndpoint(widening, sessionBinding), ClientJwksEndpoint.withheld(),
                     gatewayJson(), new SessionRelayRegistry(16, Clock.systemUTC()), sessionId -> true,
-                    untrustingQuotaKeys());
+                    untrustingQuotaKeys(), new UpstreamStepUp(sessionBinding, UNCHANGED_SCOPE_REFRESH,
+                            Clock.systemUTC()));
         }
     }
 
@@ -2543,7 +2553,21 @@ public class GatewayEdgeRouteBffWiringTest {
                 new InMemoryPendingAuthorizationStore(16, _ -> {
                 }), scopes -> {
                     throw new AssertionError("engine authorize must not be reached");
-                }, false, untrustingQuotaKeys());
+                }, false, untrustingQuotaKeys(), UNCHANGED_SCOPE_REFRESH);
+    }
+
+    /**
+     * The same engine-free active runtime as {@link #activeRuntime(SessionBinding)}, whose upstream-signalled
+     * step-up leg refreshes through {@code upstreamScopeRefresh} — the seam a case scripts to obtain, or
+     * withhold, the scope an upstream challenged. The session stage keeps the fixtures' unchanged refresh.
+     */
+    static BffRuntime activeRuntime(SessionBinding binding,
+            SessionAuthenticationStage.ScopeRefresh upstreamScopeRefresh) {
+        return assembleRuntime(binding, ClientJwksEndpoint.withheld(), new SessionRelayRegistry(16, Clock.systemUTC()),
+                sessionId -> true, new InMemoryPendingAuthorizationStore(16, _ -> {
+                }), scopes -> {
+                    throw new AssertionError("engine authorize must not be reached");
+                }, false, untrustingQuotaKeys(), upstreamScopeRefresh);
     }
 
     /**
@@ -2561,7 +2585,7 @@ public class GatewayEdgeRouteBffWiringTest {
         return assembleRuntime(binding, ClientJwksEndpoint.withheld(), new SessionRelayRegistry(16, Clock.systemUTC()),
                 sessionId -> true, saturated, scopes -> new AuthorizationCodeFlow.AuthorizationRedirect(
                         "https://idp.example.com/authorize", FlowContext.create(ORIGIN + CALLBACK_PATH)),
-                true, untrustingQuotaKeys());
+                true, untrustingQuotaKeys(), UNCHANGED_SCOPE_REFRESH);
     }
 
     /**
@@ -2573,7 +2597,7 @@ public class GatewayEdgeRouteBffWiringTest {
         return assembleRuntime(binding, ClientJwksEndpoint.withheld(), new SessionRelayRegistry(16, Clock.systemUTC()),
                 sessionId -> true, pendingStore, scopes -> new AuthorizationCodeFlow.AuthorizationRedirect(
                         "https://idp.example.com/authorize", FlowContext.create(ORIGIN + CALLBACK_PATH)),
-                false, quotaKeys);
+                false, quotaKeys, UNCHANGED_SCOPE_REFRESH);
     }
 
     /**
@@ -2581,13 +2605,14 @@ public class GatewayEdgeRouteBffWiringTest {
      * the login flow's push seam and {@code quotaKeys} as the runtime's quota-key derivation. When
      * {@code stageLoginThroughFlow} is set, the session stage's navigation login goes through that login
      * flow as production wires it; otherwise it answers the fixed {@link #LOGIN_CHALLENGE_LOCATION}
-     * without storing anything.
+     * without storing anything. The upstream-signalled step-up leg refreshes through
+     * {@code upstreamScopeRefresh}.
      */
     @SuppressWarnings("java:S107") // fixture assembly, one call site per runtime shape
     private static BffRuntime assembleRuntime(SessionBinding binding, ClientJwksEndpoint clientJwksEndpoint,
             SessionRelayRegistry sessionRelays, Predicate<String> sessionHeld, PendingAuthorizationStore pendingStore,
             LoginFlow.AuthorizationInitiation authorization, boolean stageLoginThroughFlow,
-            PendingQuotaKeys quotaKeys) {
+            PendingQuotaKeys quotaKeys, SessionAuthenticationStage.ScopeRefresh upstreamScopeRefresh) {
         BindingCookieCodec bindingCodec = new BindingCookieCodec(PendingAuthorizationRecord.FIXED_TTL);
         Duration ttl = Duration.ofHours(1);
 
@@ -2632,7 +2657,8 @@ public class GatewayEdgeRouteBffWiringTest {
 
         return new BffRuntime(sessionStage, csrf, stepUp, callback, () -> logoutEndpoint(binding), backchannel,
                 userInfo, login, engineFreeStepUpEndpoint(widening, binding), clientJwksEndpoint, gatewayJson(),
-                sessionRelays, sessionHeld, quotaKeys);
+                sessionRelays, sessionHeld, quotaKeys, new UpstreamStepUp(binding, upstreamScopeRefresh,
+                        Clock.systemUTC()));
     }
 
     /**
@@ -2683,8 +2709,7 @@ public class GatewayEdgeRouteBffWiringTest {
         return new SessionAuthenticationStage(binding,
                 (session, cookieHeader, instant) -> SessionAuthenticationStage.RefreshResult.mediate(
                         new SessionBinding.BoundSession(session, List.of())),
-                (session, cookieHeader, requestedScopes, instant) -> SessionAuthenticationStage.RefreshResult.mediate(
-                        new SessionBinding.BoundSession(session, List.of())),
+                UNCHANGED_SCOPE_REFRESH,
                 login,
                 (live, returnUrl, neededScopes, quotaKey, instant) ->
                         new SessionAuthenticationStage.LoginChallenge(WIDENING_CHALLENGE_LOCATION, List.of()),

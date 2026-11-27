@@ -27,6 +27,7 @@ import java.util.function.Supplier;
 
 import de.cuioss.sheriff.gateway.bff.challenge.UpstreamChallenge;
 import de.cuioss.sheriff.gateway.bff.challenge.UpstreamDecision;
+import de.cuioss.sheriff.gateway.bff.challenge.UpstreamStepUp;
 import de.cuioss.sheriff.gateway.bff.csrf.CsrfDefence;
 import de.cuioss.sheriff.gateway.bff.refresh.StepUpCoordinator;
 import de.cuioss.sheriff.gateway.bff.reserved.BackchannelLogoutEndpoint;
@@ -38,11 +39,8 @@ import de.cuioss.sheriff.gateway.bff.reserved.ReservedPathRegistry.ReservedEndpo
 import de.cuioss.sheriff.gateway.bff.reserved.StepUpEndpoint;
 import de.cuioss.sheriff.gateway.bff.reserved.UserInfoEndpoint;
 import de.cuioss.sheriff.gateway.bff.session.SessionRelayRegistry;
-import de.cuioss.sheriff.gateway.events.EventType;
-import de.cuioss.sheriff.gateway.events.GatewayException;
 import de.cuioss.sheriff.gateway.pipeline.PipelineRequest;
 import de.cuioss.sheriff.gateway.routing.Route;
-import de.cuioss.tools.logging.CuiLogger;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -81,7 +79,8 @@ import org.jspecify.annotations.Nullable;
  *       own.</li>
  *   <li>{@link #decideUpstreamAnswer} — the upstream-signalled step-up leg: the edge hands it the
  *       head of an upstream answer it has not relayed a byte of yet, and is told whether to relay the
- *       answer or to discard it and answer a problem instead.</li>
+ *       answer, to discard it and replay the bodyless request once with a refreshed token, or to discard
+ *       it and answer a problem instead.</li>
  * </ol>
  * The runtime is framework-agnostic (raw request pieces in, a {@link ReservedHttpResponse} out — no
  * JAX-RS / Vert.x coupling), so it is unit-testable without a container. The engine-dependent
@@ -95,8 +94,6 @@ import org.jspecify.annotations.Nullable;
  * @since 1.0
  */
 public final class BffRuntime {
-
-    private static final CuiLogger LOGGER = new CuiLogger(BffRuntime.class);
 
     private static final String CACHE_CONTROL = "Cache-Control";
     private static final String NO_STORE = "no-store";
@@ -118,6 +115,7 @@ public final class BffRuntime {
     private final @Nullable SessionRelayRegistry sessionRelays;
     private final @Nullable Predicate<String> sessionHeld;
     private final @Nullable PendingQuotaKeys pendingQuotaKeys;
+    private final @Nullable UpstreamStepUp upstreamStepUp;
 
     @SuppressWarnings("java:S107") // wiring holder assembled once by BffRuntimeProducer
     private BffRuntime(boolean active, @Nullable SessionAuthenticationStage sessionStage,
@@ -128,10 +126,12 @@ public final class BffRuntime {
             @Nullable UserInfoEndpoint userInfoEndpoint, @Nullable LoginInitiationEndpoint loginInitiationEndpoint,
             @Nullable StepUpEndpoint stepUpEndpoint, @Nullable ClientJwksEndpoint clientJwksEndpoint,
             @Nullable GatewayJson gatewayJson, @Nullable SessionRelayRegistry sessionRelays,
-            @Nullable Predicate<String> sessionHeld, @Nullable PendingQuotaKeys pendingQuotaKeys) {
+            @Nullable Predicate<String> sessionHeld, @Nullable PendingQuotaKeys pendingQuotaKeys,
+            @Nullable UpstreamStepUp upstreamStepUp) {
         this.sessionRelays = sessionRelays;
         this.sessionHeld = sessionHeld;
         this.pendingQuotaKeys = pendingQuotaKeys;
+        this.upstreamStepUp = upstreamStepUp;
         this.active = active;
         this.sessionStage = sessionStage;
         this.csrfDefence = csrfDefence;
@@ -173,6 +173,8 @@ public final class BffRuntime {
      *                                  holds none and so cannot observe an end
      * @param pendingQuotaKeys          the derivation of the quota key a reserved path's pending record
      *                                  is counted under (the same instance the session stage uses)
+     * @param upstreamStepUp            the upstream-signalled step-up leg's per-request decision, over the
+     *                                  session stage's own binding and scope-driven refresh seam
      */
     @SuppressWarnings("java:S107") // wiring holder assembled once by BffRuntimeProducer
     public BffRuntime(SessionAuthenticationStage sessionStage, CsrfDefence csrfDefence,
@@ -180,7 +182,8 @@ public final class BffRuntime {
             Supplier<LogoutEndpoint> logoutEndpoint, BackchannelLogoutEndpoint backchannelLogoutEndpoint,
             UserInfoEndpoint userInfoEndpoint, LoginInitiationEndpoint loginInitiationEndpoint,
             StepUpEndpoint stepUpEndpoint, ClientJwksEndpoint clientJwksEndpoint, GatewayJson gatewayJson,
-            SessionRelayRegistry sessionRelays, Predicate<String> sessionHeld, PendingQuotaKeys pendingQuotaKeys) {
+            SessionRelayRegistry sessionRelays, Predicate<String> sessionHeld, PendingQuotaKeys pendingQuotaKeys,
+            UpstreamStepUp upstreamStepUp) {
         this(true,
                 Objects.requireNonNull(sessionStage, "sessionStage"),
                 Objects.requireNonNull(csrfDefence, "csrfDefence"),
@@ -195,7 +198,8 @@ public final class BffRuntime {
                 Objects.requireNonNull(gatewayJson, "gatewayJson"),
                 Objects.requireNonNull(sessionRelays, "sessionRelays"),
                 Objects.requireNonNull(sessionHeld, "sessionHeld"),
-                Objects.requireNonNull(pendingQuotaKeys, "pendingQuotaKeys"));
+                Objects.requireNonNull(pendingQuotaKeys, "pendingQuotaKeys"),
+                Objects.requireNonNull(upstreamStepUp, "upstreamStepUp"));
     }
 
     /**
@@ -256,16 +260,20 @@ public final class BffRuntime {
      *       itself is never answered for its upstream's challenge.</li>
      * </ul>
      * When the leg runs, the upstream status and its {@code WWW-Authenticate} lines are classified by
-     * {@link UpstreamChallenge#parse}. An answer carrying no challenge the leg recognises is relayed. An
-     * {@code insufficient_scope} or an {@code insufficient_user_authentication} challenge is answered the
-     * {@code 403} step-up problem instead, without a refresh call, and the challenged upstream response is
-     * discarded. The decision logs no upstream header text.
+     * {@link UpstreamChallenge#parse}. An answer carrying no challenge the leg recognises is relayed; a
+     * challenge is decided by {@link UpstreamStepUp#decide}: a bodyless request challenged for a scope
+     * inside the session's granted set is refreshed once and replayed once, every other challenge is
+     * answered with the step-up problem, and the challenged upstream response is discarded either way.
+     * The decision logs no upstream header text.
      *
      * @param route            the selected route
      * @param admittingSession the session the request was let through with, {@code null} when it was let
      *                         through without one
      * @param cookieHeader     the raw request {@code Cookie} header value, may be absent — the session
      *                         the scope leg refreshes is re-resolved from it
+     * @param relayedBearer    the access token relayed to the upstream as {@code Authorization: Bearer},
+     *                         {@code null} when none was relayed ({@code auth.token_relay: false}) — such
+     *                         a request is never replayed
      * @param upstreamStatus   the upstream response status
      * @param wwwAuthenticate  every {@code WWW-Authenticate} value of the upstream response, one entry
      *                         per header line; empty when the header is absent
@@ -275,21 +283,17 @@ public final class BffRuntime {
      */
     public UpstreamDecision decideUpstreamAnswer(Route route,
             PipelineRequest.@Nullable AdmittingSession admittingSession, @Nullable String cookieHeader,
-            int upstreamStatus, List<String> wwwAuthenticate, boolean bodyless) {
+            @Nullable String relayedBearer, int upstreamStatus, List<String> wwwAuthenticate, boolean bodyless) {
         Objects.requireNonNull(route, "route");
         Objects.requireNonNull(wwwAuthenticate, "wwwAuthenticate");
         if (!active || admittingSession == null || !route.effectiveAuth().effectiveUpstreamStepUp()) {
             return UpstreamDecision.relay();
         }
-        return switch (UpstreamChallenge.parse(upstreamStatus, wwwAuthenticate)) {
-            case UpstreamChallenge.None _ -> UpstreamDecision.relay();
-            case UpstreamChallenge.InsufficientScope _, UpstreamChallenge.InsufficientUserAuthentication _ -> {
-                LOGGER.debug("Upstream of route '%s' answered a step-up challenge — answering the step-up "
-                        + "instead of relaying it", route.id());
-                yield UpstreamDecision.answer(new GatewayException(EventType.SCOPE_MISSING,
-                        "upstream signalled a step-up challenge"));
-            }
-        };
+        UpstreamChallenge challenge = UpstreamChallenge.parse(upstreamStatus, wwwAuthenticate);
+        if (challenge instanceof UpstreamChallenge.None) {
+            return UpstreamDecision.relay();
+        }
+        return requireNonNull(upstreamStepUp).decide(route, challenge, cookieHeader, relayedBearer, bodyless);
     }
 
     /**
@@ -298,7 +302,7 @@ public final class BffRuntime {
      */
     public static BffRuntime inert() {
         return new BffRuntime(false, null, null, null, null, null, null, null, null, null, null, null, null, null,
-                null);
+                null, null);
     }
 
     /**
