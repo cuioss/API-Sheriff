@@ -592,13 +592,13 @@ oidc:                              # only used by the BFF variants (2 and 3)
       enabled: true
       leeway_seconds: 30           # refresh this long before expiry
       on_failure: reauthenticate   # reauthenticate | reject
-  step_up:
-    enabled: true                  # RFC 9470 upstream-challenge leg
-    honor_upstream_challenge: true
+  step_up:                         # the block carries the path only; any other key is refused at load
     path: /bff/step-up             # OPTIONAL gateway-served step-up entry point (reserved path):
                                    #   widens a LIVE session for the route behind its returnUrl.
-                                   #   Named as step_up_url in a session route's 403. Independent
-                                   #   of the two keys above
+                                   #   Named as step_up_url in a session route's 403, and in the
+                                   #   answer a route declaring auth.upstream_step_up: true gives
+                                   #   an upstream step-up challenge -- such a route is refused at
+                                   #   boot while this path is omitted
 
 portal:                            # OPTIONAL application portal; omitted => off, no path reserved
                                    #   (see "portal" below and the portal guide)

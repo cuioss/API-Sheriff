@@ -2068,11 +2068,132 @@ class ConfigLoaderTest {
 
         ConfigLoader.LoadedConfig loaded = loader(Map.of()).load(IGNORE_DEFAULTED);
 
-        assertAll("oidc.step_up.path is admitted by the schema and binds on its own",
-                () -> assertEquals("/auth/step-up", loaded.gateway().oidc().stepUp().path()),
-                () -> assertNull(loaded.gateway().oidc().stepUp().enabled(),
-                        "the path does not imply the RFC 9470 enabled key"),
-                () -> assertNull(loaded.gateway().oidc().stepUp().honorUpstreamChallenge()));
+        assertEquals(new OidcConfig.StepUp("/auth/step-up"), loaded.gateway().oidc().stepUp(),
+                "oidc.step_up.path is admitted by the schema and is the block's one key");
+    }
+
+    /**
+     * The two keys the {@code oidc.step_up} block carried before {@code auth.upstream_step_up} replaced
+     * them never acted, and are refused at load rather than silently ignored. One case per key, so
+     * re-admitting either one to the schema turns its own case red.
+     */
+    @Nested
+    class RemovedStepUpKeys {
+
+        private void assertRefusedAtLoad(String removedKey) throws IOException {
+            writeConfig("gateway.yaml", """
+                    version: 1
+                    oidc:
+                      redirect_uri: "https://gw.example.com/callback"
+                      step_up:
+                        %s: true
+                        path: /auth/step-up
+                    """.formatted(removedKey));
+
+            ConfigLoader loader = loader(Map.of());
+            ConfigLoadException exception = assertThrows(ConfigLoadException.class, () -> loader.load(IGNORE_DEFAULTED));
+
+            assertTrue(exception.errors().stream()
+                            .anyMatch(error -> "gateway.yaml".equals(error.file())
+                                    && (error.pointer() + " " + error.message()).contains(removedKey)),
+                    () -> "expected a schema refusal naming " + removedKey + ", got: " + exception.errors());
+        }
+
+        @Test
+        void refusesOidcStepUpEnabled() throws Exception {
+            assertRefusedAtLoad("enabled");
+        }
+
+        @Test
+        void refusesOidcStepUpHonorUpstreamChallenge() throws Exception {
+            assertRefusedAtLoad("honor_upstream_challenge");
+        }
+    }
+
+    /**
+     * {@code auth.upstream_step_up} through the schema-validating loader: admitted in the anchor-level
+     * {@code auth} block of {@code gateway.yaml} and in the route-level block of an endpoint file, bound
+     * as declared, and absent — resolving to {@code false} — when omitted.
+     */
+    @Nested
+    class UpstreamStepUpKey {
+
+        private static String gatewayWithAnchorAuth(String authMembers) {
+            return """
+                    version: 1
+                    oidc:
+                      redirect_uri: "https://gw.example.com/callback"
+                      step_up:
+                        path: /auth/step-up
+                    anchors:
+                      app:
+                        path_prefix: /app
+                        type: bff
+                        access: authenticated
+                        auth:
+                          require: session
+                    %s
+                    """.formatted(authMembers);
+        }
+
+        @Test
+        void bindsADeclaredTrueOnAnAnchor() throws Exception {
+            writeConfig("gateway.yaml", gatewayWithAnchorAuth("      upstream_step_up: true"));
+
+            GatewayConfig gateway = loader(Map.of()).load(IGNORE_DEFAULTED).gateway();
+
+            assertAll("the anchor-level auth block carries the declared key",
+                    () -> assertEquals(Boolean.TRUE, gateway.anchors().get("app").auth().upstreamStepUp()),
+                    () -> assertTrue(gateway.anchors().get("app").auth().effectiveUpstreamStepUp()));
+        }
+
+        @Test
+        void leavesAnOmittedKeyAbsentAndResolvesFalse() throws Exception {
+            writeConfig("gateway.yaml", gatewayWithAnchorAuth(""));
+
+            GatewayConfig gateway = loader(Map.of()).load(IGNORE_DEFAULTED).gateway();
+
+            assertAll("an omitted key binds nothing and resolves to the off default",
+                    () -> assertNull(gateway.anchors().get("app").auth().upstreamStepUp()),
+                    () -> assertFalse(gateway.anchors().get("app").auth().effectiveUpstreamStepUp()));
+        }
+
+        @Test
+        void bindsADeclaredTrueOnAnEndpointRoute() throws Exception {
+            writeConfig("gateway.yaml", gatewayWithAnchorAuth(""));
+            writeConfig("endpoints/portal.yaml", """
+                    endpoint:
+                      id: portal
+                      routes:
+                        - id: home
+                          match:
+                            path_prefix: /portal
+                          redirect:
+                            location: /elsewhere
+                            status: 302
+                          auth:
+                            require: session
+                            upstream_step_up: true
+                    """);
+
+            ConfigLoader.LoadedConfig loaded = loader(Map.of()).load(IGNORE_DEFAULTED);
+
+            assertEquals(Boolean.TRUE,
+                    loaded.endpoints().getFirst().routes().getFirst().auth().upstreamStepUp(),
+                    "the endpoint schema admits the key in a route-level auth block and binds it");
+        }
+
+        @Test
+        void refusesANonBooleanValue() throws Exception {
+            writeConfig("gateway.yaml", gatewayWithAnchorAuth("      upstream_step_up: \"yes\""));
+
+            ConfigLoader loader = loader(Map.of());
+            ConfigLoadException exception = assertThrows(ConfigLoadException.class, () -> loader.load(IGNORE_DEFAULTED));
+
+            assertTrue(exception.errors().stream()
+                            .anyMatch(error -> error.pointer().contains("upstream_step_up")),
+                    () -> "expected an error pointing at the key, got: " + exception.errors());
+        }
     }
 
     /**

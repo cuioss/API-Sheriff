@@ -22,6 +22,7 @@ import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 
 
 import de.cuioss.sheriff.gateway.config.model.OidcConfig;
@@ -184,38 +185,49 @@ public final class ReservedPathRegistry {
     }
 
     /**
+     * Resolves, <strong>host-independently</strong>, the path one reserved endpoint's key derives to —
+     * the path the registry registers that endpoint under, before a path another key already claimed
+     * is dropped. It is the one derivation {@link #from(OidcConfig)} registers every path with: the
+     * callback path is the path component of {@code oidc.redirect_uri}, the client JWKS path is
+     * {@link OidcConfig#effectiveClientJwksPath()}, and every other key contributes the absolute path
+     * component of its value.
+     * <p>
+     * The boot-time configuration validator uses it to hold every reserved path to the canonical form
+     * and to refuse two keys whose paths coincide, judging exactly what the runtime would register.
+     *
+     * @param config   the global OIDC configuration
+     * @param endpoint the reserved endpoint whose key is read
+     * @return the path the key derives to, empty when the key is omitted or its value is blank,
+     *         relative or unparseable and therefore registers nothing
+     */
+    public static Optional<String> registeredPath(OidcConfig config, ReservedEndpoint endpoint) {
+        return switch (endpoint) {
+            case CALLBACK -> redirectUri(config).map(URI::getPath).filter(ReservedPathRegistry::isAbsolutePath);
+            case LOGOUT -> pathOf(config.logout(), OidcConfig.Logout::path);
+            case LOGOUT_RETURN -> pathOf(config.logout(), OidcConfig.Logout::postLogoutRedirectUri);
+            case BACKCHANNEL_LOGOUT -> pathOf(config.logout(), OidcConfig.Logout::backchannelPath);
+            case USER_INFO -> pathOf(config.userInfo(), OidcConfig.UserInfo::path);
+            case LOGIN -> pathOf(config.login(), OidcConfig.Login::path);
+            case STEP_UP -> pathOf(config.stepUp(), OidcConfig.StepUp::path);
+            case CLIENT_JWKS -> toPath(config.effectiveClientJwksPath());
+        };
+    }
+
+    /**
      * The single derivation of the reserved path map shared by {@link #from(OidcConfig)},
-     * {@link #reservedPaths(OidcConfig)} and {@link #reservedKind(OidcConfig, String)}: the callback
-     * path of {@code redirect_uri} first, then the logout, logout-return, back-channel, user-info,
-     * login and step-up paths, and last the effective client JWKS path, keeping the first
-     * registration for a path.
+     * {@link #reservedPaths(OidcConfig)} and {@link #reservedKind(OidcConfig, String)}: every
+     * endpoint's {@linkplain #registeredPath(OidcConfig, ReservedEndpoint) registered path} in
+     * {@link ReservedEndpoint} declaration order — the callback path of {@code redirect_uri} first,
+     * then the logout, logout-return, back-channel, user-info, login and step-up paths, and last the
+     * effective client JWKS path — keeping the first registration for a path. The client JWKS path is
+     * registered last, so it resolves to {@link ReservedEndpoint#CLIENT_JWKS} exactly when no other
+     * key names the same path.
      */
     private static Map<String, ReservedEndpoint> pathsOf(OidcConfig config) {
         Map<String, ReservedEndpoint> paths = new LinkedHashMap<>();
-        redirectUri(config).map(URI::getPath).filter(ReservedPathRegistry::isAbsolutePath)
-                .ifPresent(path -> paths.put(path, ReservedEndpoint.CALLBACK));
-        OidcConfig.Logout logout = config.logout();
-        if (logout != null) {
-            reservePath(paths, logout.path(), ReservedEndpoint.LOGOUT);
-            reservePath(paths, logout.postLogoutRedirectUri(), ReservedEndpoint.LOGOUT_RETURN);
-            reservePath(paths, logout.backchannelPath(), ReservedEndpoint.BACKCHANNEL_LOGOUT);
+        for (ReservedEndpoint endpoint : ReservedEndpoint.values()) {
+            registeredPath(config, endpoint).ifPresent(path -> paths.putIfAbsent(path, endpoint));
         }
-        OidcConfig.UserInfo userInfo = config.userInfo();
-        if (userInfo != null) {
-            reservePath(paths, userInfo.path(), ReservedEndpoint.USER_INFO);
-        }
-        OidcConfig.Login login = config.login();
-        if (login != null) {
-            reservePath(paths, login.path(), ReservedEndpoint.LOGIN);
-        }
-        OidcConfig.StepUp stepUp = config.stepUp();
-        if (stepUp != null) {
-            reservePath(paths, stepUp.path(), ReservedEndpoint.STEP_UP);
-        }
-        // Registered last, so it resolves to CLIENT_JWKS exactly when no other key names the same
-        // path. Resolved through the one accessor boot validation reads too, so the default path
-        // cannot be reserved here and judged there as two different values.
-        reservePath(paths, config.effectiveClientJwksPath(), ReservedEndpoint.CLIENT_JWKS);
         return paths;
     }
 
@@ -225,16 +237,16 @@ public final class ReservedPathRegistry {
     }
 
     /**
-     * Registers {@code value}'s {@linkplain #toPath(String) absolute path component} under
-     * {@code endpoint}, keeping the first registration for a path. A {@code null}, blank, relative,
-     * or unparseable value contributes nothing.
+     * The {@linkplain #toPath(String) absolute path component} of the value one key of a sub-block
+     * holds; an absent block, an omitted key and a blank, relative or unparseable value all
+     * contribute nothing.
      */
-    private static void reservePath(Map<String, ReservedEndpoint> paths, @Nullable String value,
-            ReservedEndpoint endpoint) {
-        if (value == null) {
-            return;
+    private static <T> Optional<String> pathOf(@Nullable T block, Function<T, @Nullable String> key) {
+        if (block == null) {
+            return Optional.empty();
         }
-        toPath(value).ifPresent(path -> paths.putIfAbsent(path, endpoint));
+        String value = key.apply(block);
+        return value == null ? Optional.empty() : toPath(value);
     }
 
     /**

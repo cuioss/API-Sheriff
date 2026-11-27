@@ -93,6 +93,11 @@ rule that `DEFAULT_RULES` does not register through that row's class.
 | `auth.*`, `endpoint.scopes`
 | extracted
 
+| `UpstreamStepUpRules`
+| `validateUpstreamStepUp`
+| `auth.upstream_step_up`, resolved per route, against the effective posture and `oidc.step_up.path`
+| extracted
+
 | `LimitRules`
 | `validateSecurityProfileMinimal`, `validateEdgeHardening`, `validateEnumerationDetection`,
   `validateThreatClassification`, `validateAuthorizationHeaderValueLength`,
@@ -136,8 +141,9 @@ rule that `DEFAULT_RULES` does not register through that row's class.
 | extracted
 
 | `ReservedPathRules`
-| `validateClientJwksPath`, `validateUserInfo`, `validateLoginPath`, `validateStepUpPath`
-| the reserved OIDC endpoint paths
+| `validateClientJwksPath`, `validateUserInfo`, `validateLoginPath`, `validateStepUpPath`,
+  `validateCallbackAndLogoutPaths`, `validateReservedPathsDistinct`
+| the reserved OIDC endpoint paths: their shape, canonical form and distinctness
 | extracted
 
 | `ProtocolRules`

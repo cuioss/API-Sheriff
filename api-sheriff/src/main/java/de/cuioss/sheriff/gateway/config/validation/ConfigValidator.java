@@ -43,6 +43,7 @@ import de.cuioss.sheriff.gateway.config.validation.rule.RuleSupport;
 import de.cuioss.sheriff.gateway.config.validation.rule.TerminalActionRules;
 import de.cuioss.sheriff.gateway.config.validation.rule.TokenValidationRules;
 import de.cuioss.sheriff.gateway.config.validation.rule.TopologyRules;
+import de.cuioss.sheriff.gateway.config.validation.rule.UpstreamStepUpRules;
 import de.cuioss.sheriff.gateway.config.validation.rule.ValidationRule;
 
 /**
@@ -57,6 +58,7 @@ import de.cuioss.sheriff.gateway.config.validation.rule.ValidationRule;
  * configuration version, endpoint and route id uniqueness, base-URL resolvability),
  * {@link RouteMatchingRules} (route disjointness, header matchers, effective-method membership),
  * {@link AnchorRules} (the anchors), {@link AuthRules} (the {@code auth} blocks and endpoint scopes),
+ * {@link UpstreamStepUpRules} (the upstream-signalled step-up key of the {@code auth} blocks),
  * {@link LimitRules} (the security-filter profile, the edge limits, the enumeration detection, the
  * threat classification and the unenforced {@code rate_limit}), {@link TerminalActionRules}
  * (upstream, asset or redirect), {@link EdgeRules} (forwarded trust and TLS passthrough, including the
@@ -102,6 +104,13 @@ import de.cuioss.sheriff.gateway.config.validation.rule.ValidationRule;
  * texts. The anchor floor comparison is untouched by the key — it compares {@code require} only —
  * and the effective-auth completeness check keeps demanding {@code token_validation} issuers for a
  * session-fallback route's bearer posture, so such a route is held to both backing blocks.
+ * <p>
+ * The upstream-step-up refusal (owned by {@link UpstreamStepUpRules}) runs right after it, beside the
+ * other auth-posture rules: a route whose effective {@code auth} block declares
+ * {@code upstream_step_up: true} must resolve a session-bearing posture ({@code require: session}, or
+ * {@code require: bearer} with {@code session_fallback: true}), and the gateway must configure
+ * {@code oidc.step_up.path}, the endpoint the leg's {@code step_up_url} names. The two refusals are
+ * independent, carry fixed detail texts and are reported on the declaring scope's pointer.
  * <p>
  * The fail-closed access→auth matrix (ADR-0013, owned by {@link AnchorRules}) adds per-anchor checks: a
  * {@code type: bff} anchor requires {@code access: authenticated}; an
@@ -165,12 +174,14 @@ import de.cuioss.sheriff.gateway.config.validation.rule.ValidationRule;
  * egress-allowance rule ({@link OidcClientRules#validateAllowedEgressHosts}) holds every
  * {@code oidc.allowed_egress_hosts} entry to a bare host, as the JWKS allow-list is.
  * <p>
- * The reserved-path rules (owned by {@link ReservedPathRules}) add four more: the client JWKS path
- * must be a canonical reserved path that no other reserved OIDC endpoint claims, and
+ * The reserved-path rules (owned by {@link ReservedPathRules}) add six more: the client JWKS path
+ * must be a canonical reserved path that no other reserved OIDC endpoint claims;
  * {@code oidc.user_info.path}, {@code oidc.login.path} and {@code oidc.step_up.path} must each be an
  * absolute gateway path in canonical form, because a reserved path is matched by exact equality with
- * the canonical request path. The user-info rule also holds every {@code default_view} claim to the
- * {@code allowed_claims} allowlist.
+ * the canonical request path; the paths {@code oidc.redirect_uri}, {@code oidc.logout.path},
+ * {@code oidc.logout.post_logout_redirect_uri} and {@code oidc.logout.backchannel_path} register are
+ * held to the same form; and no two reserved OIDC endpoints may resolve to one path. The user-info
+ * rule also holds every {@code default_view} claim to the {@code allowed_claims} allowlist.
  * <p>
  * The terminal-action rule (ADR-0014, owned by {@link TerminalActionRules})
  * holds every route to exactly one of upstream, asset or redirect, reviews a redirect's
@@ -242,6 +253,8 @@ public final class ConfigValidator {
             (gateway, endpoints, topology, errors) -> AnchorRules.validateAnchorAuthFloor(gateway, endpoints, errors),
             (gateway, endpoints, topology, errors) -> AuthRules.validateEffectiveAuth(gateway, endpoints, errors),
             (gateway, endpoints, topology, errors) -> AuthRules.validateSessionFallback(gateway, endpoints, errors),
+            (gateway, endpoints, topology, errors) -> UpstreamStepUpRules.validateUpstreamStepUp(gateway, endpoints,
+                    errors),
             (gateway, endpoints, topology, errors) -> AnchorRules.validateAccessAuthMatrix(gateway, errors),
             (gateway, endpoints, topology, errors) -> LimitRules.validateSecurityProfileMinimal(gateway, endpoints,
                     errors),
@@ -269,6 +282,10 @@ public final class ConfigValidator {
             (gateway, endpoints, topology, errors) -> ReservedPathRules.validateUserInfo(gateway, errors),
             (gateway, endpoints, topology, errors) -> ReservedPathRules.validateLoginPath(gateway, errors),
             (gateway, endpoints, topology, errors) -> ReservedPathRules.validateStepUpPath(gateway, errors),
+            (gateway, endpoints, topology, errors) -> ReservedPathRules.validateCallbackAndLogoutPaths(gateway,
+                    errors),
+            (gateway, endpoints, topology, errors) -> ReservedPathRules.validateReservedPathsDistinct(gateway,
+                    errors),
             (gateway, endpoints, topology, errors) -> OidcClientRules.validateBackChannelOrigin(gateway, errors),
             (gateway, endpoints, topology, errors) -> OidcClientRules.validateAllowedEgressHosts(gateway, errors),
             (gateway, endpoints, topology, errors) -> EdgeRules.validatePassthroughHostCollision(gateway, endpoints,

@@ -80,8 +80,10 @@ import org.jspecify.annotations.Nullable;
  * <p>
  * The class is framework-agnostic — it consumes a raw {@code WWW-Authenticate} header value and
  * returns a {@link StepUpOutcome} the edge renders, so it is unit-testable without a container or a
- * live IdP. It is exercised only when {@code session.step_up.honor_upstream_challenge} is enabled;
- * the enablement gate is the runtime's concern.
+ * live IdP. It is reached only from the upstream-signalled step-up leg, which runs on a route whose
+ * effective {@code auth} block declares {@code upstream_step_up: true}
+ * ({@link de.cuioss.sheriff.gateway.config.model.AuthConfig#effectiveUpstreamStepUp()}); that gate
+ * is the runtime's concern, and the coordinator reads no enablement switch of its own.
  *
  * @author API Sheriff Team
  * @since 1.0

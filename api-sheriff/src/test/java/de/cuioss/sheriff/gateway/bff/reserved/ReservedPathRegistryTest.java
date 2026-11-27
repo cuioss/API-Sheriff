@@ -73,6 +73,72 @@ class ReservedPathRegistryTest {
         return ReservedPathRegistry.from(oidc);
     }
 
+    /**
+     * {@link ReservedPathRegistry#registeredPath}: the path each key derives to before a path another
+     * key already claimed is dropped — the input boot validation judges every reserved path on.
+     */
+    @Nested
+    @DisplayName("The path each reserved key registers")
+    class RegisteredPath {
+
+        @Test
+        @DisplayName("Should derive the path of a URI-valued key from its path component and take a path-valued key as declared")
+        void shouldDeriveEveryKeysPath() {
+            OidcConfig oidc = OidcConfig.builder()
+                    .redirectUri("https://" + OIDC_HOST + CALLBACK_PATH)
+                    .logout(OidcConfig.Logout.builder()
+                            .path(LOGOUT_PATH)
+                            .postLogoutRedirectUri("https://" + OIDC_HOST + LOGOUT_RETURN_PATH)
+                            .backchannelPath(BACKCHANNEL_PATH)
+                            .build())
+                    .stepUp(OidcConfig.StepUp.builder().path(STEP_UP_PATH).build())
+                    .build();
+
+            assertAll("every key's registered path",
+                    () -> assertEquals(Optional.of(CALLBACK_PATH),
+                            ReservedPathRegistry.registeredPath(oidc, ReservedEndpoint.CALLBACK)),
+                    () -> assertEquals(Optional.of(LOGOUT_PATH),
+                            ReservedPathRegistry.registeredPath(oidc, ReservedEndpoint.LOGOUT)),
+                    () -> assertEquals(Optional.of(LOGOUT_RETURN_PATH),
+                            ReservedPathRegistry.registeredPath(oidc, ReservedEndpoint.LOGOUT_RETURN)),
+                    () -> assertEquals(Optional.of(BACKCHANNEL_PATH),
+                            ReservedPathRegistry.registeredPath(oidc, ReservedEndpoint.BACKCHANNEL_LOGOUT)),
+                    () -> assertEquals(Optional.of(STEP_UP_PATH),
+                            ReservedPathRegistry.registeredPath(oidc, ReservedEndpoint.STEP_UP)),
+                    () -> assertEquals(Optional.empty(),
+                            ReservedPathRegistry.registeredPath(oidc, ReservedEndpoint.LOGIN), "an omitted block"),
+                    () -> assertEquals(Optional.of(DEFAULT_JWKS_PATH),
+                            ReservedPathRegistry.registeredPath(oidc, ReservedEndpoint.CLIENT_JWKS),
+                            "the client JWKS path needs no declaration"));
+        }
+
+        @Test
+        @DisplayName("Should report a colliding key's path although the registry keeps only the first registration")
+        void shouldReportTheLosingKeysPath() {
+            OidcConfig oidc = OidcConfig.builder()
+                    .redirectUri("https://" + OIDC_HOST + CALLBACK_PATH)
+                    .logout(OidcConfig.Logout.builder().path(CALLBACK_PATH).build())
+                    .build();
+
+            assertAll("the collision is visible through registeredPath and reservedKind together",
+                    () -> assertEquals(Optional.of(CALLBACK_PATH),
+                            ReservedPathRegistry.registeredPath(oidc, ReservedEndpoint.LOGOUT)),
+                    () -> assertEquals(Optional.of(ReservedEndpoint.CALLBACK),
+                            ReservedPathRegistry.reservedKind(oidc, CALLBACK_PATH)));
+        }
+
+        @ParameterizedTest(name = "logout path \"{0}\" registers nothing")
+        @ValueSource(strings = {"auth/logout", "", "   "})
+        @DisplayName("Should derive no path from a relative or blank value")
+        void shouldDeriveNothingFromARelativeOrBlankValue(String value) {
+            OidcConfig oidc = OidcConfig.builder()
+                    .logout(OidcConfig.Logout.builder().path(value).build())
+                    .build();
+
+            assertEquals(Optional.empty(), ReservedPathRegistry.registeredPath(oidc, ReservedEndpoint.LOGOUT));
+        }
+    }
+
     @Nested
     @DisplayName("Exact-match carve-out (a /auth proxy route never swallows /auth/callback)")
     class ExactMatch {
@@ -100,23 +166,11 @@ class ReservedPathRegistryTest {
         }
 
         @Test
-        @DisplayName("Should register STEP_UP from the path alone, whatever the RFC 9470 step-up keys say")
-        void shouldRegisterStepUpIndependentlyOfEnabled() {
-            OidcConfig oidc = OidcConfig.builder()
-                    .redirectUri("https://" + OIDC_HOST + CALLBACK_PATH)
-                    .stepUp(new OidcConfig.StepUp(false, false, STEP_UP_PATH))
-                    .build();
-
-            assertEquals(Optional.of(ReservedEndpoint.STEP_UP),
-                    ReservedPathRegistry.from(oidc).match(OIDC_HOST, STEP_UP_PATH));
-        }
-
-        @Test
         @DisplayName("Should register no STEP_UP endpoint when the step_up block declares no path")
         void shouldNotRegisterStepUpWithoutPath() {
             OidcConfig oidc = OidcConfig.builder()
                     .redirectUri("https://" + OIDC_HOST + CALLBACK_PATH)
-                    .stepUp(new OidcConfig.StepUp(true, true, null))
+                    .stepUp(new OidcConfig.StepUp(null))
                     .build();
 
             assertEquals(Set.of(CALLBACK_PATH, DEFAULT_JWKS_PATH), ReservedPathRegistry.reservedPaths(oidc),
