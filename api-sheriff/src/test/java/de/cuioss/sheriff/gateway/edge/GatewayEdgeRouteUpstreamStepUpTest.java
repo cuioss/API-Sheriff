@@ -20,11 +20,11 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-
 
 import de.cuioss.sheriff.gateway.bff.runtime.BffRuntime;
 import de.cuioss.sheriff.gateway.bff.session.SessionBinding;
@@ -82,6 +82,15 @@ class GatewayEdgeRouteUpstreamStepUpTest {
     private static final String USER_AUTHENTICATION_CHALLENGE =
             "Bearer error=\"insufficient_user_authentication\", acr_values=\"" + ACR + "\"";
     private static final String SCOPE_CHALLENGE = "Bearer error=\"insufficient_scope\", scope=\"orders:write\"";
+
+    /**
+     * The verbs every route of this test admits. The seed route admits {@code GET} alone, which the per-route
+     * verb gate would answer for a body-bearing {@code POST} before it ever reaches the upstream; every route
+     * admits the same set so the matched cases differ only in the key and the session posture.
+     */
+    private static final Set<de.cuioss.sheriff.gateway.config.model.HttpMethod> ROUTE_METHODS = Set.of(
+            de.cuioss.sheriff.gateway.config.model.HttpMethod.GET,
+            de.cuioss.sheriff.gateway.config.model.HttpMethod.POST);
 
     /** What the scripted upstream answers the next request with. */
     private record Scripted(int status, @Nullable String wwwAuthenticate) {
@@ -273,6 +282,7 @@ class GatewayEdgeRouteUpstreamStepUpTest {
 
     private Route route(String id, String pathPrefix, Require require, boolean upstreamStepUp) {
         return ConfigFixtures.route(id, pathPrefix)
+                .effectiveAllowedMethods(ROUTE_METHODS)
                 .effectiveAuth(AuthConfig.builder().require(require).upstreamStepUp(upstreamStepUp).build())
                 .upstream(new ResolvedUpstream("http", LoopbackHost.ADDRESS, upstream.actualPort(), ""))
                 .build();

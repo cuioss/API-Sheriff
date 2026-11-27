@@ -192,7 +192,7 @@ class UpstreamChallengeTest {
          * non-ASCII letter, a tab and a control character.
          */
         @ParameterizedTest(name = "scope=\"{0}\"")
-        @ValueSource(strings = {"or\\\\ders", "or\\\"ders", "ordérs", "or\tders", "or\u0001ders"})
+        @ValueSource(strings = {"or\\\\ders", "or\\\"ders", "ordérs", "or\tders", "or\001ders"})
         @DisplayName("a scope token carrying a character outside the scope-token grammar")
         void shouldRefuseTokenOutsideTheGrammar(String scope) {
             assertNone(UpstreamChallenge.parse(FORBIDDEN, List.of(scopeChallenge(scope))),
