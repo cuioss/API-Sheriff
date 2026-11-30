@@ -45,7 +45,7 @@ decision.
 
 <!-- ANNOTATION ZONE — hand-written, and deliberately OUTSIDE the generated table markers. -->
 
-- PLAN-20 — staged; **RE-GROUNDED 2026-11-25 against `5b95b60b` (after PLAN-34, #663)**: 7 claims stamped, 4 corroborated, 1 contradicted
+- PLAN-20 — **now `running` (corrected 2026-11-30 by `cleanup`: the queue row is the authority; "staged", "the only staged plan" and "the next emit" below are the pre-launch record)**; **RE-GROUNDED 2026-11-25 against `5b95b60b` (after PLAN-34, #663)**: 7 claims stamped, 4 corroborated, 1 contradicted
   **Re-grounded again 2026-11-27 against `3e530b3e` (after PLAN-35, #665):** all seven verdicts unchanged, only anchors moved; next free ADR **0086**, next free WARN **155**; ADR-0085 (pending-store per-source cap) now constrains deliverable 3's record kind. PLAN-35 no longer overlaps it. It is the only staged plan and the next emit; its spec carries the clean-`main` `verify -Ppre-commit` measurement as a first step.
   and rescoped (the replay-buffer half: no bounded buffer exists, `DispatchStage` streams), 2 unverifiable. The premise is intact. #663
   deleted `PushedAuthorizationRequests` (PAR is now `ScopedEngineFlows`) and moved every line anchor; the spec's `## Expected Surface`
