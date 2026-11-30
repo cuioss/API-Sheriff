@@ -290,11 +290,8 @@ public final class BffRuntime {
         if (!active || admittingSession == null || !route.effectiveAuth().effectiveUpstreamStepUp()) {
             return UpstreamDecision.relay();
         }
-        UpstreamChallenge challenge = UpstreamChallenge.parse(upstreamStatus, wwwAuthenticate);
-        if (challenge instanceof UpstreamChallenge.None) {
-            return UpstreamDecision.relay();
-        }
-        return requireNonNull(upstreamStepUp).decide(route, challenge, cookieHeader, relayedBearer, bodyless);
+        return requireNonNull(upstreamStepUp).decide(route, UpstreamChallenge.parse(upstreamStatus, wwwAuthenticate),
+                cookieHeader, relayedBearer, bodyless);
     }
 
     /**

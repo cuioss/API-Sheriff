@@ -142,7 +142,6 @@ public final class StepUpEndpoint {
 
     private static final CuiLogger LOGGER = new CuiLogger(StepUpEndpoint.class);
 
-    private static final int OK = 200;
     private static final int FOUND = 302;
     private static final int UNAUTHORIZED = 401;
 
@@ -478,7 +477,8 @@ public final class StepUpEndpoint {
          */
         public static StepUpOutcome page(StepUpCompletionPage.Page page, List<String> setCookieHeaders) {
             Objects.requireNonNull(page, "page");
-            return new StepUpOutcome(OK, null, Map.of(), page.body(), page.headers(), setCookieHeaders);
+            return new StepUpOutcome(StepUpCompletionPage.STATUS, null, Map.of(), page.body(), page.headers(),
+                    setCookieHeaders);
         }
 
         /**
