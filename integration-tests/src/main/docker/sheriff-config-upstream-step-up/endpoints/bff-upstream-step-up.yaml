@@ -17,7 +17,8 @@
 #     dispatched without a body, is answered by one scope-driven refresh and exactly one replay;
 #   * every other challenge -- a scope outside the granted set, a request with a body, an RFC 9470
 #     insufficient_user_authentication challenge -- is answered 403 application/problem+json with a
-#     step_up_url on the gateway's oidc.step_up.path.
+#     step_up_url on the gateway's oidc.step_up.path, except a challenge for something the session
+#     already holds, which the loop guard answers 403 without a step_up_url.
 #
 # The UPSTREAM alias resolves to the ChallengingUpstreamRig container, because the test sets
 # TOPOLOGY_UPSTREAM on the gateway (see ../gateway.yaml). The shared /app route reaches the same

@@ -658,15 +658,22 @@ function stepUp(stepUpUrl) {
   return new Promise((resolve) => {
     const frame = document.createElement('iframe');
     frame.hidden = true;
-    window.addEventListener('message', function onMessage(event) {
+    // Some refusals post nothing (see below), so a wait without a timeout can hang.
+    const timeout = setTimeout(() => finish(false), 30000);
+    function finish(completed) {
+      clearTimeout(timeout);
+      window.removeEventListener('message', onMessage);
+      frame.remove();
+      resolve(completed);
+    }
+    function onMessage(event) {
       if (event.origin !== window.location.origin
           || !event.data || event.data.type !== 'api-sheriff-step-up') {
         return;
       }
-      window.removeEventListener('message', onMessage);
-      frame.remove();
-      resolve(event.data.outcome === 'completed');
-    });
+      finish(event.data.outcome === 'completed');
+    }
+    window.addEventListener('message', onMessage);
     frame.src = stepUpUrl;
     document.body.appendChild(frame);
   });
@@ -685,7 +692,12 @@ is not opened from a user gesture, so offer a button for it.
 iframe; a link or frame on another site is refused, so a foreign page cannot have a session widened
 for scopes it picked. It needs a live session, and the scope names are checked again. Whatever is
 refused -- at the start, at the identity provider, or at the callback -- the session is left exactly
-as it was, and the page posts `refused`.
+as it was. The page posts `refused` for a refusal the gateway can attribute to the step-up: one at
+the start, one from the identity provider, and one at the callback once the step-up's record is found.
+Three cases post nothing, so give the wait a timeout and treat it as a refusal: a saturated pending
+store answers `503`; a callback that carries no binding cookie, or whose record is unknown or
+expired, is a bare `400` or `403`; and a sign-in page the identity provider refuses to frame never
+loads in a hidden iframe.
 
 *The session stays the same session.* A granted step-up merges into the live session after checking
 that the same user answered: it keeps the session's identity, authentication time and absolute

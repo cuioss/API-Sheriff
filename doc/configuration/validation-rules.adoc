@@ -79,9 +79,10 @@ Part of the link:../configuration.adoc[Configuration Model]; the annotated link:
   (see xref:authentication-and-oidc.adoc#_auth_session_fallback[`auth.session_fallback`]).
 * A route whose *effective* `auth` block declares `upstream_step_up: true` must resolve a posture
   that bears a session -- `require: session`, or `require: bearer` with `session_fallback: true` --
-  and the gateway must declare `oidc.step_up.path`; each violation fails the boot on the `auth`
-  pointer of the anchor, endpoint or route that declares the effective block, once per declaring
-  block, with a fixed text that echoes no configured value. A block violating both yields both (see
+  and the gateway must declare `oidc.step_up.path`; each violation fails the boot once per declaring
+  block, with a fixed text that echoes no configured value. It is reported on the `auth` pointer of
+  the anchor or endpoint that declares the effective block, and on the endpoint's `routes` pointer
+  when a route declares it, as every other route-level rule reports. A block violating both yields both (see
   xref:authentication-and-oidc.adoc#_auth_upstream_step_up[`auth.upstream_step_up`]).
 * The `oidc.step_up` block carries `path` only: a descriptor declaring any other key under it is
   refused at load by the schema. No switch gates the step-up path or the upstream-signalled step-up;

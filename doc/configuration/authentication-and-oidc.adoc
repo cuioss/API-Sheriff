@@ -1009,8 +1009,8 @@ pending records like any login.
 The page is `200` `text/html` with a fixed body whose one inline script posts
 `{"type": "api-sheriff-step-up", "outcome": "completed"}` (or `"refused"`) to `window.opener` or,
 in an iframe, `window.parent`, with the gateway's own origin as the target origin, then closes a
-popup. It reflects no request, identity-provider or token text. Its headers replace the gateway's
-`security_headers` for this one response:
+popup. It reflects no request, identity-provider or token text. Each of its headers replaces the
+gateway's `security_headers` header of the same name for this one response:
 
 [source,text]
 ----

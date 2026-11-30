@@ -1682,6 +1682,24 @@ class CallbackEndpointTest {
             }
 
             @Test
+            @DisplayName("Should answer a returned state that does not match the consumed record with the refused page")
+            void shouldSignalAStateMismatch() {
+                bindLive(sessionBinding);
+                pendOpener(PendingAuthorizationRecord.Widening.Attempt.SILENT);
+                CodeExchange neverReached = (context, params) -> {
+                    throw new AssertionError("a state mismatch never reaches the code exchange");
+                };
+
+                CallbackOutcome outcome = endpoint(neverReached, sessionBinding)
+                        .handle("code=widen-code&state=not-the-bound-state", requestCookies(), QUOTA_KEY,
+                                CALLBACK_AT);
+
+                assertOpenerRefused(outcome);
+                assertTrue(wideningCalls.isEmpty(), "a refusal is never re-driven");
+                assertEquals(live, resolveServerSession(), "the live session record is unchanged");
+            }
+
+            @Test
             @DisplayName("Should answer validated tokens without a subject with the refused page")
             void shouldSignalASubjectlessGrant() {
                 bindLive(sessionBinding);

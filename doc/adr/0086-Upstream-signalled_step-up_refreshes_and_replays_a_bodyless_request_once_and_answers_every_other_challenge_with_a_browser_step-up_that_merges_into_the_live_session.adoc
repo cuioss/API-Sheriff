@@ -108,8 +108,9 @@ carries no `missing_scopes`, which names configured scopes only (ADR-0081).
 The URL targets the existing step-up endpoint: a `scope`, `acr_values` or `max_age` parameter in
 place of `returnUrl` selects a second trigger on the same reserved path. Because a query can name any
 scope, that trigger demands a same-origin navigation proof -- a trusted `Origin`, or
-`Sec-Fetch-Site: same-origin` without one; `Sec-Fetch-Mode: navigate`; `Sec-Fetch-Dest: document` or
-`iframe`; no speculative load -- and a live session, and re-checks the parameters with the same
+`Sec-Fetch-Site: same-origin` without one; and, judged on each Fetch Metadata header the request
+carries, `Sec-Fetch-Mode: navigate` and `Sec-Fetch-Dest: document` or `iframe`; no speculative
+load -- and a live session, and re-checks the parameters with the same
 grammar and bounds. A request failing any of them gets the refusal page with no redirect, no pending
 record and no cookie.
 
@@ -137,8 +138,9 @@ The page is gateway-authored: a fixed body, and one inline script that posts
 no request, identity-provider or token text. Its `Content-Security-Policy` admits only that script,
 by a per-response 128-bit nonce, with `default-src 'none'`, `base-uri 'none'`, `form-action 'none'`
 and `frame-ancestors 'self'`; it sends `X-Frame-Options: SAMEORIGIN`, `Cache-Control: no-store` and
-`Referrer-Policy: no-referrer`. These headers replace the gateway's `security_headers` for this one
-response, so a configured `frame_deny` does not stop a same-origin hidden iframe from hosting it. The
+`Referrer-Policy: no-referrer`. Each of these headers replaces the gateway's `security_headers`
+header of the same name for this one response, so a configured `frame_deny` does not stop a
+same-origin hidden iframe from hosting it. The
 nonce generator is held by the page instance, built at run time, so the native image needs no
 run-time initialisation entry for it.
 

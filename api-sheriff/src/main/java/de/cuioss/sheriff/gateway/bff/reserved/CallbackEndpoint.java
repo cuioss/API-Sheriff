@@ -190,7 +190,7 @@ import org.jspecify.annotations.Nullable;
  * {@link PendingAuthorizationRecord.Widening.Landing#OPENER OPENER} widening — an IdP error the widening
  * does not re-drive ({@code invalid_scope}, {@code access_denied}, an interaction-needed error on the
  * interactive attempt, …), a failed code exchange or token validation, validated tokens without a subject,
- * a subject mismatch, a callback without a live session, a grant still lacking a sought scope, a session
+ * a returned state that does not match the consumed record, a subject mismatch, a callback without a live session, a grant still lacking a sought scope, a session
  * terminated before the write — is answered the completion page with the {@code refused} outcome, a
  * {@code 200} carrying only the clear of the consumed binding cookie, instead of the bare {@code 400} /
  * {@code 403} a {@code NAVIGATION} widening gets. It is the same refusal: nothing is written, the live
@@ -379,7 +379,7 @@ public final class CallbackEndpoint {
 
         if (!constantTimeEquals(pending.flowContext().state(), params.state())) {
             LOGGER.debug("OIDC callback state did not match the bound pending record — rejected");
-            return CallbackOutcome.error(FORBIDDEN);
+            return refuse(pending.widening(), FORBIDDEN);
         }
 
         // Only now — the binding cookie resolved the record and the state matched — is an IdP error

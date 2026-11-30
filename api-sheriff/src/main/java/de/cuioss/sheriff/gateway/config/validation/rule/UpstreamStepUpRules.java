@@ -99,8 +99,9 @@ public class UpstreamStepUpRules {
      * a session when it is {@code require: session}, or {@code require: bearer} with
      * {@code session_fallback: true} (its session branch); every other posture is refused. Each
      * refusal names the scope that declares the effective block — the anchor, the endpoint or the
-     * route — and is reported on that scope's {@code auth} pointer once, however many routes inherit
-     * the block.
+     * route — and is reported once, however many routes inherit the block: on the {@code auth} pointer
+     * of an anchor or an endpoint, and on the endpoint's {@code routes} pointer for a route, as every
+     * other route-level rule reports.
      *
      * @param gateway   the bound gateway document, whose anchors and {@code oidc.step_up} block are read
      * @param endpoints the enabled endpoints whose routes' effective {@code auth} blocks are judged

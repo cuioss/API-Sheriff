@@ -116,12 +116,13 @@ public final class StepUpCoordinator {
     /**
      * Assembles the coordinator with the engine step-up seams and the gateway-side stores.
      * <p>
-     * <strong>Step-up requested scope set (PLAN-20 residual).</strong> The engine builds the step-up
+     * <strong>Step-up requested scope set (ADR-0086).</strong> The engine builds the step-up
      * authorization request from the static base configuration, so its {@code scope} is always
      * {@code oidc.scopes}, whatever the session's active scope set is. The re-drive pending record
      * honestly records that static set as its requested scopes, which is what the callback falls back
-     * to when the step-up access token carries no {@code scope} claim. Requesting the session's active
-     * set on the step-up leg is PLAN-20's question (see ADR-0048's consequences).
+     * to when the step-up access token carries no {@code scope} claim. ADR-0086 accepts this: a session
+     * widened beyond those scopes is narrowed back to them by such a step-up and widened again by the
+     * next route that needs more.
      *
      * @param silentSatisfaction the already-satisfied seam (bound to the runtime's local comparison of
      *                           the session's {@code acr} and {@code auth_time} against the challenge; a
