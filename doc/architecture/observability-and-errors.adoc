@@ -82,11 +82,16 @@ authentication rejections, which keep their `302` / `401`) is rendered to the ca
   scope="<missing>"`); live session lacking a scope on a non-navigation request when refresh cannot
   obtain it (problem body carries `missing_scopes` and optional `step_up_url`, while navigations
   redirect `302` to session widening -- see link:authentication-and-bff.adoc#_scope_enforcement[Scope
-  Enforcement]); failed CSRF or cookie-forwarding same-origin check (see
+  Enforcement]); an upstream step-up challenge answered instead of relayed on a route with
+  `auth.upstream_step_up: true` (`UPSTREAM_STEP_UP_REQUIRED`, whose problem body carries
+  `step_up_url` as its only extension member, or no member at all when the session already
+  satisfies the challenge -- see
+  link:authentication-and-bff.adoc#_upstream_signalled_step_up[Upstream-signalled step-up]); failed
+  CSRF or cookie-forwarding same-origin check (see
   link:routing-and-forwarding.adoc#_cookie_origin_check[Same-origin check]); or a WebSocket upgrade
   whose `Origin` is absent or not in `allowed_origins` (`WEBSOCKET_ORIGIN_REJECTED`). CSRF `403`s
-  render as the unrouted `404` while `security_defaults.uniform_not_found` is on; post-trust scope
-  and WebSocket origin `403`s stay `403`.
+  render as the unrouted `404` while `security_defaults.uniform_not_found` is on; post-trust scope,
+  upstream step-up and WebSocket origin `403`s stay `403`.
 | `AUTHORIZATION`
 
 | `404`
@@ -203,7 +208,8 @@ Rejections Before the Trust Boundary]):
   `TOKEN_MISSING` / `TOKEN_INVALID` on the bearer branch, and an unexpected internal failure
   (`PRE_TRUST_INTERNAL_FAILURE`)
 | Session branch `302` / `401`; a refused login or widening start on the session branch
-  (`PENDING_AUTHORIZATION_SATURATED`, `503`); `SCOPE_MISSING`; every rejection after stage 4 completed
+  (`PENDING_AUTHORIZATION_SATURATED`, `503`); `SCOPE_MISSING`; `UPSTREAM_STEP_UP_REQUIRED` (raised
+  on the upstream's answer, so always after stage 4); every rejection after stage 4 completed
   (dispatch `400` / `408` / `413`, WebSocket origin `403`, upstream `5xx`); reserved paths; every
   stage-1 rejection (including framing gate); unparseable-method `405`
 |===
@@ -232,7 +238,9 @@ never qualify, so `fetch()`, XHR and REST clients keep the problem body):
   and `source: directory` asset misses (`404`).
 
 * *`KEEP_SHAPE`.* Machine-facing input-validation (`400`), bearer/session token (`401`), reserved
-  body-cap, WebSocket, and unparseable-method (`405`) rejections, origin-relayed responses, post-head
+  body-cap, WebSocket, and unparseable-method (`405`) rejections, the upstream step-up answer
+  (`403` `UPSTREAM_STEP_UP_REQUIRED`, whose `step_up_url` the application reads from the problem
+  body), origin-relayed responses, post-head
   relay failures, gRPC trailers-only rejections, bare admission `503`s, and internal failures.
 
 Error pages preserve the HTTP status, render anonymously with a fixed per-status title (no problem

@@ -57,8 +57,14 @@ All BFF code is in the `api-sheriff` module under `de.cuioss.sheriff.gateway`:
 
 | `bff.reserved`
 | The reserved-endpoint handlers and the `ReservedPathRegistry`: `CallbackEndpoint`,
-  `LoginInitiationEndpoint`, `StepUpEndpoint`, `UserInfoEndpoint` (+ `ClaimAllowlistFilter`),
-  `LogoutEndpoint`, `BackchannelLogoutEndpoint`, `ClientJwksEndpoint`.
+  `LoginInitiationEndpoint`, `StepUpEndpoint` (+ `StepUpCompletionPage`), `UserInfoEndpoint`
+  (+ `ClaimAllowlistFilter`), `LogoutEndpoint`, `BackchannelLogoutEndpoint`, `ClientJwksEndpoint`.
+
+| `bff.challenge`
+| The upstream-signalled step-up leg: `UpstreamChallenge` (classifies an upstream status and its
+  `WWW-Authenticate` lines), `UpstreamStepUp` (the per-request decision: relay, refresh and replay
+  once, or the step-up answer, with the loop guard) and `UpstreamDecision`. Framework-free, reached
+  from the edge only through `BffRuntime`. See <<upstream-step-up>>.
 
 | `bff.csrf` / `bff.refresh` / `bff.logout`
 | `CsrfDefence`; the `TokenRefreshCoordinator` / `StepUpCoordinator`; the logout token validator and
@@ -355,9 +361,58 @@ exception, and a refresh records the session end as `ApiSheriff-111` (`redeemed-
 === The step-up coordinator
 
 `StepUpCoordinator` is assembled over `ScopedEngineFlows.stepUp`, the same seam as the login leg, so
-its re-drive carries `response_mode=query` and is a pushed request. *No edge code calls it.* The path is proven at unit level
-and is not reachable in a running gateway
-(link:../fapi_status.adoc#_open_gaps_and_next_steps[FAPI status, open gaps]).
+its re-drive carries `response_mode=query` and is a pushed request. Its only caller is the
+upstream-signalled trigger of `StepUpEndpoint` (see <<upstream-step-up>>). Its re-drive record is a
+widening record of purpose `AUTHENTICATION` with the `OPENER` landing that names the live session's
+`sub`, so `CallbackEndpoint` merges the stronger authentication into the live session and answers the
+completion page. Its `SilentSatisfaction` seam is bound by `BffRuntimeProducer` to a local check --
+the session's `acr` among the demanded `acr_values` as a whole token, its `auth_time` within
+`max_age` -- and `UpstreamStepUp` uses the same binding for its loop guard. The engine builds the
+step-up request from the static configuration, so its `scope` is always `oidc.scopes`; a merge
+therefore narrows a widened session back to that set.
+
+[[upstream-step-up]]
+=== The upstream-signalled step-up leg
+
+The leg answers an upstream's `WWW-Authenticate` challenge on a route whose effective `auth` block
+declares `upstream_step_up: true`
+(link:../adr/0086-Upstream-signalled_step-up_refreshes_and_replays_a_bodyless_request_once_and_answers_every_other_challenge_with_a_browser_step-up_that_merges_into_the_live_session.adoc[ADR-0086]).
+It is separate from the gateway-declared scope enforcement of `SessionAuthenticationStage`
+(ADR-0057) and shares only `StepUpEndpoint` and `oidc.step_up.path` with it.
+
+* *Where it hooks in.* `TerminalDispatch.dispatchAndRelay` holds the upstream response before a byte
+  is written and, on HTTP proxy routes only, asks `BffRuntime` for an `UpstreamDecision`.
+  `BffRuntime` short-circuits to `Relay` unless the route's `AuthConfig.effectiveUpstreamStepUp()` is
+  `true` and the request was let through on a session (`PipelineRequest.admittingSession()`).
+* *The bodyless flag.* `TerminalDispatch` derives it from `DispatchStage.BodyFraming.of`, which frames
+  a `GET` or `HEAD` without a declared length and without chunked framing as bodyless and every other
+  request as streamed. `DispatchStage` is not changed for the leg and nothing is buffered, so the
+  replay set is exactly `GET` and `HEAD`.
+* *Replay.* On `Replay` the challenged response is discarded and `DispatchStage.dispatch` runs once
+  more with the same method, URI and forwarded headers except `Authorization`; the refresh's
+  `Set-Cookie` lines are added and the second answer is relayed. That answer goes through
+  `UpstreamStepUp.decideReplayed`, never `decide`, so it is never refreshed or replayed again. The
+  replay is sent with an already-ended body stream, and a client that disconnects while it waits for
+  the upstream is noticed only when the guard times out.
+* *The refresh.* `UpstreamStepUp` calls the stage's own `ScopeRefresh` seam, the scope-driven leg of
+  `TokenRefreshCoordinator`, so it shares that leg's per-session single-flight and its record-named
+  `persist`. A refresh that loses to a widening answers `NoSession`; the leg then answers `401`
+  `TOKEN_MISSING` without a clearing cookie and does not replay, and the rotated refresh token is
+  abandoned unrevoked, as for any superseded refresh (ADR-0046).
+* *The browser leg.* `StepUpEndpoint.handleUpstream` takes the `scope` / `acr_values` / `max_age`
+  trigger, demands `CsrfDefence.provesTrustedStepUpNavigation`, a live session and parameters that
+  pass `UpstreamChallenge`'s grammar again, and starts `SessionWidening.initiate` (scope) or the
+  `StepUpCoordinator` re-drive (`acr`) with the `OPENER` landing. `CallbackEndpoint` answers an
+  `OPENER` widening with `StepUpCompletionPage` -- `completed` after the merge, `refused` with only the
+  binding cookie cleared -- and `ReservedPathHandler` writes the page's own headers over the stage's
+  `security_headers`.
+* *The nonce generator.* `StepUpCompletionPage` holds its `SecureRandom` per instance and is built by
+  the producer at run time, so `NativeRuntimeInitRegistrationArchTest` selects nothing new and
+  `application.properties` needs no run-time initialisation entry. Keep it that way: a
+  `static final SecureRandom` would be seeded into the native image.
+* *Logging.* Nothing of the challenge, a token or the session is logged. The terminal answer to a
+  challenge the session already satisfies is `ApiSheriff-155`, latched per route id and challenge
+  kind; everything else is `DEBUG`.
 
 [[adr-0058-residuals]]
 == The premises behind the FAPI controls

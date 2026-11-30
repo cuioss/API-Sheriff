@@ -415,16 +415,17 @@ body carries two RFC 9457 extension members (shown formatted; the gateway writes
   "title": "Authorization",
   "status": 403,
   "missing_scopes": ["orders.read"],
-  "step_up_url": "/bff/step-up?returnUrl=%2Fapi%2Forders%3Ftab%3Dopen"
+  "step_up_url": "/bff/step-up?returnUrl=%2Fapi%2Forders"
 }
 ----
 
 * `missing_scopes` lists the scope names the session lacks, sorted. Every name comes from the
   route's configured `needed` set, never from a token.
-* `step_up_url` is a relative, same-origin URL: `oidc.step_up.path` with the refused request's path
-  and query as its percent-encoded `returnUrl` parameter. It is present only when
-  `oidc.step_up.path` is configured. Without it the answer names the missing scopes and nothing to
-  follow.
+* `step_up_url` is a relative, same-origin URL: `oidc.step_up.path` with the refused request's
+  canonical path as its percent-encoded `returnUrl` parameter. The request's query is never part of
+  it -- a query can carry a secret the client put there, and a problem body is logged and cached in
+  places the query was not meant to reach (ADR-0081). It is present only when `oidc.step_up.path` is
+  configured. Without it the answer names the missing scopes and nothing to follow.
 * The answer carries no `WWW-Authenticate` header. That challenge belongs to bearer clients.
 * On a `protocol: grpc` route the refusal is a trailers-only gRPC status, which carries neither
   member.
@@ -432,7 +433,7 @@ body carries two RFC 9457 extension members (shown formatted; the gateway writes
 *Following `step_up_url`.* A script cannot complete a widening by retrying: the widening needs a
 browser navigation to the IdP. Send the browser to `step_up_url` as a top-level navigation, not as a
 `fetch`. After a granted widening the browser is redirected to the `returnUrl` -- the refused
-request's own path and query -- and a repeated call is relayed.
+request's own path, without its query -- and a repeated call is relayed.
 
 *What a granted widening changes.* The session stays the same session. It keeps its identity, its
 authentication time and its absolute expiry, so a widening does not extend `ttl_seconds`. It takes
@@ -545,10 +546,160 @@ Because the target is matched as a `GET` without headers, a refused request on a
 matcher -- gets a `step_up_url` that widens for whatever route the `GET` selects instead, or not at
 all.
 
-The path's presence alone registers the endpoint. `oidc.step_up.enabled` and
-`oidc.step_up.honor_upstream_challenge` govern the RFC 9470 upstream-challenge leg and do not gate
-it. See link:../configuration/authentication-and-oidc.adoc#_oidc[Configuration Reference -- `oidc`] and
+The path's presence alone registers the endpoint; the `step_up` block carries no other key, and a
+descriptor naming one is refused at load. The same path also serves the upstream-signalled step-up
+(see <<upstream-step-up>>): a `scope` or `acr_values` parameter instead of `returnUrl` selects that
+trigger. See link:../configuration/authentication-and-oidc.adoc#_oidc[Configuration Reference -- `oidc`] and
 link:../adr/0057-Session_routes_obtain_their_declared_scopes_by_refreshing_inside_the_grant_and_widening_the_live_session_outside_it.adoc[ADR-0057].
+
+[[upstream-step-up]]
+=== When the upstream asks for more
+
+Everything above starts from what the *gateway* knows a route needs. An upstream can also refuse a
+token itself and say why, in a `WWW-Authenticate` challenge. By default the gateway relays that
+refusal to the client like any other answer. Declare `upstream_step_up: true` in a session route's
+`auth` block and the gateway answers the challenge instead
+(link:../adr/0086-Upstream-signalled_step-up_refreshes_and_replays_a_bodyless_request_once_and_answers_every_other_challenge_with_a_browser_step-up_that_merges_into_the_live_session.adoc[ADR-0086]):
+
+[source,yaml]
+----
+# endpoints/orders.yaml
+endpoint:
+  id: orders
+  base_url: ORDERS
+  anchor: app
+  auth:                          # replaces the anchor's block wholesale, so restate require
+    require: session
+    upstream_step_up: true       # needs oidc.step_up.path; refused at boot without it
+  routes:
+    - id: orders-api
+      match:
+        path_prefix: /app/orders
+----
+
+The key works on `require: session` routes and on the session branch of a `session_fallback` route;
+on any other posture the boot refuses it. It is part of the `auth` block, so a route-level `auth`
+block that leaves it out turns it off for that route. The full contract is in
+link:../configuration/authentication-and-oidc.adoc#_auth_upstream_step_up[Configuration Reference --
+`auth.upstream_step_up`].
+
+==== What the upstream must do
+
+The gateway reads two challenges, and only from an upstream that sends them *before it changes
+anything*:
+
+* *A missing scope:* `403` with
+  `WWW-Authenticate: Bearer error="insufficient_scope", scope="orders.write"` (RFC 6750). Name the
+  scopes the request needs, space-separated, at most 8 of at most 128 characters each.
+* *A stronger authentication:* `401` with
+  `WWW-Authenticate: Bearer error="insufficient_user_authentication", acr_values="...", max_age=...`
+  (RFC 9470).
+
+A request the gateway sends again must be one the upstream has not acted on, so answer the challenge
+before any side effect. Anything else the upstream sends -- another status, another `error`, a
+malformed parameter -- is relayed to the client unchanged.
+
+==== What the gateway does
+
+*Inside the session's grant, a `GET` or `HEAD` is refreshed and sent again.* When the named scopes
+lie inside what the identity provider already granted the session, and the request was a `GET` or
+`HEAD` sent without a body, the gateway refreshes the session once for its current scopes plus the
+named ones and sends the same request to the upstream a second time, with only `Authorization`
+changed. The client receives that second answer and the session's new cookie, and never sees the
+first. Nothing is buffered to make this possible, so only a request the gateway dispatched without a
+body can be sent twice, and the gateway dispatches only a `GET` or `HEAD` without a declared length
+that way. Every other method -- `POST`, `PUT`, `PATCH`, and `OPTIONS` or `DELETE` even without a
+body -- goes to the browser step-up below instead.
+If the refresh fails, the client receives `401` `application/problem+json`, never a login redirect,
+and the request is not sent again.
+
+*Everything else needs the browser.* A scope outside the grant, a request with a body or of another
+method, and an RFC 9470 challenge the session does not already meet are answered
+`403` `application/problem+json` with one extension member:
+
+[source,json]
+----
+{
+  "type": "urn:api-sheriff:problem:authorization",
+  "title": "Authorization",
+  "status": 403,
+  "step_up_url": "/bff/step-up?scope=orders.write"
+}
+----
+
+For an RFC 9470 challenge the URL carries `acr_values` and `max_age` instead of `scope`. The URL never
+carries the request's query, a token or a session id, and there is no `missing_scopes` member: that
+member names configured scopes only, and these names came from the upstream.
+
+*A challenge nothing can cure stops.* When the upstream asks for a scope the relayed token already
+carries, or for an authentication the session already meets, the gateway answers the same `403`
+*without* `step_up_url` and logs `ApiSheriff-155` once per route and challenge kind: the upstream is
+refusing a token that holds what it asks for, and a refresh or step-up would obtain nothing new. Check
+that the upstream's requirement matches what the identity provider puts into the token. A request
+never causes more than one refresh, one second attempt and one `step_up_url`.
+
+==== What the application does
+
+The gateway cannot run the step-up inside an XHR or `fetch`: it needs the browser at the identity
+provider. The page that made the call does it:
+
+. Open `step_up_url` in a *hidden iframe* or a *popup* on the gateway's origin. The URL is relative
+  to the gateway.
+. Listen for a `message` event whose `origin` is the gateway's origin and whose data has
+  `type: "api-sheriff-step-up"`. Ignore every other message.
+. On `outcome: "completed"`, retry the refused call. The session now carries what the upstream asked
+  for.
+. On `outcome: "refused"`, stop and tell the user. The session is unchanged and keeps working on
+  everything it already satisfies; retrying the same call gets the same `403`.
+
+[source,javascript]
+----
+function stepUp(stepUpUrl) {
+  return new Promise((resolve) => {
+    const frame = document.createElement('iframe');
+    frame.hidden = true;
+    window.addEventListener('message', function onMessage(event) {
+      if (event.origin !== window.location.origin
+          || !event.data || event.data.type !== 'api-sheriff-step-up') {
+        return;
+      }
+      window.removeEventListener('message', onMessage);
+      frame.remove();
+      resolve(event.data.outcome === 'completed');
+    });
+    frame.src = stepUpUrl;
+    document.body.appendChild(frame);
+  });
+}
+----
+
+*Iframe or popup.* A hidden iframe completes only what the identity provider grants without showing
+a page: the scope step-up's first attempt is `prompt=none`, and an identity provider's sign-in and
+consent pages usually refuse to be framed by another origin (Keycloak's default security headers
+do). Use a *popup* when the user may have to
+consent or sign in again -- the scope step-up then gets its one interactive attempt -- and always
+for an RFC 9470 challenge, whose step-up is interactive from the start. A browser blocks a popup that
+is not opened from a user gesture, so offer a button for it.
+
+*What the gateway checks.* The step-up start must be a same-origin navigation of the page or of an
+iframe; a link or frame on another site is refused, so a foreign page cannot have a session widened
+for scopes it picked. It needs a live session, and the scope names are checked again. Whatever is
+refused -- at the start, at the identity provider, or at the callback -- the session is left exactly
+as it was, and the page posts `refused`.
+
+*The session stays the same session.* A granted step-up merges into the live session after checking
+that the same user answered: it keeps the session's identity, authentication time and absolute
+expiry, and takes the new tokens; an RFC 9470 step-up also takes the new `acr` and `auth_time`. An
+RFC 9470 step-up requests `oidc.scopes` only, so scopes the session gained by a widening are gone
+after it, and are widened again by the next route that needs them.
+
+*The completion page.* The page the step-up lands on is the gateway's own: a fixed body that reflects
+nothing from the request, the identity provider or a token, a `Content-Security-Policy` that admits
+only its own script by a per-response nonce, and `frame-ancestors 'self'` with
+`X-Frame-Options: SAMEORIGIN`, so a same-origin iframe can show it and no other site can. For this
+one response those headers replace a configured `security_headers.frame_deny`. See
+link:../configuration/authentication-and-oidc.adoc#_oidc_step_up_upstream_trigger[Configuration
+Reference -- The upstream-signalled trigger of `step_up.path`].
 
 === What the integration realm showed
 

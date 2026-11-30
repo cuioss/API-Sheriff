@@ -365,10 +365,13 @@ gateway configures none. A sender-constrained token presented without a proof is
 on those routes. The same holds behind the gateway: the token forwarded upstream carries `cnf` and
 no proof, and an upstream must not check it.
 
-*The step-up re-drive.* The RFC 9470 step-up re-drive is assembled and its authorization request is pushed, but no edge code
-calls it. Pushed requests on that seam are proven at unit level and are not reachable in a running
-gateway. This is not the step-up *path* (`oidc.step_up.path`), which is live and starts a session
-widening.
+*The step-up re-drive on the integration stack.* The RFC 9470 step-up re-drive pushes its authorization request and is
+reachable in a running gateway: a route declaring `auth.upstream_step_up: true` answers an upstream's
+`insufficient_user_authentication` challenge with a `step_up_url`, and the step-up path's
+upstream-signalled trigger starts the re-drive
+(link:adr/0086-Upstream-signalled_step-up_refreshes_and_replays_a_bodyless_request_once_and_answers_every_other_challenge_with_a_browser_step-up_that_merges_into_the_live_session.adoc[ADR-0086]).
+The integration suite asserts that answer and does not follow an `acr_values` step-up to its
+callback, so the pushed re-drive and its merge into the live session are proven at unit level only.
 
 *The pushed session widening on the integration stack.* A session widening pushes its authorization request -- the silent attempt and the interactive
 re-drive alike -- and its code exchange and the scope-driven refresh carry the DPoP proof and pass

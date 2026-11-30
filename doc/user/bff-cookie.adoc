@@ -360,17 +360,18 @@ session *is* the cookie. An access + ID + refresh session is therefore the large
 carries; the question is only how much room is left over.
 
 Measured in the project's integration suite, against the pinned Keycloak image and its `integration`
-realm, with refresh enabled and DPoP-bound access tokens that carry their `cnf` claim: the
-`ApiSheriff-15` records of the cookie-refresh stack show sealed cookie values of *2572 to 2580
-bytes* for a three-token session. Against the 4019-byte budget the largest leaves *1439 bytes*
-unused, *35.8 %* of the budget.
+realm, with refresh enabled and DPoP-bound access tokens that carry their `cnf` claim, at the current
+sealed layout of eleven fields (format version `2`, both scope sets included): the `ApiSheriff-15`
+records of the cookie-refresh stack show four login seals of *2566 to 2576 bytes* for a three-token
+session. Against the 4019-byte budget the largest leaves *1443 bytes* unused, *35.9 %* of the
+budget.
 
 *Read that margin as a budget for growth, not as spare capacity.* It is one realm's claim set, and
 two independent things spend it:
 
 * *A larger claim set.* Every mapper the IdP adds -- realm roles, group membership, audiences, user
   properties -- travels inside the seal. A deployment whose IdP mints fatter tokens spends the
-  35.8 % first, and the gateway cannot trim what the IdP put there.
+  35.9 % first, and the gateway cannot trim what the IdP put there.
 * *A longer `session.cookie_name`, or a `ttl_seconds` past 9999.* These do not grow the payload;
   they lower the bar. Both widen the per-header overhead, so the browser-safe value budget falls
   below 4019 and the margin closes from the other side.

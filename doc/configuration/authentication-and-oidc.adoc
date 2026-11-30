@@ -16,8 +16,9 @@ link:../user/anchors.adoc#_anchors[Anchors]); it is the default posture for ever
 A route-level `auth` block replaces the endpoint default wholesale (no field merging). *Effective
 auth* is the nearest declared block -- route, else endpoint, else anchor (see
 link:../user/anchors.adoc#_policy_block_resolution[Policy-block resolution]); a route none of the
-three covers fails the boot. Keys: `require`, `token_relay` (<<_auth_token_relay>>) and
-`session_fallback` (<<_auth_session_fallback>>). Scopes are not part of the block: they are the
+three covers fails the boot. Keys: `require`, `token_relay` (<<_auth_token_relay>>),
+`session_fallback` (<<_auth_session_fallback>>) and `upstream_step_up`
+(<<_auth_upstream_step_up>>). Scopes are not part of the block: they are the
 additive link:#_endpoint_scopes[`endpoint.scopes`], so a route-level `auth` override never drops
 them. A weakening override (a lower `require`, e.g. a health route under a bearer endpoint) is legal
 and is called out in the boot log.
@@ -86,6 +87,72 @@ link:../adr/0055-A_session_fallback_route_carries_two_authentication_branches_se
 
 Routes with different `require` values may coexist in one deployment; see
 link:../variants/README.adoc[Variants].
+
+[[_auth_upstream_step_up]]
+=== `auth.upstream_step_up`
+
+Lets a session route answer an upstream's own step-up challenge instead of relaying it. Two
+mechanisms obtain more for a session, and they are separate:
+
+* *Gateway-declared* -- the route needs a scope its configuration names
+  (link:#_endpoint_scopes[`endpoint.scopes`], ADR-0057). Always on; the gateway decides before the
+  upstream is called.
+* *Upstream-signalled* -- the upstream refuses the relayed token and says what it lacks in a
+  `WWW-Authenticate` challenge. Off unless this key is `true`; the gateway decides after the upstream
+  answered, before a byte of that answer reaches the client
+  (link:../adr/0086-Upstream-signalled_step-up_refreshes_and_replays_a_bodyless_request_once_and_answers_every_other_challenge_with_a_browser_step-up_that_merges_into_the_live_session.adoc[ADR-0086]).
+
+[cols="1,3"]
+|===
+| Aspect | Contract
+
+| Type / default | Boolean, default `false`. Only a declared `true` turns the leg on.
+| Scope | Part of the `auth` block: declared at route, endpoint or anchor level and resolved with the block's wholesale cascade (route -> endpoint -> anchor). A nearer `auth` block that omits the key turns the leg off for its routes. There is no gateway-level default, because `auth` has no gateway scope (ADR-0067).
+| Applies to | HTTP proxy routes, on a request let through on a session: `require: session` routes and the SESSION branch of a <<_auth_session_fallback,`session_fallback`>> route. The BEARER branch, and asset, redirect, gRPC and WebSocket routes, relay every upstream answer unchanged.
+| Recognised challenges | A `403` carrying `WWW-Authenticate: Bearer error="insufficient_scope", scope="..."` (RFC 6750 §3.1) whose scope tokens pass the RFC 6749 `scope-token` grammar, at most 8 tokens of at most 128 characters each; and a `401` carrying `WWW-Authenticate: Bearer error="insufficient_user_authentication"` with `acr_values` and/or `max_age` (RFC 9470). Anything else -- another status or `error`, a malformed or over-long parameter, several `Bearer` challenges that disagree -- is no challenge and is relayed as it is.
+| Boot rules | `ApiSheriff-200`, fixed detail text naming the declaring anchor, endpoint or route, never a configured value, reported once per declaring block: `upstream_step_up: true` on a posture that bears no session (`require: none`, or `require: bearer` without `session_fallback: true`); `upstream_step_up: true` while `oidc.step_up.path` is not configured. A block violating both yields both.
+|===
+
+*What the gateway answers.* Each request causes at most one refresh, at most one replay and at most
+one step-up answer:
+
+[cols="2,3", options="header"]
+|===
+| Upstream answer | Client receives
+
+| No challenge
+| The upstream answer, unchanged.
+
+| `insufficient_scope` for scopes the relayed token already carries
+| `403` `application/problem+json` (`UPSTREAM_STEP_UP_REQUIRED`) *without* `step_up_url`: neither a
+  refresh nor a step-up can cure a refusal of a token that holds what the upstream asks for. Logged
+  `WARN` `ApiSheriff-155` once per route and challenge kind.
+
+| `insufficient_scope` for scopes inside the session's granted set, on a `GET` or `HEAD` sent without a body
+| One refresh requesting the session's active set plus the named scopes; when it obtains them, the
+  request is sent to the upstream *once more* with only `Authorization` changed, and the client
+  receives that second answer, with the refresh's `Set-Cookie`. A refresh that fails, or that lost a
+  race to a concurrent widening, is answered `401` `application/problem+json` (`TOKEN_MISSING`) and
+  the request is not replayed; only a refresh that ended the session also clears its cookies.
+
+| Any other `insufficient_scope` -- a scope outside the granted set, a request with a body or any other method, a request relayed without a token (`token_relay: false`), a refresh that did not obtain the scopes
+| `403` `application/problem+json` (`UPSTREAM_STEP_UP_REQUIRED`) whose only extension member is
+  `step_up_url` = `{oidc.step_up.path}?scope={scopes}` (space-joined, percent-encoded).
+
+| `insufficient_user_authentication` the session already meets (its `acr` is one of `acr_values`, its `auth_time` within `max_age`)
+| The terminal `403` without `step_up_url`, as for a scope the token already carries.
+
+| Any other `insufficient_user_authentication`
+| `403` `UPSTREAM_STEP_UP_REQUIRED` with `step_up_url` = `{oidc.step_up.path}?acr_values={...}&max_age={...}`, each parameter present only when the challenge names it.
+|===
+
+The answer to the one replay is never refreshed or replayed again: it is relayed when it carries no
+challenge, answered the terminal `403` when it challenges scopes the refreshed token carries, and
+answered with `step_up_url` otherwise. The `step_up_url` carries no request query, token or session
+id; the upstream's scope names reach the client only percent-encoded inside it, and are never logged
+or put into `missing_scopes`. What the application does with `step_up_url`, and what the upstream
+must do for a replay to be safe, is in
+link:../user/bff-session.adoc#upstream-step-up[Server-Session BFF -- When the upstream asks for more].
 
 [[_endpoint_scopes]]
 == `endpoint.scopes`
@@ -866,17 +933,23 @@ link:#_oidc_client_authentication[Client authentication].
   unauthenticated (navigation redirected, others `401`). `reject`: always `401`
   `application/problem+json`, navigations included. Any other value is refused at boot.
 
-| `step_up.enabled` / `step_up.honor_upstream_challenge`
-| RFC 9470: honour an upstream `401` + `insufficient_user_authentication` challenge by silent
-  refresh, then re-authorization with elevated `acr_values`/`max_age` (see
-  link:../variants/02-bff-session.adoc[Variant 2]). They do not gate `step_up.path`.
-
 | `step_up.path`
-| *Optional* reserved path at which a browser with a live session has it *widened*:
-  `<path>?returnUrl=<target>` requests the granted set plus the needed set of the route `<target>`
-  lands on, merges the grant into the same session and returns to `<target>`. Named as `step_up_url`
-  in a session route's `403` (see link:#_endpoint_scopes[`endpoint.scopes`]); omitted, no endpoint
-  and no `step_up_url`. *Refused at boot* (`ApiSheriff-200` at `/oidc/step_up/path`) unless an
+| *Optional* reserved path at which a browser with a live session has it *widened* or *stepped up*.
+  The `step_up` block carries this key only; any other key under it is refused at load. It is the one
+  URL of both mechanisms that obtain more for a session, and the query selects which:
+
+  * `<path>?returnUrl=<target>` -- the *gateway-declared* trigger. Requests the granted set plus the
+    needed set of the route `<target>` lands on, merges the grant into the same session and returns
+    to `<target>`. Named as `step_up_url` in a session route's `403 SCOPE_MISSING` (see
+    link:#_endpoint_scopes[`endpoint.scopes`]).
+  * `<path>?scope=<scopes>` or `<path>?acr_values=<values>&max_age=<seconds>` -- the
+    *upstream-signalled* trigger, named as `step_up_url` in the `403 UPSTREAM_STEP_UP_REQUIRED` of a
+    route declaring <<_auth_upstream_step_up,`auth.upstream_step_up`>>. Always answers a completion
+    page that reports `completed` or `refused` to the window that opened it, never a redirect back.
+    Described below the table.
+
+  Omitted, no endpoint, no `step_up_url`, and every route declaring `auth.upstream_step_up: true` is
+  refused at boot. *Refused at boot* (`ApiSheriff-200` at `/oidc/step_up/path`) unless an
   absolute path with a single leading `/` and no `?`, `#`, backslash, control character or whitespace
   anywhere (blank, relative and `//host` values included) -- the path is matched exactly and
   `step_up_url` appends `?returnUrl=...`, and browsers read `\` as `/` and drop tabs and line breaks.
@@ -890,6 +963,67 @@ link:#_oidc_client_authentication[Client authentication].
   a terminal `403` with the session unchanged. See link:../user/bff-session.adoc#step-up-path[Server-Session BFF -- The step-up path] and
   link:../adr/0057-Session_routes_obtain_their_declared_scopes_by_refreshing_inside_the_grant_and_widening_the_live_session_outside_it.adoc[ADR-0057].
 |===
+
+[[_oidc_step_up_upstream_trigger]]
+=== The upstream-signalled trigger of `step_up.path`
+
+A `scope`, `acr_values` or `max_age` parameter instead of `returnUrl` selects the trigger the
+`step_up_url` of an <<_auth_upstream_step_up,`auth.upstream_step_up`>> route points at
+(link:../adr/0086-Upstream-signalled_step-up_refreshes_and_replays_a_bodyless_request_once_and_answers_every_other_challenge_with_a_browser_step-up_that_merges_into_the_live_session.adoc[ADR-0086]).
+Because its query names what is requested, any page could put one in a link, so it is held to more
+than the `returnUrl` trigger. It refuses -- the completion page `refused`, no identity-provider
+redirect, no pending record, no cookie, the session untouched -- a request that:
+
+* carries no same-origin navigation proof: a trusted `Origin` (one in `session.csrf.trusted_origins`,
+  or the gateway's own origin) or, without `Origin`, `Sec-Fetch-Site: same-origin`; and, judged on each
+  Fetch Metadata header it carries, `Sec-Fetch-Mode: navigate` and `Sec-Fetch-Dest: document` or
+  `iframe`, with no prefetch or prerender marker;
+* has no live session;
+* names a scope outside the RFC 6749 `scope-token` grammar or the bounds of 8 tokens of 128
+  characters, an `acr_values` / `max_age` the RFC 9470 parser refuses, or a scope *and* an
+  authentication context at once.
+
+Otherwise:
+
+* *`scope`* starts a widening of the live session for its granted set plus the named scopes: a pushed
+  `prompt=none` request first, then exactly one interactive attempt on `login_required`,
+  `interaction_required`, `consent_required` or `account_selection_required` -- the sequence of the
+  `returnUrl` trigger.
+* *`acr_values` / `max_age`* starts the RFC 9470 step-up, an interactive pushed request carrying the
+  elevated parameters. A session that already meets them needs nothing and is answered `completed`.
+
+Both merge into the live session, never replace it: the callback checks the subject as for a
+widening, keeps the session's identity, authentication time and absolute expiry, and takes the new
+tokens; the RFC 9470 step-up also takes the new ID token's `acr` and `auth_time`. Its request names
+the static `oidc.scopes`, so a session widened beyond them is narrowed back to them by such a
+step-up.
+
+The callback of either answers the *completion page* instead of a redirect: `completed` with the
+merged session's `Set-Cookie`, or `refused`, with only the binding cookie cleared and the session
+unchanged, on any identity-provider error, subject mismatch, missing session or grant that still
+lacks a requested scope. A push the identity provider refuses (`ApiSheriff-132`, e.g. a scope the
+client is not assigned) is answered `refused` too. A saturated pending store is `503` with
+`Retry-After: 30`, as for a login; a step-up record counts against the per-source cap of 256
+pending records like any login.
+
+The page is `200` `text/html` with a fixed body whose one inline script posts
+`{"type": "api-sheriff-step-up", "outcome": "completed"}` (or `"refused"`) to `window.opener` or,
+in an iframe, `window.parent`, with the gateway's own origin as the target origin, then closes a
+popup. It reflects no request, identity-provider or token text. Its headers replace the gateway's
+`security_headers` for this one response:
+
+[source,text]
+----
+Content-Type: text/html; charset=utf-8
+Cache-Control: no-store
+Content-Security-Policy: default-src 'none'; script-src 'nonce-<fresh 128-bit nonce>'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'
+X-Frame-Options: SAMEORIGIN
+Referrer-Policy: no-referrer
+----
+
+`frame-ancestors 'self'` and `X-Frame-Options: SAMEORIGIN` let a same-origin hidden iframe host the
+page while no other origin can frame it, so a configured `security_headers.frame_deny` does not apply
+to it.
 
 [[_oidc_client_authentication]]
 === Client authentication: key mode and client-secret mode

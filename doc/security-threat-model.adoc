@@ -4857,6 +4857,97 @@ declares it cacheable, the same page without a cookie keeps its envelope's value
 page writer's `no-store` write turns that test red (`GatewayEdgeGatewayCookieTest`,
 `GatewayRenderedPages`).
 
+[#bff-22]
+=== BFF-22 -- Upstream-signalled step-up: a replayed request and an upstream-named step-up
+
+With `auth.upstream_step_up: true` a session route answers an upstream's `WWW-Authenticate`
+challenge itself
+(link:adr/0086-Upstream-signalled_step-up_refreshes_and_replays_a_bodyless_request_once_and_answers_every_other_challenge_with_a_browser_step-up_that_merges_into_the_live_session.adoc[ADR-0086]).
+That opens two surfaces the gateway-declared scope enforcement (<<bff-15>>, <<bff-17>>) does not
+have. *Replay*: the gateway sends one client request to the upstream twice, and a request that
+changed upstream state the first time changes it again. *Step-up*: the upstream -- not the gateway's
+configuration -- names the scopes or the authentication a session is to be widened for, and a URL
+carrying those names reaches the browser, where any page can copy it into a link or a frame.
+
+*Evidence.* RFC 9110 §9.2.2 (only idempotent methods may be retried automatically). RFC 6750 §3.1
+(`insufficient_scope`) and RFC 9470 (`insufficient_user_authentication`), which put the challenge in
+the hands of the resource server. A replay buffer is a request-smuggling and memory amplifier on a
+streamed proxy (<<gw-02>>). Clickjacking and cross-site framing of an authentication page (OWASP).
+
+*Control -- replay.*
+
+* *Bodyless only, nothing buffered.* A request is a replay candidate only when the edge dispatched it
+  without a body -- a `GET` or `HEAD` with no declared length and no chunked framing. Every other
+  request, an `OPTIONS` or a `DELETE` without a body included, goes to the browser step-up. No
+  request body is held anywhere, so the streamed data plane (ADR-0006, ADR-0008, ADR-0060, ADR-0066)
+  is unchanged.
+* *Once, and only `Authorization` changes.* The replay carries the same method, URI and forwarded
+  headers; only the bearer is the refreshed one. Its answer is never refreshed or replayed again.
+* *Only inside the grant.* A replay follows one scope-driven refresh for scopes inside the session's
+  granted set; it never obtains a scope the identity provider has not granted the session.
+* *The upstream's part.* The upstream answers the challenge before any side effect. That is a
+  deployment contract the gateway cannot check, and it is documented as one.
+
+*Control -- step-up.*
+
+* *Upstream text is bounded and contained.* Scope names pass the RFC 6749 `scope-token` grammar, at
+  most 8 of at most 128 characters, and the RFC 9470 parameters the engine's own parser; anything else
+  is no challenge and is relayed. The names reach the client only percent-encoded inside the
+  gateway-built `step_up_url` and are never logged or put into `missing_scopes` (ADR-0081). The URL
+  carries no request query, token or session id.
+* *Same-origin start.* The step-up trigger demands a same-origin navigation proof -- a trusted
+  `Origin`, or `Sec-Fetch-Site: same-origin` without one; `Sec-Fetch-Mode: navigate`;
+  `Sec-Fetch-Dest: document` or `iframe`; no prefetch or prerender -- and a live session, and checks
+  the parameters again. A cross-site link or frame cannot start a widening for scopes it chose.
+* *The identity provider stays the bound.* The scopes are requested for the live session, so consent
+  and client-scope assignment at the identity provider decide what is granted. A scope the client is
+  not assigned is refused at the pushed request and the page reports `refused`.
+* *Merge into the live session only.* Both the scope and the `acr` step-up merge after the subject
+  check of <<bff-17>>; a refusal anywhere leaves the session byte-identical.
+* *The completion page.* Fixed body, no request, identity-provider or token text; per-response
+  128-bit nonce in a `Content-Security-Policy` of `default-src 'none'` with
+  `frame-ancestors 'self'`; `X-Frame-Options: SAMEORIGIN`; `no-store`; `no-referrer`. Its message is
+  posted to the gateway's own origin only. For this one response the page's headers replace
+  `security_headers.frame_deny`, so a same-origin hidden iframe can host it; no other origin can.
+* *Bounded work.* A request causes at most one refresh, one replay and one step-up answer. A
+  challenge the session already satisfies is answered `403` without a `step_up_url`
+  (`ApiSheriff-155`, latched per route and kind), so an upstream cannot drive a refresh or step-up
+  loop. A step-up pending record counts against the per-source cap of <<bff-20>>.
+
+*Status:* PARTIAL. Residuals, accepted:
+
+* *Replay safety rests on the upstream.* An upstream that changes state on a `GET` or `HEAD` before
+  it answers `insufficient_scope` sees that change twice.
+* *A refresh that loses a race to a widening* answers `401` without replay and abandons its rotated
+  refresh token unrevoked, as every superseded refresh does (ADR-0046).
+* *A client that disconnects during the replay* is noticed only when the upstream guard times out;
+  the replay is sent with an already-ended request body.
+* *The page is frameable by the gateway's own origin.* Any same-origin page can frame it and receive
+  its one-word outcome; that is the design, and the outcome carries no data.
+* *An RFC 9470 step-up requests `oidc.scopes` only*, so a session widened beyond them is narrowed back
+  by it.
+
+*Assertion.* The challenge grammar, bounds and every malformed case classify as no challenge
+(`UpstreamChallengeTest`). A bodyless `GET` and `HEAD` are refreshed and replayed once; `OPTIONS`, a
+`DELETE` without a length, a `POST` with a body, a `DELETE` with `Content-Length: 1` and a chunked
+`PUT` are not; a narrower grant, transparent refresh off and a refresh that lost to a widening are
+not replayed; the step-up URL carries only the encoded tokens; a challenge the token already
+satisfies is `403` without `step_up_url` and logs once; the refresh seam is called at most once per
+request (`UpstreamStepUpTest`, `TokenRefreshCoordinatorTest`). The replayed request differs from the
+first only in `Authorization`, and the client sees one answer (`GatewayEdgeRouteUpstreamStepUpTest`).
+The replay of a scope inside a narrowed active set is asserted at unit level only: against Keycloak
+the active and granted sets are equal after login and after a widening, so the integration suite
+cannot produce it. The proof, the session requirement and the parameter checks of the step-up start
+(`StepUpEndpointTest`, `CsrfDefenceTest`), the page's headers and nonce (`StepUpCompletionPageTest`),
+the merge and every callback refusal on the opener landing (`CallbackEndpointTest`) and the
+pending-store count (`PendingAuthorizationStoreTest`) are unit-level. Against the native image and
+Keycloak, `BffUpstreamStepUpIT` asserts a scope outside the grant answered with `step_up_url`, the
+`prompt=none` step-up completing in the page with matching header and script nonces and the retried
+call relayed; a scope the realm assigns to no client refused with the session unchanged and no
+further upstream call; the RFC 9470 answer; the same upstream relayed unchanged on a route without
+the key; and the boot refusals. That a configured `frame_deny` is overridden for the page is
+asserted through the runtime's dispatch, not at the edge writer.
+
 [[_html_surface_failure_catalogue]]
 == HTML surface failure catalogue
 
@@ -5107,6 +5198,7 @@ outstanding hardening work (next section).
 | <<bff-19>> | Client key set published without a credential on every host: one public key, no input read, `GET` only; `404` and still reserved in client-secret mode; a colliding `jwks_path` refused at boot | Gateway (`ClientJwksEndpoint`, `ReservedPathRegistry`) + configuration validator -- ADR-0058 | COVERED (TLS on the path, the registered URL and a generated key behind several replicas are deployment residuals, accepted)
 | <<bff-20>> | Every authorization request pushed -- login, session widening and RFC 9470 step-up re-drive; redirect carries `client_id` and `request_uri` only; no front-channel fallback; a failed push refuses the login or the widening `502` before any state is stored, recorded once per reason; the pending-login store removes expired records first, caps each source -- a trusted proxy's chain that resolves no client keyed on that proxy's unresolved source -- at 256 live records with its own oldest removed, and refuses a new login `503` with `Retry-After: 30` when full of live records, never removing another source's; every own-oldest removal counted as `PENDING_AUTHORIZATION_OWN_OLDEST_EVICTED` on `sheriff_session_events_total` and logged `ApiSheriff-154` once per eviction episode, a refusal `ApiSheriff-145` once per saturation episode | Engine `AuthorizationCodeFlow.authorizePushed` and `ParClient` (0.9.10) + gateway `ScopedEngineFlows`, `InMemoryPendingAuthorizationStore`, `PendingQuotaKeys`, `BffRuntimeProducer` -- ADR-0058, ADR-0085 | PARTIAL (anonymous login initiation drives an outbound request bounded only by the admission cap; a shared source shares one quota; enough sources fill the store and new logins are refused `503`; accepted)
 | <<bff-21>> | Cookie value is a random handle, never the session id; a login adopts no presented value; server-mode handle re-issued on a widening; absolute and idle deadline enforced at resolution in both modes, extended only by a request let through to a session route; cookie-mode last access in a separately keyed authenticated cookie bound to its session; expired sessions swept; cookies cleared with the attributes they were set with; no gateway cookie reaches an upstream; bounded work per presented cookie; a login ends the presented session; a bound of sessions per subject; `no-store` on every response the gateway sets a cookie on; no upstream `Set-Cookie` for a gateway cookie; a WebSocket relay closed with its session | Gateway (`ServerSessionBinding`, `InMemorySessionStore`, `SessionCookieCodec`, `CookieSessionBinding`, `SessionActivityCookieCodec`, `CookieKeyMaterial`, `SessionAuthenticationStage`, `CallbackEndpoint`, `LogoutEndpoint`, `BffRuntimeProducer`, `ConnectionHeaders`, `PipelineRequest`, `UpstreamSetCookieFilter`, `ResponseStage`, `SessionRelayRegistry`, `WebSocketRelayStage`) + configuration validator -- ADR-0018 | COVERED (not asserted by a test: `no-store` on a gateway-rendered page that sets a cookie, which no page does today; cookie mode: a cookie sealed before a step-up or a widening stays usable at its earlier level, accepted)
+| <<bff-22>> | Upstream-signalled step-up: replay only of a bodyless `GET`/`HEAD`, once, only `Authorization` changed, nothing buffered; upstream scope names grammar- and length-bounded, only percent-encoded in a gateway-built `step_up_url`, never logged; step-up start needs a same-origin navigation proof and a live session; merge into the live session after the subject check, refusal leaves it unchanged; completion page nonce CSP, `frame-ancestors 'self'`, `frame_deny` overridden for it only; at most one refresh, replay and step-up per request | Gateway (`UpstreamChallenge`, `UpstreamStepUp`, `TerminalDispatch`, `StepUpEndpoint`, `CsrfDefence`, `StepUpCompletionPage`, `CallbackEndpoint`, `ReservedPathHandler`) + configuration validator (`UpstreamStepUpRules`) -- ADR-0086 | PARTIAL (replay safety rests on the upstream; narrowed-active-set replay asserted at unit level only; accepted)
 | <<html-01>> | Structural HTML escaping of every rendered value; `notice` a closed vocabulary, never echoed; username from validated claims only; portal CSP without `'unsafe-inline'` | `PortalRenderer` (standalone engine) + `PortalNotice` + `SecurityHeadersStage.applyPortalHeaders` -- ADR-0053 | COVERED
 | <<html-02>> | Standalone engine without namespaces, locator or reflection; `if`/`for`/`let`/`when` only; `raw`/`safe`/namespaced expressions refused at boot (`ApiSheriff-202`) | `PortalRenderer` + `PortalProducer` -- ADR-0053 | COVERED (operator markup trusted, accepted)
 | <<html-03>> | Session-bearing page and error pages `no-store`; session-free page `max-age` + `Vary: Cookie` under BFF; no `Set-Cookie` | `PortalResponseEnvelope` + `PortalEndpoint` | COVERED

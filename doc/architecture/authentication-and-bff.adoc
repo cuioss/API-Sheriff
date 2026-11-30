@@ -76,6 +76,37 @@ cookie mode, CSRF, proxying, logout receivers, client signing keys and the clien
 token-binding check of <<_bff_client_controls>>, and RFC 9457 rendering for gateway-raised errors.
 ====
 
+[[_upstream_signalled_step_up]]
+=== Upstream-Signalled Step-Up
+
+*The scope check above acts on what the gateway's configuration declares; an upstream can ask for
+more after the fact.* On HTTP proxy routes whose effective `auth` block declares
+`upstream_step_up: true` (refused at boot on a posture without a session and without
+`oidc.step_up.path`), a request let through on a session has its upstream answer read before any
+byte reaches the client
+(link:../adr/0086-Upstream-signalled_step-up_refreshes_and_replays_a_bodyless_request_once_and_answers_every_other_challenge_with_a_browser_step-up_that_merges_into_the_live_session.adoc[ADR-0086]):
+
+* *No challenge* -- the answer is relayed, as on every other route.
+
+* *`403 insufficient_scope` inside `S`, on a bodyless `GET` or `HEAD`* -- one scope-driven refresh
+  requesting `A ∪ scope` through the same leg the session check uses, then exactly one replay of the
+  request with only `Authorization` changed; the second answer is relayed with the refresh's
+  `Set-Cookie`. A failed refresh, or one that lost to a concurrent widening, is `401` with no replay.
+
+* *Every other challenge* -- a scope outside `S`, a request with a body or another method, a
+  `401 insufficient_user_authentication` (RFC 9470) -- is answered `403 UPSTREAM_STEP_UP_REQUIRED`
+  with `step_up_url` on `oidc.step_up.path` (`?scope=` or `?acr_values=&max_age=`). The step-up path's
+  upstream-signalled trigger requires a same-origin navigation proof and a live session, widens
+  (`prompt=none` first) or steps up the session, merges into it, and answers a nonce-CSP completion
+  page that posts `completed` or `refused` to the opener or parent window.
+
+* *A challenge the session already satisfies* -- the terminal `403` without `step_up_url`
+  (`ApiSheriff-155`). A request causes at most one refresh, one replay and one step-up answer.
+
+The two mechanisms share the step-up path and the refresh leg, nothing else: the session check runs
+before dispatch on the configured `neededScopes`, the upstream-signalled leg after dispatch on what
+the upstream names.
+
 [[_bff_session_runtime]]
 == BFF Runtime (Edge Wiring)
 

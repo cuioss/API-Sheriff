@@ -332,9 +332,16 @@ anchors:                           # OPTIONAL namespace-scoped policy (see "Anch
     path_prefix: /app
     type: bff                      # a bff surface MUST declare access: authenticated
     access: authenticated
-    auth: { require: session }     # the BFF surface: mediated OIDC session per the oidc block.
+    auth:                          # the BFF surface: mediated OIDC session per the oidc block.
                                    #   Its routes live under /app; the reserved OIDC paths below
                                    #   (/bff/*) are not an anchor and need none
+      require: session
+      upstream_step_up: true       # OPTIONAL, default false: answer an upstream's step-up challenge
+                                   #   (403 insufficient_scope / 401 insufficient_user_authentication)
+                                   #   by one refresh and replay of a bodyless GET/HEAD, else a 403
+                                   #   carrying step_up_url, instead of relaying it. Session-bearing
+                                   #   postures only, and oidc.step_up.path must be configured --
+                                   #   both refused at boot otherwise. Replaced with the whole block
   static:                          # an asset surface (see "Asset terminal action" in
                                    #   user/endpoint-routes.adoc)
     path_prefix: /static

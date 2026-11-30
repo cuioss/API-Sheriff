@@ -344,22 +344,23 @@ the seal.
 
 The headroom figure comes from a real IdP. The integration suite's cookie-refresh stack -- the
 pinned Keycloak image, its `integration` realm, refresh enabled, and access tokens bound with DPoP, so
-each carries its `cnf` claim -- logs every login's sealed value length as `ApiSheriff-15`. A targeted
-`verify -Pintegration-tests` run of the cookie and BFF suites recorded login seals of 2572, 2574,
-2578 and 2580 bytes:
+each carries its `cnf` claim -- logs every login's sealed value length as `ApiSheriff-15`. The
+figures below are read from the `ApiSheriff-15` records of that stack in a full
+`verify -Pintegration-tests` run at the current wire format -- `FORMAT_VERSION` 2, the eleven-field
+layout with both scope sets -- which recorded login seals of 2566, 2570, 2575 and 2576 bytes:
 
 [cols="3,2"]
 |===
 | Quantity | Measured
 
 | Sealed cookie value of a three-token session, as emitted
-| 2572 to 2580 bytes
+| 2566 to 2576 bytes
 
 | Margin under the 4019-byte bar, at the largest
-| *1439 bytes*, i.e. the seal uses 64.2 % of the budget and *35.8 % remains* for claim-set growth
+| *1443 bytes*, i.e. the seal uses 64.1 % of the budget and *35.9 % remains* for claim-set growth
 
 | Against the 10 % headroom reserve (3617 bytes)
-| clears it by 1037 bytes
+| clears it by 1041 bytes
 |===
 
 The packaging ratio comes from `SealedSessionCookieCodecTest`'s three-token fixture -- an access,
@@ -376,7 +377,7 @@ bytes and is incompressible, as are the three signature segments. What deflation
 the JWT header and claim segments, which are base64 text carrying about six bits per byte.
 
 Read the margin as a budget for *growth*, not as spare capacity: the figures above are one realm's
-claim set, and a deployment whose IdP mints larger tokens spends that 35.8 % first. The fast gate is
+claim set, and a deployment whose IdP mints larger tokens spends that 35.9 % first. The fast gate is
 the unit measurement, which fails before any browser is involved; `BffCookieRefreshIT` is what
 exercises the real thing against a running IdP. Re-measure the headroom from the `ApiSheriff-15`
 records of that stack whenever the sealed field set, the token shape or the realm changes.
