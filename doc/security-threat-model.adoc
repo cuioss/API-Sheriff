@@ -4896,8 +4896,9 @@ streamed proxy (<<gw-02>>). Clickjacking and cross-site framing of an authentica
   gateway-built `step_up_url` and are never logged or put into `missing_scopes` (ADR-0081). The URL
   carries no request query, token or session id.
 * *Same-origin start.* The step-up trigger demands a same-origin navigation proof -- a trusted
-  `Origin`, or `Sec-Fetch-Site: same-origin` without one; `Sec-Fetch-Mode: navigate`;
-  `Sec-Fetch-Dest: document` or `iframe`; no prefetch or prerender -- and a live session, and checks
+  `Origin`, or `Sec-Fetch-Site: same-origin` without one; and, judged on each Fetch Metadata header
+  the request carries, `Sec-Fetch-Mode: navigate` and `Sec-Fetch-Dest: document` or `iframe`; no
+  prefetch or prerender -- and a live session, and checks
   the parameters again. A cross-site link or frame cannot start a widening for scopes it chose.
 * *The identity provider stays the bound.* The scopes are requested for the live session, so consent
   and client-scope assignment at the identity provider decide what is granted. A scope the client is
@@ -4945,8 +4946,9 @@ Keycloak, `BffUpstreamStepUpIT` asserts a scope outside the grant answered with 
 `prompt=none` step-up completing in the page with matching header and script nonces and the retried
 call relayed; a scope the realm assigns to no client refused with the session unchanged and no
 further upstream call; the RFC 9470 answer; the same upstream relayed unchanged on a route without
-the key; and the boot refusals. That a configured `frame_deny` is overridden for the page is
-asserted through the runtime's dispatch, not at the edge writer.
+the key; and the boot refusals. The page's own header set is asserted through the runtime's
+dispatch. That it replaces a configured `security_headers.frame_deny` at the edge is by construction
+(`ReservedPathHandler`) and is asserted by no test.
 
 [[_html_surface_failure_catalogue]]
 == HTML surface failure catalogue

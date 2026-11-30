@@ -109,7 +109,7 @@ mechanisms obtain more for a session, and they are separate:
 | Type / default | Boolean, default `false`. Only a declared `true` turns the leg on.
 | Scope | Part of the `auth` block: declared at route, endpoint or anchor level and resolved with the block's wholesale cascade (route -> endpoint -> anchor). A nearer `auth` block that omits the key turns the leg off for its routes. There is no gateway-level default, because `auth` has no gateway scope (ADR-0067).
 | Applies to | HTTP proxy routes, on a request let through on a session: `require: session` routes and the SESSION branch of a <<_auth_session_fallback,`session_fallback`>> route. The BEARER branch, and asset, redirect, gRPC and WebSocket routes, relay every upstream answer unchanged.
-| Recognised challenges | A `403` carrying `WWW-Authenticate: Bearer error="insufficient_scope", scope="..."` (RFC 6750 §3.1) whose scope tokens pass the RFC 6749 `scope-token` grammar, at most 8 tokens of at most 128 characters each; and a `401` carrying `WWW-Authenticate: Bearer error="insufficient_user_authentication"` with `acr_values` and/or `max_age` (RFC 9470). Anything else -- another status or `error`, a malformed or over-long parameter, several `Bearer` challenges that disagree -- is no challenge and is relayed as it is.
+| Recognised challenges | A `403` carrying `WWW-Authenticate: Bearer error="insufficient_scope", scope="..."` (RFC 6750 §3.1) whose scope tokens pass the RFC 6749 `scope-token` grammar, at most 8 tokens of at most 128 characters each; and a `401` carrying `WWW-Authenticate: Bearer error="insufficient_user_authentication"` with `acr_values` and/or a `max_age` of 0 to 999999999 seconds (RFC 9470; the step-up endpoint accepts no other). Anything else -- another status or `error`, a malformed or over-long parameter, a `max_age` outside that range, several `Bearer` challenges that disagree -- is no challenge and is relayed as it is.
 | Boot rules | `ApiSheriff-200`, fixed detail text naming the declaring anchor, endpoint or route, never a configured value, reported once per declaring block: `upstream_step_up: true` on a posture that bears no session (`require: none`, or `require: bearer` without `session_fallback: true`); `upstream_step_up: true` while `oidc.step_up.path` is not configured. A block violating both yields both.
 |===
 
@@ -1001,9 +1001,10 @@ step-up.
 The callback of either answers the *completion page* instead of a redirect: `completed` with the
 merged session's `Set-Cookie`, or `refused`, with only the binding cookie cleared and the session
 unchanged, on any identity-provider error, subject mismatch, missing session or grant that still
-lacks a requested scope. A push the identity provider refuses (`ApiSheriff-132`, e.g. a scope the
-client is not assigned) is answered `refused` too. A saturated pending store is `503` with
-`Retry-After: 30`, as for a login; a step-up record counts against the per-source cap of 256
+lacks a requested scope. A push the identity provider refuses at the step-up start (`ApiSheriff-132`,
+e.g. a scope the client is not assigned) is answered `refused` too. A saturated pending store is `503`
+with `Retry-After: 30`, as for a login; a callback without a live record is a bare `400` or `403`, a
+failed session write `500`, and a push refused on the callback's interactive re-drive `502`; a step-up record counts against the per-source cap of 256
 pending records like any login.
 
 The page is `200` `text/html` with a fixed body whose one inline script posts

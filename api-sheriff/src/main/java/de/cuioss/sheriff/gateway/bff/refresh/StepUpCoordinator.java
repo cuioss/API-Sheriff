@@ -205,7 +205,7 @@ public final class StepUpCoordinator {
 
         StepUpHandler.StepUpRequest request = stepUpInitiation.initiate(challenge);
         // The step-up request is built from the static base configuration, so the scope set it asked
-        // for is stepUpScopes (the PLAN-20 residual), never the session's active set. The record is a
+        // for is stepUpScopes (accepted by ADR-0086), never the session's active set. The record is a
         // widening of the live session: the callback merges into it, checks the subject, and answers
         // the completion page, so the default return URL is recorded and never redirected to.
         PendingAuthorizationRecord.Widening widening = new PendingAuthorizationRecord.Widening(session.sub(),

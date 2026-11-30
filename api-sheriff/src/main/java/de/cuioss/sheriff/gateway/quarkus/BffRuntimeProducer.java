@@ -803,7 +803,7 @@ public class BffRuntimeProducer {
         // landing, so the callback merges into that session and answers the completion page.
         // The step-up request names the static oidc.scopes as its scope set and response_mode=query,
         // exactly like the login leg, so the callback stays a top-level GET and the re-drive records
-        // oidc.scopes as its requested set (the PLAN-20 residual, ADR-0083). Like the login request it
+        // oidc.scopes as its requested set (accepted by ADR-0086, see ADR-0083). Like the login request it
         // is pushed — by ScopedEngineFlows, because the engine offers no pushed step-up entry point — so
         // the re-drive location carries client_id and request_uri only.
         // A session that already satisfies the challenge is judged locally (acr against acr_values,

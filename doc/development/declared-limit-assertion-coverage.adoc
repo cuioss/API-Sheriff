@@ -833,7 +833,7 @@ declaration's *existence* is proven while its *boundary* is not.
   that the property the exemption rests on is still there.
 
 | `auth.upstream_step_up: true`
-  `sheriff-config-upstream-step-up/endpoints/bff-upstream-step-up.yaml:35`
+  `sheriff-config-upstream-step-up/endpoints/bff-upstream-step-up.yaml:36`
 | `TerminalDispatch` reading the upstream answer before any client byte is written, and
   `UpstreamStepUp` deciding refresh-and-replay or the step-up answer; `UpstreamStepUpRules` at boot
 | COVERED

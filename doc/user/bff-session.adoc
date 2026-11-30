@@ -694,10 +694,11 @@ for scopes it picked. It needs a live session, and the scope names are checked a
 refused -- at the start, at the identity provider, or at the callback -- the session is left exactly
 as it was. The page posts `refused` for a refusal the gateway can attribute to the step-up: one at
 the start, one from the identity provider, and one at the callback once the step-up's record is found.
-Three cases post nothing, so give the wait a timeout and treat it as a refusal: a saturated pending
+Five cases post nothing, so give the wait a timeout and treat it as a refusal: a saturated pending
 store answers `503`; a callback that carries no binding cookie, or whose record is unknown or
-expired, is a bare `400` or `403`; and a sign-in page the identity provider refuses to frame never
-loads in a hidden iframe.
+expired, is a bare `400` or `403`; a session write that fails at the callback answers `500`; a push
+the identity provider refuses on the callback's interactive re-drive answers `502`; and a sign-in page
+the identity provider refuses to frame never loads in a hidden iframe.
 
 *The session stays the same session.* A granted step-up merges into the live session after checking
 that the same user answered: it keeps the session's identity, authentication time and absolute

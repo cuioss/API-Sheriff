@@ -315,6 +315,27 @@ class UpstreamChallengeTest {
             assertEquals(Optional.of(ACR), challenge.challenge().getAcrValues());
         }
 
+        @ParameterizedTest(name = "max_age={0} is read")
+        @ValueSource(strings = {"0", "300", "999999999"})
+        @DisplayName("a max_age the step-up endpoint accepts back is carried to the step-up")
+        void shouldKeepAMaxAgeWithinTheStepUpBound(String maxAge) {
+            UpstreamChallenge parsed = UpstreamChallenge.parse(UNAUTHORIZED, List.of(
+                    "Bearer error=\"insufficient_user_authentication\", max_age=" + maxAge));
+
+            UpstreamChallenge.InsufficientUserAuthentication challenge = assertInstanceOf(
+                    UpstreamChallenge.InsufficientUserAuthentication.class, parsed);
+            assertEquals(Optional.of(Integer.parseInt(maxAge)), challenge.challenge().getMaxAge());
+        }
+
+        @ParameterizedTest(name = "max_age={0} is None")
+        @ValueSource(strings = {"-1", "1000000000", "2147483647"})
+        @DisplayName("a max_age the engine reads but the step-up endpoint refuses is None, so it is relayed")
+        void shouldRefuseAMaxAgeOutsideTheStepUpBound(String maxAge) {
+            assertNone(UpstreamChallenge.parse(UNAUTHORIZED, List.of(
+                            "Bearer error=\"insufficient_user_authentication\", acr_values=\"" + ACR + "\", max_age=" + maxAge)),
+                    "a step_up_url carrying this max_age would be refused by the gateway's own endpoint");
+        }
+
         @Test
         @DisplayName("an insufficient_user_authentication challenge answered 403 instead of 401 is None")
         void shouldRefuseUserAuthenticationChallengeOn403() {
