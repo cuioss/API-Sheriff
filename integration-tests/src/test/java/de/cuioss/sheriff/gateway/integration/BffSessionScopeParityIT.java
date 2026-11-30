@@ -75,7 +75,8 @@ import org.junit.jupiter.params.provider.ValueSource;
  *       that differs from the one the login set, the previous value is answered as unauthenticated,
  *       and the new value mediates a token carrying the scope without a further login.</li>
  *   <li><em>A grantable scope, XHR.</em> The request is refused {@code 403 application/problem+json}
- *       naming the missing scope and a same-origin {@code step_up_url}; a navigation to that URL
+ *       naming the missing scope and a same-origin {@code step_up_url} whose {@code returnUrl} is the
+ *       request's path without its query (ADR-0081); a navigation to that URL
  *       widens the session and re-issues the session cookie in the same way, and the XHR retried with
  *       the new cookie value is relayed with a token carrying the scope.</li>
  *   <li><em>A scope the identity provider will not grant.</em> The widening's authorization request
@@ -94,9 +95,13 @@ import org.junit.jupiter.params.provider.ValueSource;
  * <p>
  * <strong>The refresh-restores probe.</strong> The remaining case — a scope inside the session's
  * granted set but missing from its active set, obtained by a refresh — cannot be produced through
- * the gateway's public surface, because the two sets are equal after a login and after a widening.
- * That branch is exercised at unit level, by {@code SessionAuthenticationStageScopeEnforcementTest}
- * and {@code TokenRefreshCoordinatorTest}. What it rests on is a property of the identity provider:
+ * the gateway's public surface, because the two sets are equal after a login and after a widening, and
+ * no refresh against this realm opens a gap between them: a near-expiry refresh requests the active set
+ * and leaves the granted set as it is, and a scope-driven refresh only removes from the granted set what
+ * the response did not return. That branch is exercised at unit level, by
+ * {@code SessionAuthenticationStageScopeEnforcementTest} and {@code TokenRefreshCoordinatorTest}; the
+ * refresh-and-replay of the upstream-signalled step-up leg rests on the same state and is likewise
+ * proven at unit level (see {@code BffUpstreamStepUpIT}). What it rests on is a property of the identity provider:
  * that a refresh grant may ask again for a scope of the original grant after an earlier refresh
  * narrowed it away. {@link #refreshRestoresAScopeOfTheGrantAfterANarrowedRefresh()} asserts exactly
  * that against the realm's token endpoint, on a grant minted through {@code token-mint-client}. The
@@ -150,6 +155,9 @@ class BffSessionScopeParityIT {
 
     /** The configured {@code oidc.step_up.path}. */
     private static final String STEP_UP_PATH = "/bff/step-up";
+
+    /** A query the refused XHR carries, which its {@code step_up_url} must not echo. */
+    private static final String REQUEST_QUERY = "?view=compact&page=2";
 
     /** The gateway callback every authorization response is redirected to. */
     private static final String CALLBACK_URL_PREFIX = BffKeycloakLoginFlow.GATEWAY_ORIGIN + "/bff/callback?";
@@ -274,11 +282,12 @@ class BffSessionScopeParityIT {
         activeScopes(session);
         Map<String, String> browser = new HashMap<>(session.gatewayCookies());
 
-        Response refused = xhr(browser, surface.grantablePath);
+        Response refused = xhr(browser, surface.grantablePath + REQUEST_QUERY);
 
         assertScopeRefusal(refused, BffEndpointScopesIT.ENDPOINT_SCOPE);
         assertEquals(surface.grantableStepUpUrl, refused.jsonPath().getString("step_up_url"),
-                "the refusal must name the same-origin step-up URL for the refused request");
+                "the refusal must name the same-origin step-up URL for the refused request's path, never its "
+                        + "query: a query may carry what the client put there, and the URL is read by the page");
 
         Response stepUp = navigateVerbatim(browser, refused.jsonPath().getString("step_up_url"));
         WideningRoundTrip widening = followWidening(stepUp, browser, session.keycloakCookies());

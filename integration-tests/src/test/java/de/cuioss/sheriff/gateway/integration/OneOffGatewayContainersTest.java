@@ -399,6 +399,21 @@ class OneOffGatewayContainersTest {
         }
 
         @Test
+        @DisplayName("the challenging upstream joins its gateway's one network and publishes no port at all")
+        void challengingUpstreamPublishesNothingOnOneNetwork() {
+            List<String> options = ChallengingUpstreamRig.runOptions("harness-test-network");
+
+            List<String> arguments = OneOffGatewayContainers.auxiliaryContainerArguments(List.of("run", "-d"),
+                    CONTAINER, ChallengingUpstreamRig.IMAGE, options, List.of(), 0);
+
+            assertAll("challenging upstream",
+                    () -> assertEquals(List.of(), published(arguments)),
+                    () -> assertTrue(arguments.stream().noneMatch(argument -> argument.startsWith("--publish")),
+                            () -> "no publish option in any spelling: " + arguments),
+                    () -> assertEquals(1, arguments.stream().filter("--network"::equals).count()));
+        }
+
+        @Test
         @DisplayName("an auxiliary container is refused before any argument is produced when its options break the rule")
         void auxiliaryContainerIsHeldToTheRule() {
             List<String> verb = List.of("create");

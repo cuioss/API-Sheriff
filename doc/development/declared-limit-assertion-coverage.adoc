@@ -42,7 +42,7 @@ carries the third as well.
 
 == The Enumerated Surface
 
-The declared surface is *thirty-five files* under `integration-tests/src/main/docker/`.
+The declared surface is *thirty-seven files* under `integration-tests/src/main/docker/`.
 
 The table below is not decoration. `DescriptorInventoryWiringTest` parses the marked block at
 runtime and takes every monospaced path spelled inside it -- glob patterns excluded -- as its
@@ -55,7 +55,7 @@ disk without touching this table and the guard fails.
 | Surface | Count | Files
 
 | `sheriff-config*/gateway.yaml`
-| 14
+| 15
 | `sheriff-config/gateway.yaml` (base), `sheriff-config-cookie/gateway.yaml`,
   `sheriff-config-cookie-refresh/gateway.yaml`,
   `sheriff-config-egress-verify-off/gateway.yaml`,
@@ -67,6 +67,7 @@ disk without touching this table and the guard fails.
   `sheriff-config-refresh/gateway.yaml`,
   `sheriff-config-threat/gateway.yaml`,
   `sheriff-config-tls-relaxation/gateway.yaml`,
+  `sheriff-config-upstream-step-up/gateway.yaml`,
   `sheriff-config-ws-admission/gateway.yaml`
 
 | `sheriff-config/endpoints/*.yaml`
@@ -85,6 +86,11 @@ disk without touching this table and the guard fails.
   `sheriff-config/endpoints/untrusted.yaml`, `sheriff-config/endpoints/upstream-fault.yaml`,
   `sheriff-config/endpoints/websocket.yaml`
 
+| `sheriff-config-upstream-step-up/endpoints/*.yaml`
+| 1
+| `sheriff-config-upstream-step-up/endpoints/bff-upstream-step-up.yaml` -- the session route
+  BffUpstreamStepUpIT copies into a configuration directory of its own; no compose instance loads it
+
 | `sheriff-config/portal/portal.html`
 | 1
 | The operator portal template the base document's portal block names -- markup only, declares
@@ -101,12 +107,20 @@ disk without touching this table and the guard fails.
 |===
 // end::inventory[]
 
-Only the base directory carries `endpoints/`, `portal/` and `topology.properties`; the nine overlay
-directories replace `gateway.yaml` and nothing else, which is why the endpoints tree resolves
-identically for every gateway instance the compose stack boots. Eight of the nine back a compose
-service. The ninth, `sheriff-config-tls-relaxation/gateway.yaml`, backs none: `BffTlsRelaxationIT`
-mounts it over the shared directory of a one-off gateway, in the way a compose instance mounts its
-overlay, and it is described under the citation notation below.
+Only the base directory carries `portal/` and `topology.properties`, and only the base directory
+carries an `endpoints/` tree that a gateway loads as mounted; the nine overlay directories replace
+`gateway.yaml` and nothing else, which is why the endpoints tree resolves identically for every
+gateway instance the compose stack boots. Eight of the nine back a compose service. The ninth,
+`sheriff-config-tls-relaxation/gateway.yaml`, backs none: `BffTlsRelaxationIT` mounts it over the
+shared directory of a one-off gateway, in the way a compose instance mounts its overlay, and it is
+described under the citation notation below.
+
+`sheriff-config-upstream-step-up` is the one directory besides the base that carries an
+`endpoints/` file, and it backs no compose service either. `BffUpstreamStepUpIT` assembles a
+configuration directory below `target/` from the shared tree, this directory's `gateway.yaml` and
+its one endpoint file, so the shared endpoints and `topology.properties` resolve there as on a compose
+instance while the route that turns the upstream-signalled step-up leg on reaches that one gateway
+alone. Both files are described under the citation notation below.
 
 `sheriff-config-late-idp/gateway.yaml` is one of the four descriptors that are *not* overlays -- the
 other three, `sheriff-config-jwks-egress-mismatch/gateway.yaml`,
@@ -124,7 +138,7 @@ a shared endpoint on its new anchor would force that anchor into every committed
 gateway document derived from `sheriff-config-passthrough-empty/gateway.yaml` with that one anchor
 added. It is part of the surface all the same: `DescriptorInventoryWiringTest` sweeps the
 `reserved-path-overlap` directory by name beside the `sheriff-config*` directories, so the file is
-counted in the thirty-five and held to the same exact-set rule as every other descriptor. It declares
+counted in the thirty-seven and held to the same exact-set rule as every other descriptor. It declares
 `allowed_methods`, which the sweep below matches, so it is limit-bearing; that list is asserted on
 the wire under the `allowed_methods` row of the Coverage Matrix -- a `GET` on the routed path is
 refused, answered as the unrouted `404` and metered `METHOD_NOT_ALLOWED`.
@@ -137,7 +151,7 @@ cannot manufacture a hit:
 `max|min|limit|cap|_bytes|_seconds|timeout|ttl|leeway|length|allow|deny|threshold|budget|quota|window|depth`
 // end::limit-key-regex[]
 
-Over all thirty-five files it returns hits in exactly twenty-three of them:
+Over all thirty-seven files it returns hits in exactly twenty-four of them:
 
 // tag::limit-bearing[]
 * `sheriff-config/gateway.yaml`
@@ -153,6 +167,7 @@ Over all thirty-five files it returns hits in exactly twenty-three of them:
 * `sheriff-config-refresh/gateway.yaml`
 * `sheriff-config-threat/gateway.yaml`
 * `sheriff-config-tls-relaxation/gateway.yaml`
+* `sheriff-config-upstream-step-up/gateway.yaml`
 * `sheriff-config-ws-admission/gateway.yaml`
 * `sheriff-config/endpoints/bff-session.yaml`
 * `sheriff-config/endpoints/bff-session-websocket.yaml`
@@ -165,15 +180,23 @@ Over all thirty-five files it returns hits in exactly twenty-three of them:
 * `reserved-path-overlap/bff-overlap.yaml`
 // end::limit-bearing[]
 
-The remaining twelve -- `sheriff-config/endpoints/assets.yaml`,
+The remaining thirteen -- `sheriff-config/endpoints/assets.yaml`,
 `sheriff-config/endpoints/assets-secure.yaml`, `sheriff-config/endpoints/bff-scoped.yaml`,
 `sheriff-config/endpoints/bff-unassigned-scope.yaml`, `sheriff-config/endpoints/early-answer.yaml`,
 `sheriff-config/endpoints/origin-headers.yaml`, `sheriff-config/endpoints/portal-hidden.yaml`,
 `sheriff-config/endpoints/secure-scoped.yaml`, `sheriff-config/endpoints/untrusted.yaml`,
 `sheriff-config/endpoints/upstream-fault.yaml`,
+`sheriff-config-upstream-step-up/endpoints/bff-upstream-step-up.yaml`,
 `sheriff-config/portal/portal.html` and `sheriff-config/topology.properties` -- declare none.
-That complement is the other half of the same claim, so asserting the twenty-three exactly asserts
+That complement is the other half of the same claim, so asserting the twenty-four exactly asserts
 both halves at once.
+
+`sheriff-config-upstream-step-up/endpoints/bff-upstream-step-up.yaml` is limit-free because the
+assertions it backs are about how the gateway answers an upstream challenge, not about a bound on the
+request. It declares only `endpoint`, `id`, `enabled`, `base_url`, `anchor`, `auth`, `require`,
+`upstream_step_up`, `routes`, `match` and `path_prefix`, none of which matches the sweep. Its one
+security-relevant key, `auth.upstream_step_up`, is indexed in the Coverage Matrix all the same,
+because it is the key that turns the leg on; see the row "`auth.upstream_step_up: true`" below.
 
 `sheriff-config/endpoints/bff-unassigned-scope.yaml` is limit-free for the same reason as
 `sheriff-config/endpoints/bff-scoped.yaml`, whose key set it shares: `endpoint`, `id`, `enabled`,
@@ -238,13 +261,13 @@ and URL-override class" below.
 *Both claims above are machine-checked against this note itself*, not merely asserted here in
 prose. `DescriptorInventoryWiringTest` (in
 `integration-tests/src/test/java/.../gateway/integration/`) reads the three marked blocks above at
-runtime -- the inventory table, the sweep pattern and the twenty-three limit-bearing paths -- and uses
+runtime -- the inventory table, the sweep pattern and the twenty-four limit-bearing paths -- and uses
 them as its expected values. It hardcodes none of them, so editing the test's expectations without
 editing this note is not possible: the note *is* the expectation. It then asserts the committed
 inventory equals the parsed inventory as an *exact set* -- so an added descriptor fails as loudly
 as a removed one, unlike the *at-least* floor the sibling wiring guards use -- and re-runs the
 parsed sweep over that inventory, asserting the set of limit-declaring files equals the parsed
-twenty-three. If this note cannot be located, or a marked block is missing or empty, the guard fails loudly
+twenty-four. If this note cannot be located, or a marked block is missing or empty, the guard fails loudly
 rather than deriving an empty expectation and passing.
 
 === Citation notation
@@ -482,6 +505,33 @@ What the file adds is the one row that cites it alone: the two hostname relaxati
 matches the sweep pattern, so the row is not owed by the limit-bearing partition; it is in the matrix
 because the pair is a declared security posture with a runtime boundary, in the way the
 `tls.passthrough_sni` and `tls.mtls` rows are.
+
+`sheriff-config-upstream-step-up/gateway.yaml` is outside the `×N` notation too, and the `×4` rows
+are **not** re-cited to include it. It backs `BffUpstreamStepUpIT`, which places it, with the
+directory's one endpoint file, into a configuration directory assembled from the shared tree for a
+one-off gateway on the compose network; no compose service loads it. Key for key it is the
+`sheriff-config-egress-verify-on/gateway.yaml` document with four differences:
+
+* it declares no `tls` block, where the egress pair declares `tls.alpn`;
+* its `egress_tls` block declares `oidc_tls_profile` alone, without the two upstream keys of the egress
+  pair;
+* its `token_validation` block declares the `it-static` and `integration-keycloak` issuers and not the
+  `benchmark-keycloak` issuer, so it declares no `jwks.allowed_egress_hosts` at all;
+* its `oidc` block adds `step_up.path`, which boot validation requires before it admits
+  `auth.upstream_step_up: true`, and names its own gateway origin, 10479, inside `redirect_uri`,
+  `post_logout_redirect_uri` and `csrf.trusted_origins`.
+
+`metadata.config_version` is its own label. Every limit-shaped key it declares is declared at the
+value the base document declares and is a key a row already cites: `allowed_methods` at the base's
+five places, `anchors.upload.security_filter.max_body_bytes`, `oidc.session.ttl_seconds` (*G9*),
+`oidc.session.refresh.leeway_seconds` and `oidc.user_info.allowed_claims` (*G10*). The one further
+limit-shaped key, `oidc.allowed_egress_hosts`, is declared as `[keycloak]` by every descriptor that
+carries an `oidc` block and is held to exactly that list by `BackChannelOriginActivationWiringTest`.
+None of them is asserted at its boundary on this instance, so the file is limit-bearing purely on keys
+a row already cites and those rows are not re-cited. Like the egress pair it declares neither
+`security_defaults` nor `tls`, so the base-only rows of those keys do not derive onto it, and
+`GetWithBodyActivationWiringTest` holds it to the strict default as a sibling. The key the file
+exists for, `auth.upstream_step_up`, is declared in its endpoint file and has a row of its own.
 
 *Seventeen* Coverage Matrix rows cite the base document: the *seven* `×4` rows (`anchors.upload`,
 `csrf.trusted_origins`, `refresh.leeway_seconds`, G2, G8, G9, G10) and the *ten* base-only
@@ -781,6 +831,32 @@ declaration's *existence* is proven while its *boundary* is not.
   `ItProfileConfigBindingWiringTest` is the descriptor half: it exempts exactly this file from the
   trust-profile guard and exactly the test's source from the launch-site guard, and asserts for each
   that the property the exemption rests on is still there.
+
+| `auth.upstream_step_up: true`
+  `sheriff-config-upstream-step-up/endpoints/bff-upstream-step-up.yaml:35`
+| `TerminalDispatch` reading the upstream answer before any client byte is written, and
+  `UpstreamStepUp` deciding refresh-and-replay or the step-up answer; `UpstreamStepUpRules` at boot
+| COVERED
+| `BffUpstreamStepUpIT` on a one-off gateway against the compose Keycloak and the challenging
+  upstream. *Its browser-leg rows assert that the key acts*: (b) a scope outside the session's grant
+  is answered `403` with a `step_up_url` and not replayed, and following it through the `prompt=none`
+  flow lands on the completion page that signals `completed`, after which the retried call is served
+  `200`; (c) a scope the identity provider will not grant leaves the session unchanged, the completion
+  page signals `refused`, the retry is `403` and the upstream is not called again; a challenge for a
+  scope the relayed token already carries is answered the terminal `403` without a `step_up_url`, on a
+  `GET` and a `POST`, and is neither refreshed nor replayed; an RFC 9470 challenge is answered with an
+  `acr_values` `step_up_url`. The shared `/app` route on the same upstream, which does not declare the
+  key, relays the same challenge unchanged -- the matched control. Delete the key and the route relays
+  the upstream's own `403` with its challenge, so every one of those rows goes red. *Row (d) asserts
+  the boot refusals* through the image's offline check, which runs the boot pipeline: both removed
+  `oidc.step_up` keys, the key on a `require: bearer` route without `session_fallback`, and the key on
+  a gateway without `oidc.step_up.path` are each refused with the rule's diagnostic, line for line as
+  the pipeline refuses them on the JVM. *The refresh-and-replay leg is not asserted here*: it needs a
+  scope inside the session's granted set and outside its active set, a state no login, widening or
+  refresh against Keycloak produces, so it is proven at unit level (`UpstreamStepUpTest`,
+  `GatewayEdgeRouteUpstreamStepUpTest`, `TokenRefreshCoordinatorTest`). The key is not limit-shaped
+  and the row is not owed by the limit-bearing partition; it is in the matrix because the key is a
+  declared security posture with a runtime boundary, in the way the hostname relaxations above are.
 
 | `secure-filtered.security_filter.profile: strict` / `allowed_paths`
   `sheriff-config/endpoints/secure.yaml:19-57`
@@ -1118,22 +1194,23 @@ this note reports.
 
 `DescriptorInventoryWiringTest#limitShapedKeysLiveOnlyInTheRecordedSurfaces` builds a set of *file
 paths* -- those for which `declaresLimitShapedKey` returns `true` -- and asserts it equals the
-twenty-three paths parsed from the `limit-bearing` block. `declaresLimitShapedKey` is a per-file
+twenty-four paths parsed from the `limit-bearing` block. `declaresLimitShapedKey` is a per-file
 *boolean* predicate ("does this file declare at least one limit-shaped key"), not a key enumeration,
 so the assertion's granularity is the file and never the key.
 
-The consequence: adding a limit-shaped key to one of the *twenty-three already limit-bearing* files
+The consequence: adding a limit-shaped key to one of the *twenty-four already limit-bearing* files
 leaves the computed set identical to the parsed one. The build stays green and no Coverage Matrix
-row is forced. Only a key that makes one of the remaining twelve --
+row is forced. Only a key that makes one of the remaining thirteen --
 `sheriff-config/endpoints/assets.yaml`, `sheriff-config/endpoints/assets-secure.yaml`,
 `sheriff-config/endpoints/bff-scoped.yaml`, `sheriff-config/endpoints/bff-unassigned-scope.yaml`,
 `sheriff-config/endpoints/early-answer.yaml`, `sheriff-config/endpoints/origin-headers.yaml`,
 `sheriff-config/endpoints/portal-hidden.yaml`, `sheriff-config/endpoints/secure-scoped.yaml`,
 `sheriff-config/endpoints/untrusted.yaml`, `sheriff-config/endpoints/upstream-fault.yaml`,
+`sheriff-config-upstream-step-up/endpoints/bff-upstream-step-up.yaml`,
 `sheriff-config/portal/portal.html` or
 `sheriff-config/topology.properties` -- limit-bearing crosses the partition and fails the build.
-Twenty-three of thirty-five is the *majority* of the surface,
-so this is the ordinary case rather than an edge one: for those twenty-three files the "add its row here
+Twenty-four of thirty-seven is the *majority* of the surface,
+so this is the ordinary case rather than an edge one: for those twenty-four files the "add its row here
 in the same change" instruction that closes this note rests on contributor convention, not on the
 guard. The routing plan that added the base document's `security_headers` block is a worked instance:
 `hsts.max_age` and the CORS allow lists are limit-shaped, the base file was already limit-bearing, and
@@ -1166,16 +1243,16 @@ This table is prose, and prose drifts the moment a descriptor changes. Three pro
   are read from; they are indexed because the shared stack's behaviour rests on values no descriptor
   states. A row carrying neither a citation nor one of those two markers is the drift this property
   exists to catch.
-. *The enumerated surface is stated explicitly* (thirty-five files, named) *and machine-checked against
+. *The enumerated surface is stated explicitly* (thirty-seven files, named) *and machine-checked against
   this note*. `DescriptorInventoryWiringTest` parses the marked blocks in "The Enumerated Surface"
-  -- the inventory table, the sweep pattern and the twenty-three limit-bearing paths -- and uses them as its
+  -- the inventory table, the sweep pattern and the twenty-four limit-bearing paths -- and uses them as its
   expected values instead of carrying its own copy. Both of its assertions are *file-level set
   equalities*, and the guarantee is exactly that: a new `sheriff-config*` directory, a new file under
   an enumerated root (`sheriff-config*`, `reserved-path-overlap`) or a new `endpoints/*.yaml` breaks
   the exact-inventory equality and fails the build until this note is updated -- a descriptor
   committed under any other directory is outside both assertions until that directory is added to
   the test's `INVENTORY_ROOTS` -- and a limit-shaped key fails the build *only when it makes a previously
-  non-limit-bearing file limit-bearing* -- when it moves a file across the twenty-three/twelve partition.
+  non-limit-bearing file limit-bearing* -- when it moves a file across the twenty-four/thirteen partition.
   Adding one to a file that already declares a limit changes neither set; see the report-only
   finding above. Updating the test alone cannot make the build green: the test has no expectation of
   its own to update.
@@ -1184,7 +1261,7 @@ This table is prose, and prose drifts the moment a descriptor changes. Three pro
   vacuous or mis-rooted glob fails loudly instead of passing over an empty set. This note indexes
   those guards; it does not replace them.
 
-When you add a limit-shaped key to any of the thirty-five files, add its row here in the same change --
+When you add a limit-shaped key to any of the thirty-seven files, add its row here in the same change --
 and give it a status that is honest, including `GAP`.
 
 == Declared Is Not Asserted: Three Rules Behind the Matrix
