@@ -406,7 +406,11 @@ class OneOffGatewayContainersTest {
             List<String> arguments = OneOffGatewayContainers.auxiliaryContainerArguments(List.of("create"),
                     CONTAINER, "harness-test-image", options, List.of(), 1);
 
-            assertEquals(List.of(), published(arguments), () -> "no publish option in any spelling: " + arguments);
+            assertAll("TLS-relaxation proxy",
+                    () -> assertEquals(List.of(), published(arguments),
+                            () -> "no publish option in any spelling: " + arguments),
+                    () -> assertTrue(arguments.stream().noneMatch(argument -> argument.startsWith("--publish")),
+                            () -> "no publish option of any kind: " + arguments));
         }
 
         @Test
@@ -420,6 +424,8 @@ class OneOffGatewayContainersTest {
             assertAll("TLS-relaxation echo container",
                     () -> assertEquals(List.of(), published(arguments),
                             () -> "no publish option in any spelling: " + arguments),
+                    () -> assertTrue(arguments.stream().noneMatch(argument -> argument.startsWith("--publish")),
+                            () -> "no publish option of any kind: " + arguments),
                     () -> assertEquals(1, arguments.stream().filter("--network"::equals).count()));
         }
 
@@ -434,6 +440,8 @@ class OneOffGatewayContainersTest {
             assertAll("challenging upstream",
                     () -> assertEquals(List.of(), published(arguments),
                             () -> "no publish option in any spelling: " + arguments),
+                    () -> assertTrue(arguments.stream().noneMatch(argument -> argument.startsWith("--publish")),
+                            () -> "no publish option of any kind: " + arguments),
                     () -> assertEquals(1, arguments.stream().filter("--network"::equals).count()));
         }
 
