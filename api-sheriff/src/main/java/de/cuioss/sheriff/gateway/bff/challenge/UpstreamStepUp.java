@@ -27,8 +27,10 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.StringJoiner;
 import java.util.TreeSet;
+import java.util.concurrent.ConcurrentHashMap;
 
 
+import de.cuioss.sheriff.gateway.bff.BffLogMessages;
 import de.cuioss.sheriff.gateway.bff.runtime.SessionAuthenticationStage.RefreshResult;
 import de.cuioss.sheriff.gateway.bff.runtime.SessionAuthenticationStage.ScopeRefresh;
 import de.cuioss.sheriff.gateway.bff.session.SessionBinding;
@@ -103,13 +105,30 @@ import org.jspecify.annotations.Nullable;
  * {@code oidc.step_up.path} — which boot validation refuses to combine with {@code upstream_step_up} —
  * answers the problem without the member.
  * <p>
+ * <strong>The loop guard.</strong> A challenged request causes at most one refresh, at most one replay and
+ * at most one step-up answer:
+ * <ul>
+ *   <li>a scope challenge for scopes the relayed access token already carries — every member of
+ *       {@code s} lies in the active set {@code A} of the session whose token was relayed — is answered
+ *       the terminal {@code 403} {@link EventType#UPSTREAM_STEP_UP_REQUIRED} without a
+ *       {@code step_up_url}, whether the request has a body or not: the upstream refuses a token that
+ *       already holds what it asks for, so neither a refresh nor a widening can cure it, and a
+ *       {@code step_up_url} would only send the application round the same loop;</li>
+ *   <li>the answer to the one replay is read by {@link #decideReplayed} and never refreshed or replayed
+ *       again: it is relayed when it carries no challenge, answered with the terminal {@code 403} when it
+ *       challenges scopes the replayed token carries, and answered with the browser leg otherwise.</li>
+ * </ul>
+ * The terminal answer is recorded as {@link BffLogMessages.WARN#UPSTREAM_CHALLENGE_ALREADY_SATISFIED} the
+ * first time per route id and challenge kind, and at {@code DEBUG} afterwards (ADR-0051).
+ * <p>
  * <strong>Untrusted input.</strong> The scope names and the authentication context come from the
  * upstream; they passed the grammar and bounds of {@link UpstreamChallenge}, are compared against the
  * session's sets only, and reach the client only percent-encoded inside the gateway-built
  * {@code step_up_url} (ADR-0081). Nothing of the challenge, of a token or of the session is logged: the
- * diagnostics name the route id alone.
+ * diagnostics name the route id and the challenge kind alone.
  * <p>
- * Framework-free and thread-safe: the instance holds immutable collaborators only.
+ * Framework-free and thread-safe: the instance holds immutable collaborators and a concurrent latch of
+ * the route and challenge kinds already recorded, bounded by the configured routes.
  *
  * @author API Sheriff Team
  * @since 1.0
@@ -129,6 +148,16 @@ public final class UpstreamStepUp {
     private final ScopeRefresh scopeRefresh;
     private final @Nullable String stepUpPath;
     private final Clock clock;
+
+    /**
+     * The route and challenge kinds already recorded at {@code WARN} for a challenge the session already
+     * satisfies. Bounded by the configured routes times the two challenge kinds.
+     */
+    private final Set<ReportedChallenge> satisfiedChallengesReported = ConcurrentHashMap.newKeySet();
+
+    /** One latch entry: a route id and the {@code error} value of the challenge recorded for it. */
+    private record ReportedChallenge(String routeId, String challengeKind) {
+    }
 
     /**
      * Assembles the leg over the session runtime's own collaborators.
@@ -178,16 +207,61 @@ public final class UpstreamStepUp {
     }
 
     /**
-     * The scope challenge: one refresh and one replay when the request and the session allow it, the
-     * browser leg otherwise.
+     * Decides what the edge does with the answer to the one replay a {@link UpstreamDecision.Replay} made —
+     * the loop guard. The answer is never refreshed or replayed again, whatever it carries:
+     * <ul>
+     *   <li>no step-up challenge — relayed as the client's one response (an empty result);</li>
+     *   <li>an {@code insufficient_scope} challenge for scopes the replayed access token already carries
+     *       ({@code replay.activeScopes()}) — the terminal {@code 403} without a {@code step_up_url}: the
+     *       gateway relayed what the upstream asks for, so neither a refresh nor a widening can cure it;</li>
+     *   <li>an {@code insufficient_scope} challenge for any other scope, and every RFC 9470 challenge — the
+     *       browser leg, exactly as on a first answer.</li>
+     * </ul>
+     * The refresh's {@code Set-Cookie} lines the replay carried are the edge's to emit; an answer returned
+     * here carries none of its own.
+     *
+     * @param route     the selected route, named in the diagnostics only
+     * @param challenge the classified challenge of the replay's answer
+     * @param replay    the replay whose answer is decided
+     * @return the answer the client receives instead of the replay's answer; empty when the replay's
+     *         answer is relayed
+     */
+    public Optional<UpstreamDecision.Answer> decideReplayed(Route route, UpstreamChallenge challenge,
+            UpstreamDecision.Replay replay) {
+        Objects.requireNonNull(route, "route");
+        Objects.requireNonNull(challenge, "challenge");
+        Objects.requireNonNull(replay, "replay");
+        return switch (challenge) {
+            case UpstreamChallenge.None _ -> Optional.empty();
+            case UpstreamChallenge.InsufficientScope(Set<String> scopes)
+                    when replay.activeScopes().containsAll(scopes) ->
+                Optional.of(alreadySatisfied(route, UpstreamChallenge.InsufficientScope.ERROR));
+            case UpstreamChallenge.InsufficientScope(Set<String> scopes) ->
+                Optional.of(browserStepUp(route, scopeQuery(scopes), List.of()));
+            case UpstreamChallenge.InsufficientUserAuthentication(StepUpChallenge stepUp) ->
+                Optional.of(browserStepUp(route, authenticationQuery(stepUp), List.of()));
+        };
+    }
+
+    /**
+     * The scope challenge: the terminal answer when the relayed token already carries the scopes, one
+     * refresh and one replay when the request and the session allow it, the browser leg otherwise.
      */
     private UpstreamDecision decideScope(Route route, Set<String> scopes, @Nullable String cookieHeader,
             @Nullable String relayedBearer, boolean bodyless) {
-        if (!bodyless || relayedBearer == null) {
+        if (relayedBearer == null) {
             return browserStepUp(route, scopeQuery(scopes), List.of());
         }
         Instant now = clock.instant();
         Optional<SessionRecord> resolved = sessionBinding.resolve(cookieHeader, now);
+        // The session whose access token was relayed: only its active set is what the upstream was shown.
+        Optional<SessionRecord> relayedWith = resolved.filter(live -> relayedBearer.equals(live.accessToken()));
+        if (relayedWith.isPresent() && relayedWith.get().activeScopes().containsAll(scopes)) {
+            return alreadySatisfied(route, UpstreamChallenge.InsufficientScope.ERROR);
+        }
+        if (!bodyless) {
+            return browserStepUp(route, scopeQuery(scopes), List.of());
+        }
         if (resolved.isEmpty()) {
             // The session the request was let through with is gone by now — ended by something else
             // while the upstream answered. Nothing was destroyed here, so nothing is cleared.
@@ -195,10 +269,18 @@ public final class UpstreamStepUp {
                     + "refresh failure", route.id());
             return refreshFailure(route, List.of());
         }
-        SessionRecord session = resolved.get();
-        if (!relayedBearer.equals(session.accessToken()) || !session.grantedScopes().containsAll(scopes)) {
+        if (relayedWith.isEmpty() || !relayedWith.get().grantedScopes().containsAll(scopes)) {
             return browserStepUp(route, scopeQuery(scopes), List.of());
         }
+        return refreshAndReplay(route, relayedWith.get(), scopes, cookieHeader, now);
+    }
+
+    /**
+     * The one refresh of a request, for the session's active set united with {@code scopes}, and what it
+     * decides: the one replay, the browser leg, or the refresh-failure answer.
+     */
+    private UpstreamDecision refreshAndReplay(Route route, SessionRecord session, Set<String> scopes,
+            @Nullable String cookieHeader, Instant now) {
         Set<String> requested = new TreeSet<>(session.activeScopes());
         requested.addAll(scopes);
         RefreshResult refreshed = scopeRefresh.refreshForScopes(session, cookieHeader, requested, now);
@@ -207,7 +289,8 @@ public final class UpstreamStepUp {
                 if (bound.session().activeScopes().containsAll(scopes)) {
                     LOGGER.debug("Upstream of route '%s' challenged a scope the refresh obtained — replaying the "
                             + "bodyless request once", route.id());
-                    yield UpstreamDecision.replay(bound.session().accessToken(), bound.setCookieHeaders());
+                    yield UpstreamDecision.replay(bound.session().accessToken(), bound.session().activeScopes(),
+                            bound.setCookieHeaders());
                 }
                 // Kept, but the refresh did not obtain the set — a narrower grant, a refresh that is
                 // backing off, or no refresh path at all. The request is never replayed short.
@@ -222,17 +305,37 @@ public final class UpstreamStepUp {
     }
 
     /**
+     * The loop guard's terminal answer to a challenge the session already satisfies: the step-up problem
+     * without a {@code step_up_url}, since neither a refresh nor a browser step-up can cure a refusal of a
+     * token that already holds what the upstream asks for. Recorded as
+     * {@link BffLogMessages.WARN#UPSTREAM_CHALLENGE_ALREADY_SATISFIED} the first time per route and
+     * challenge kind, at {@code DEBUG} afterwards.
+     *
+     * @param challengeKind the {@code error} value of the challenge, the only challenge text logged
+     */
+    private UpstreamDecision.Answer alreadySatisfied(Route route, String challengeKind) {
+        if (satisfiedChallengesReported.add(new ReportedChallenge(route.id(), challengeKind))) {
+            LOGGER.warn(BffLogMessages.WARN.UPSTREAM_CHALLENGE_ALREADY_SATISFIED, route.id(), challengeKind);
+        } else {
+            LOGGER.debug("Upstream of route '%s' answered a %s challenge the session already satisfies again — "
+                    + "answering 403 without a step-up URL", route.id(), challengeKind);
+        }
+        return new UpstreamDecision.Answer(new GatewayException(EventType.UPSTREAM_STEP_UP_REQUIRED,
+                "upstream challenged a request its session already satisfies on route " + route.id()), List.of());
+    }
+
+    /**
      * The browser leg: the step-up problem instead of the upstream answer, carrying the
      * {@code step_up_url} built from {@code query} and emitting {@code setCookies}.
      */
-    private UpstreamDecision browserStepUp(Route route, String query, List<String> setCookies) {
+    private UpstreamDecision.Answer browserStepUp(Route route, String query, List<String> setCookies) {
         LOGGER.debug("Upstream of route '%s' answered a step-up challenge — answering the step-up instead of "
                 + "relaying it", route.id());
         Map<String, Object> members = new LinkedHashMap<>();
         if (stepUpPath != null) {
             members.put(STEP_UP_URL_MEMBER, stepUpPath + "?" + query);
         }
-        return UpstreamDecision.answer(new GatewayException(EventType.UPSTREAM_STEP_UP_REQUIRED,
+        return new UpstreamDecision.Answer(new GatewayException(EventType.UPSTREAM_STEP_UP_REQUIRED,
                 "upstream signalled a step-up challenge on route " + route.id(), members), setCookies);
     }
 

@@ -245,9 +245,12 @@ public final class TerminalDispatch {
      * decision's own appended. When the decision is to replay, the upstream response is discarded the same
      * way and the request is dispatched exactly once more: the same method, URI and forwarded headers with
      * only {@code Authorization} carrying the refreshed access token, under the same bodyless framing, so no
-     * body is sent and none is buffered (ADR-0060). The replayed response is relayed as the client's one
-     * response with the refresh's {@code Set-Cookie} lines appended, and is never read for a second
-     * replay. A client that leaves while the replay waits for its upstream head is noticed by the guard's
+     * body is sent and none is buffered (ADR-0060). The head of the replayed response is handed to
+     * {@link BffRuntime#decideReplayedAnswer}, the leg's loop guard, which never refreshes or replays a
+     * second time: without a step-up challenge the replayed response is relayed as the client's one
+     * response with the refresh's {@code Set-Cookie} lines appended; with one it is discarded the same way
+     * and the guard's problem is answered instead, the refresh's {@code Set-Cookie} lines still carried. A
+     * client that leaves while the replay waits for its upstream head is noticed by the guard's
      * timeout rather than at once, since the client's request has already been read to its end. Only this
      * proxy path consults the leg: asset, redirect, gRPC and WebSocket routes never do.
      *
@@ -289,22 +292,22 @@ public final class TerminalDispatch {
                 challenged.statusCode(), challenged.headers().getAll(WWW_AUTHENTICATE_HEADER), framing.bodyless());
         HttpClientResponse upstream = switch (decision) {
             case UpstreamDecision.Relay _ -> challenged;
-            case UpstreamDecision.Answer(GatewayException problem, List<String> setCookies) -> {
-                // The problem goes to the edge's error path, which writes the stage headers and the
-                // accumulated Set-Cookie lines — the answer's own among them — with it.
-                discardUnread(ctx, challenged);
-                setCookies.forEach(request::addResponseSetCookie);
-                throw problem;
-            }
-            case UpstreamDecision.Replay(String accessToken, List<String> setCookies) -> {
+            case UpstreamDecision.Answer answer -> throw answerInstead(ctx, request, challenged, answer);
+            case UpstreamDecision.Replay replay -> {
                 // The one replay: the same method, URI and forwarded headers with only Authorization
-                // changed, framed bodyless exactly like the first dispatch. Its response is relayed as the
-                // client's one response, with the refresh's Set-Cookie lines; it is never replayed again.
+                // changed, framed bodyless exactly like the first dispatch, with the refresh's Set-Cookie
+                // lines. Its answer is read once more by the loop guard and never replayed again.
                 discardUnread(ctx, challenged);
-                setCookies.forEach(request::addResponseSetCookie);
-                Map<String, String> replayHeaders = withBearer(forward.headers(), accessToken);
-                yield dispatchUpstream(ctx, route, () -> dispatchStage.dispatch(route, request.method(), uri,
-                        replayHeaders, new EndedBody(), framing));
+                replay.setCookieHeaders().forEach(request::addResponseSetCookie);
+                Map<String, String> replayHeaders = withBearer(forward.headers(), replay.accessToken());
+                HttpClientResponse replayed = dispatchUpstream(ctx, route, () -> dispatchStage.dispatch(route,
+                        request.method(), uri, replayHeaders, new EndedBody(), framing));
+                Optional<UpstreamDecision.Answer> guarded = bffRuntime.decideReplayedAnswer(route, replay,
+                        replayed.statusCode(), replayed.headers().getAll(WWW_AUTHENTICATE_HEADER));
+                if (guarded.isPresent()) {
+                    throw answerInstead(ctx, request, replayed, guarded.get());
+                }
+                yield replayed;
             }
         };
         // The relay mutates the Vert.x HttpServerResponse (status, headers) and subscribes the
@@ -320,6 +323,21 @@ public final class TerminalDispatch {
         relayOnEventLoop(ctx, stageSetCookies, upstream, end -> responseStage.relay(upstream, ctx.response(),
                 route.notModifiedEnabled(), route.locationRewriter(), route.effectiveCookies(),
                 route.keepIdentityHeaders(), setHeaders, defaultHeaders, end));
+    }
+
+    /**
+     * Replaces an upstream answer the step-up leg answers instead: the answer is discarded unread, the
+     * decision's own {@code Set-Cookie} lines join the pipeline's, and the decision's problem is returned
+     * for the caller to raise to the edge's error path, which writes the stage headers and the accumulated
+     * {@code Set-Cookie} lines with it.
+     *
+     * @return the problem the caller throws
+     */
+    private static GatewayException answerInstead(RoutingContext ctx, PipelineRequest request,
+            HttpClientResponse discarded, UpstreamDecision.Answer answer) {
+        discardUnread(ctx, discarded);
+        answer.setCookieHeaders().forEach(request::addResponseSetCookie);
+        return answer.problem();
     }
 
     /**

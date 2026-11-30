@@ -296,6 +296,29 @@ class GatewayEdgeRouteUpstreamStepUpTest {
                         "every other header is the same"));
     }
 
+    /**
+     * The loop guard end to end: the replayed request is challenged again for the very scope the refresh
+     * obtained, so its answer is discarded too and the terminal problem answered instead — the upstream is
+     * asked twice, the refresh is made once, and no third request follows.
+     */
+    @Test
+    @DisplayName("key on, the replayed GET challenged again for the obtained scope: terminal 403, refreshed once, asked twice")
+    void shouldAnswerTheTerminalProblemWhenTheReplayIsChallengedAgain() throws Exception {
+        script.set(new Scripted(403, SCOPE_CHALLENGE));
+        laterScript.set(new Scripted(403, SCOPE_CHALLENGE));
+
+        EdgeAnswer answer = get(KEY_ON, login(Set.of(CHALLENGED_SCOPE)));
+
+        assertAnsweredInstead(answer);
+        assertAll("the replay's challenge is answered by the loop guard, never replayed again",
+                () -> assertFalse(answer.body().contains("step_up_url"),
+                        "no step_up_url: a widening cannot cure a challenge the replayed token satisfies: " + answer.body()),
+                () -> assertTrue(answer.headers().getAll("Set-Cookie").contains(rebindCookie),
+                        "the refresh's Set-Cookie rides the answer: " + answer.headers().getAll("Set-Cookie")),
+                () -> assertEquals(1, refreshCalls.size(), "one refresh for the request"),
+                () -> assertEquals(2, upstreamRequests.get(), "the first request and the one replay"));
+    }
+
     @Test
     @DisplayName("key on, insufficient_scope the refresh does not obtain: the step-up answer, the upstream asked once")
     void shouldAnswerWhenTheRefreshDoesNotObtainTheScope() throws Exception {

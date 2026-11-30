@@ -80,7 +80,8 @@ import org.jspecify.annotations.Nullable;
  *   <li>{@link #decideUpstreamAnswer} — the upstream-signalled step-up leg: the edge hands it the
  *       head of an upstream answer it has not relayed a byte of yet, and is told whether to relay the
  *       answer, to discard it and replay the bodyless request once with a refreshed token, or to discard
- *       it and answer a problem instead.</li>
+ *       it and answer a problem instead; {@link #decideReplayedAnswer} reads the answer to that one replay
+ *       for the loop guard, which never refreshes or replays again.</li>
  * </ol>
  * The runtime is framework-agnostic (raw request pieces in, a {@link ReservedHttpResponse} out — no
  * JAX-RS / Vert.x coupling), so it is unit-testable without a container. The engine-dependent
@@ -294,6 +295,33 @@ public final class BffRuntime {
             return UpstreamDecision.relay();
         }
         return requireNonNull(upstreamStepUp).decide(route, challenge, cookieHeader, relayedBearer, bodyless);
+    }
+
+    /**
+     * Reads the head of the answer to the one replay a {@link #decideUpstreamAnswer} decision made, before
+     * the edge has relayed a byte of it — the loop guard of the upstream-signalled step-up leg. The answer
+     * is never refreshed or replayed a second time: an answer carrying no challenge
+     * {@link UpstreamChallenge#parse} recognises is relayed, and a challenge is decided by
+     * {@link UpstreamStepUp#decideReplayed} — the terminal {@code 403} without a {@code step_up_url} for a
+     * scope challenge the replayed token already satisfies, the browser leg otherwise. The decision logs
+     * no upstream header text.
+     *
+     * @param route           the selected route
+     * @param replay          the replay the earlier decision made
+     * @param upstreamStatus  the status of the replay's upstream answer
+     * @param wwwAuthenticate every {@code WWW-Authenticate} value of the replay's upstream answer, one entry
+     *                        per header line; empty when the header is absent
+     * @return the answer the client receives instead of the replay's answer; empty when the replay's
+     *         answer is relayed
+     * @throws IllegalStateException when this runtime is inert (an inert runtime decides no replay)
+     */
+    public Optional<UpstreamDecision.Answer> decideReplayedAnswer(Route route, UpstreamDecision.Replay replay,
+            int upstreamStatus, List<String> wwwAuthenticate) {
+        Objects.requireNonNull(route, "route");
+        Objects.requireNonNull(replay, "replay");
+        Objects.requireNonNull(wwwAuthenticate, "wwwAuthenticate");
+        return requireNonNull(upstreamStepUp).decideReplayed(route,
+                UpstreamChallenge.parse(upstreamStatus, wwwAuthenticate), replay);
     }
 
     /**

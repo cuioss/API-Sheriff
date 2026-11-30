@@ -17,6 +17,7 @@ package de.cuioss.sheriff.gateway.bff.challenge;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 
 import de.cuioss.sheriff.gateway.events.GatewayException;
@@ -30,7 +31,9 @@ import de.cuioss.sheriff.gateway.events.GatewayException;
  *   <li>{@link Replay} — the upstream response is discarded unread, and the bodyless request is sent to
  *       the upstream exactly once more, with only its {@code Authorization} header changed to the
  *       refreshed access token. The second response is the client's one response, carrying the refresh's
- *       {@code Set-Cookie} lines beside the ones the pipeline stages accumulated;</li>
+ *       {@code Set-Cookie} lines beside the ones the pipeline stages accumulated — unless it carries a
+ *       step-up challenge again, which the loop guard answers instead of relaying, never with a second
+ *       refresh or replay;</li>
  *   <li>{@link Answer} — the upstream response is discarded unread, and the client is answered the
  *       problem instead, through the edge's ordinary error path, with the {@code Set-Cookie} lines the
  *       pipeline stages accumulated and the ones the decision itself carries.</li>
@@ -51,11 +54,13 @@ public sealed interface UpstreamDecision {
 
     /**
      * @param accessToken      the refreshed access token the replay carries as {@code Authorization: Bearer}
+     * @param activeScopes     the active scope set of the refreshed session — the scopes the refreshed
+     *                         access token carries
      * @param setCookieHeaders the {@code Set-Cookie} values the refresh's re-bind produced
      * @return the decision to discard the upstream response and replay the request once
      */
-    static UpstreamDecision replay(String accessToken, List<String> setCookieHeaders) {
-        return new Replay(accessToken, setCookieHeaders);
+    static UpstreamDecision replay(String accessToken, Set<String> activeScopes, List<String> setCookieHeaders) {
+        return new Replay(accessToken, activeScopes, setCookieHeaders);
     }
 
     /**
@@ -89,31 +94,41 @@ public sealed interface UpstreamDecision {
 
     /**
      * Discard the upstream response and send the bodyless request once more with the refreshed token.
+     * <p>
+     * The answer to the replay is read once more, by the loop guard
+     * ({@link UpstreamStepUp#decideReplayed}): it is relayed unless it carries a step-up challenge, which is
+     * answered instead — never refreshed or replayed a second time. {@code activeScopes} is what the guard
+     * judges a scope challenge on the replay's answer against.
      *
      * @param accessToken      the refreshed access token, the only header value the replay changes
+     * @param activeScopes     the active scope set of the refreshed session — the scopes the replayed
+     *                         access token carries
      * @param setCookieHeaders the {@code Set-Cookie} values the refresh's re-bind produced, emitted on the
      *                         client's one response
      * @author API Sheriff Team
      * @since 1.0
      */
-    record Replay(String accessToken, List<String> setCookieHeaders) implements UpstreamDecision {
+    record Replay(String accessToken, Set<String> activeScopes, List<String> setCookieHeaders)
+            implements UpstreamDecision {
 
         /**
-         * @throws NullPointerException when {@code accessToken} is {@code null}
+         * @throws NullPointerException when {@code accessToken} or {@code activeScopes} is {@code null}
          */
         public Replay {
             Objects.requireNonNull(accessToken, "accessToken");
+            activeScopes = Set.copyOf(Objects.requireNonNull(activeScopes, "activeScopes"));
             setCookieHeaders = setCookieHeaders == null ? List.of() : List.copyOf(setCookieHeaders);
         }
 
         /**
          * Overridden to omit the token and the cookie values: both are credentials.
          *
-         * @return the number of cookies only
+         * @return the number of scopes and of cookies only
          */
         @Override
         public String toString() {
-            return "Replay[accessToken=<redacted>, setCookieHeaders=" + setCookieHeaders.size() + "]";
+            return "Replay[accessToken=<redacted>, activeScopes=" + activeScopes.size() + ", setCookieHeaders="
+                    + setCookieHeaders.size() + "]";
         }
     }
 

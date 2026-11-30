@@ -22,9 +22,12 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.logging.Level;
 
+import de.cuioss.sheriff.gateway.bff.BffLogMessages;
 import de.cuioss.sheriff.gateway.bff.runtime.SessionAuthenticationStage.RefreshResult;
 import de.cuioss.sheriff.gateway.bff.runtime.SessionAuthenticationStage.ScopeRefresh;
 import de.cuioss.sheriff.gateway.bff.session.InMemorySessionStore;
@@ -38,17 +41,23 @@ import de.cuioss.sheriff.gateway.edge.upstream.DispatchStage;
 import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.routing.Route;
 import de.cuioss.sheriff.gateway.testsupport.ConfigFixtures;
+import de.cuioss.sheriff.gateway.testsupport.SheriffDebugCapture;
 import de.cuioss.sheriff.token.client.flow.StepUpChallengeParser;
 import de.cuioss.test.generator.Generators;
 import de.cuioss.test.generator.junit.EnableGeneratorController;
+import de.cuioss.test.juli.LogAsserts;
+import de.cuioss.test.juli.TestLogLevel;
+import de.cuioss.test.juli.junit5.EnableTestLogger;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * The per-request decision of the upstream-signalled step-up leg: refresh first and replay a bodyless
@@ -59,7 +68,13 @@ import org.junit.jupiter.params.provider.EnumSource;
  * scripted {@link ScopeRefresh} that records each call. The bodyless flag every case hands the decision is
  * derived by {@link DispatchStage.BodyFraming#of}, the classification the edge passes on, so a method row
  * here is the method row the edge applies.
+ * <p>
+ * The log handler captures from {@code DEBUG} upwards ({@link SheriffDebugCapture}), so the loop guard's
+ * latched {@code WARN} and the {@code DEBUG} line of its repeats are both observable, and a case that states
+ * what the leg does <em>not</em> log examines the {@code DEBUG} lines as well.
  */
+@EnableTestLogger(rootLevel = TestLogLevel.DEBUG)
+@ExtendWith(SheriffDebugCapture.class)
 @EnableGeneratorController
 @DisplayName("UpstreamStepUp — refresh first, replay a bodyless request once")
 class UpstreamStepUpTest {
@@ -120,8 +135,193 @@ class UpstreamStepUpTest {
             requested.add(challengedScope);
             assertAll("one refresh for A united with the challenged scope, then one replay",
                     () -> assertEquals(refreshedToken, replay.accessToken(), "the replay carries the refreshed token"),
+                    () -> assertEquals(requested, replay.activeScopes(),
+                            "the replay names the refreshed session's active set, which the loop guard reads"),
                     () -> assertEquals(rebindCookies, replay.setCookieHeaders(), "the re-bind's cookies are emitted"),
                     () -> assertEquals(List.of(requested), refreshCalls, "exactly one refresh, for A united with s"));
+        }
+    }
+
+    /**
+     * The loop guard: a request causes at most one refresh and one replay, the answer to the replay is never
+     * refreshed or replayed again, and a challenge the relayed token already satisfies is answered with the
+     * terminal {@code 403} that carries no {@code step_up_url}.
+     */
+    @Nested
+    @DisplayName("the loop guard")
+    class LoopGuard {
+
+        @Test
+        @DisplayName("a scope challenge on the replayed answer for the obtained scope: terminal 403, no second refresh")
+        void shouldAnswerTheTerminalProblemForTheReplayedScope() {
+            UpstreamStepUp stepUp = stepUp();
+            UpstreamDecision.Replay replay = replayOnce(stepUp);
+
+            Optional<UpstreamDecision.Answer> answer = stepUp.decideReplayed(route, scopeChallenge(), replay);
+
+            assertTerminal(answer.orElseThrow(() -> new AssertionError("a challenged replay is answered")));
+            assertEquals(1, refreshCalls.size(), "the replayed answer is never refreshed again");
+        }
+
+        @Test
+        @DisplayName("a scope challenge on the replayed answer for another scope: the browser leg, no second refresh")
+        void shouldAnswerTheBrowserLegForAnotherScopeOnTheReplayedAnswer() {
+            UpstreamStepUp stepUp = stepUp();
+            UpstreamDecision.Replay replay = replayOnce(stepUp);
+            String otherScope = "other-" + challengedScope;
+
+            Optional<UpstreamDecision.Answer> answer = stepUp.decideReplayed(route,
+                    new UpstreamChallenge.InsufficientScope(Set.of(otherScope)), replay);
+
+            UpstreamDecision.Answer browserLeg = answer.orElseThrow(
+                    () -> new AssertionError("a challenged replay is answered"));
+            assertBrowserLeg(browserLeg, List.of());
+            assertEquals(STEP_UP_PATH + "?scope=" + otherScope, stepUpUrl(browserLeg),
+                    "one step-up answer for the newly demanded scope");
+            assertEquals(1, refreshCalls.size(), "a scope the replay lacks is never refreshed a second time");
+        }
+
+        @Test
+        @DisplayName("an insufficient_user_authentication challenge on the replayed answer: the browser leg")
+        void shouldAnswerTheBrowserLegForAUserAuthenticationChallengeOnTheReplayedAnswer() {
+            UpstreamStepUp stepUp = stepUp();
+            UpstreamDecision.Replay replay = replayOnce(stepUp);
+            UpstreamChallenge challenge = new UpstreamChallenge.InsufficientUserAuthentication(
+                    new StepUpChallengeParser().parse("Bearer error=\"insufficient_user_authentication\", max_age=60")
+                            .orElseThrow());
+
+            Optional<UpstreamDecision.Answer> answer = stepUp.decideReplayed(route, challenge, replay);
+
+            UpstreamDecision.Answer browserLeg = answer.orElseThrow(
+                    () -> new AssertionError("a challenged replay is answered"));
+            assertBrowserLeg(browserLeg, List.of());
+            assertEquals(STEP_UP_PATH + "?max_age=60", stepUpUrl(browserLeg));
+            assertEquals(1, refreshCalls.size(), "an RFC 9470 challenge is never answered by a refresh");
+        }
+
+        @Test
+        @DisplayName("a replayed answer carrying no challenge is relayed")
+        void shouldRelayAReplayedAnswerWithoutAChallenge() {
+            UpstreamStepUp stepUp = stepUp();
+            UpstreamDecision.Replay replay = replayOnce(stepUp);
+
+            Optional<UpstreamDecision.Answer> answer = stepUp.decideReplayed(route, UpstreamChallenge.None.INSTANCE,
+                    replay);
+
+            assertTrue(answer.isEmpty(), "the replay's answer is the client's one response");
+            assertEquals(1, refreshCalls.size(), "the one refresh of the request");
+        }
+
+        @Test
+        @DisplayName("one request through every replayed outcome calls the refresh seam exactly once")
+        void shouldNeverRefreshARequestTwice() {
+            UpstreamStepUp stepUp = stepUp();
+            UpstreamDecision.Replay replay = replayOnce(stepUp);
+            List<UpstreamChallenge> replayedChallenges = List.of(UpstreamChallenge.None.INSTANCE, scopeChallenge(),
+                    new UpstreamChallenge.InsufficientScope(Set.of("other-" + challengedScope)),
+                    new UpstreamChallenge.InsufficientScope(session.grantedScopes()));
+
+            replayedChallenges.forEach(challenge -> stepUp.decideReplayed(route, challenge, replay));
+
+            assertEquals(1, refreshCalls.size(), "the refresh seam is called once per request, whatever the replay "
+                    + "is answered with: " + refreshCalls);
+        }
+
+        @ParameterizedTest(name = "a scope challenge for scopes the relayed token carries, bodyless={0}: terminal 403 "
+                + "without a refresh")
+        @ValueSource(booleans = {true, false})
+        void shouldAnswerTheTerminalProblemForAScopeAlreadyActive(boolean bodyless) {
+            UpstreamDecision decision = stepUp().decide(route,
+                    new UpstreamChallenge.InsufficientScope(session.activeScopes()), cookieHeader,
+                    session.accessToken(), bodyless);
+
+            assertTerminal(assertInstanceOf(UpstreamDecision.Answer.class, decision,
+                    "a challenge the relayed token satisfies is answered, never replayed"));
+            assertTrue(refreshCalls.isEmpty(), "no refresh can add a scope the relayed token already carries");
+        }
+
+        @Test
+        @DisplayName("the terminal answer is recorded at WARN once per route and challenge kind, at DEBUG afterwards")
+        void shouldRecordTheTerminalAnswerOncePerRoute() {
+            UpstreamStepUp stepUp = stepUp();
+            UpstreamChallenge alreadyActive = new UpstreamChallenge.InsufficientScope(session.activeScopes());
+
+            stepUp.decide(route, alreadyActive, cookieHeader, session.accessToken(), true);
+            stepUp.decide(route, alreadyActive, cookieHeader, session.accessToken(), true);
+
+            String identifier = BffLogMessages.WARN.UPSTREAM_CHALLENGE_ALREADY_SATISFIED.resolveIdentifierString();
+            LogAsserts.assertSingleLogMessagePresentContaining(TestLogLevel.WARN, identifier);
+            LogAsserts.assertLogMessagePresentContaining(TestLogLevel.WARN,
+                    "route '" + route.id() + "' answered a " + UpstreamChallenge.InsufficientScope.ERROR + " challenge");
+            LogAsserts.assertLogMessagePresentContaining(TestLogLevel.DEBUG,
+                    "answered a " + UpstreamChallenge.InsufficientScope.ERROR
+                            + " challenge the session already satisfies again");
+        }
+
+        @Test
+        @DisplayName("another route's first terminal answer is recorded at WARN of its own")
+        void shouldRecordEachRouteOnce() {
+            UpstreamStepUp stepUp = stepUp();
+            UpstreamChallenge alreadyActive = new UpstreamChallenge.InsufficientScope(session.activeScopes());
+            Route otherRoute = ConfigFixtures.route("other-" + route.id(), "/other")
+                    .upstream(new ResolvedUpstream("https", "upstream.example", 443, "")).build();
+
+            stepUp.decide(route, alreadyActive, cookieHeader, session.accessToken(), true);
+            stepUp.decide(otherRoute, alreadyActive, cookieHeader, session.accessToken(), true);
+
+            String identifier = BffLogMessages.WARN.UPSTREAM_CHALLENGE_ALREADY_SATISFIED.resolveIdentifierString();
+            List<String> warnings = SheriffDebugCapture.capturedRecords().stream()
+                    .filter(captured -> Level.WARNING.equals(captured.getLevel()))
+                    .map(SheriffDebugCapture::rendered)
+                    .filter(message -> message.contains(identifier))
+                    .toList();
+            assertEquals(2, warnings.size(), "one WARN per route: " + warnings);
+        }
+
+        @Test
+        @DisplayName("the loop guard logs neither the challenged scope text nor a token")
+        void shouldKeepTheScopeTextAndTheTokenOutOfTheLog() {
+            UpstreamStepUp stepUp = stepUp();
+            UpstreamDecision.Replay replay = replayOnce(stepUp);
+            UpstreamChallenge alreadyActive = new UpstreamChallenge.InsufficientScope(session.activeScopes());
+
+            stepUp.decideReplayed(route, scopeChallenge(), replay);
+            stepUp.decide(route, alreadyActive, cookieHeader, session.accessToken(), true);
+            stepUp.decide(route, alreadyActive, cookieHeader, session.accessToken(), true);
+
+            SheriffDebugCapture.assertDebugIsCaptured(UpstreamStepUp.class);
+            List<String> logged = SheriffDebugCapture.capturedRecords().stream()
+                    .map(SheriffDebugCapture::rendered).toList();
+            assertAll("no captured record carries upstream scope text or token material",
+                    () -> assertTrue(logged.stream().noneMatch(message -> message.contains(challengedScope)),
+                            "the challenged scope: " + logged),
+                    () -> assertTrue(session.activeScopes().stream()
+                                    .noneMatch(scope -> logged.stream().anyMatch(message -> message.contains(scope))),
+                            "the active scopes: " + logged),
+                    () -> assertTrue(logged.stream().noneMatch(message -> message.contains(session.accessToken())
+                            || message.contains(refreshedToken)), "a token: " + logged));
+        }
+
+        /** Decides a granted scope challenge on a bodyless request: the request's one refresh and replay. */
+        private UpstreamDecision.Replay replayOnce(UpstreamStepUp stepUp) {
+            UpstreamDecision decision = stepUp.decide(route, scopeChallenge(), cookieHeader, session.accessToken(),
+                    true);
+            UpstreamDecision.Replay replay = assertInstanceOf(UpstreamDecision.Replay.class, decision,
+                    "precondition: a granted scope on a bodyless request is replayed");
+            assertEquals(1, refreshCalls.size(), "precondition: the one refresh of the request");
+            return replay;
+        }
+
+        /** The terminal answer: the step-up problem without any extension member, and no cookie of its own. */
+        private void assertTerminal(UpstreamDecision.Answer answer) {
+            assertAll("the loop guard's terminal answer",
+                    () -> assertEquals(EventType.UPSTREAM_STEP_UP_REQUIRED, answer.problem().getEventType(),
+                            "the 403 step-up problem"),
+                    () -> assertTrue(answer.problem().getProblemExtensions().isEmpty(),
+                            "no step_up_url: a widening cannot cure a challenge the token already satisfies"),
+                    () -> assertEquals(List.of(), answer.setCookieHeaders(), "no Set-Cookie line of its own"),
+                    () -> assertFalse(answer.problem().getMessage().contains(challengedScope),
+                            "the internal message names the route only"));
         }
     }
 

@@ -28,8 +28,14 @@
  *       (whose {@code acr_values} / {@code max_age} the engine parses), or no challenge at all. Upstream
  *       text is untrusted, so the parse never throws and keeps only scope tokens that passed a fixed
  *       grammar and bound.</li>
+ *   <li>{@link de.cuioss.sheriff.gateway.bff.challenge.UpstreamStepUp} decides a challenge: one refresh
+ *       and one replay of a bodyless request for a scope the session was granted, the browser step-up
+ *       answer otherwise, and — the loop guard — the terminal answer without a {@code step_up_url} for a
+ *       challenge the relayed token already satisfies, on the first answer or on the answer to the one
+ *       replay, which is never refreshed or replayed again.</li>
  *   <li>{@link de.cuioss.sheriff.gateway.bff.challenge.UpstreamDecision} is what the edge does with the
- *       challenged answer: relay it, or discard it and answer the problem the decision carries.</li>
+ *       challenged answer: relay it, discard it and replay the request once, or discard it and answer the
+ *       problem the decision carries.</li>
  * </ul>
  * <p>
  * <strong>Reached through the BFF runtime only.</strong> The package is framework-free — no CDI, no
@@ -39,7 +45,9 @@
  * the transport: reading the upstream head before any client byte is written, discarding a challenged
  * response and relaying.
  * <p>
- * <strong>Thread safety.</strong> Every type is immutable and safe to share across threads.
+ * <strong>Thread safety.</strong> Every type is safe to share across threads: the challenge and the
+ * decision are immutable, and the step-up leg holds immutable collaborators beside a concurrent latch of
+ * the route and challenge kinds it has already recorded.
  *
  * @author API Sheriff Team
  * @since 1.0
