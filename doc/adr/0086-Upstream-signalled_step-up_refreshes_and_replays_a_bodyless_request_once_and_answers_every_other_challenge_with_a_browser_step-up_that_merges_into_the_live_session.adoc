@@ -127,8 +127,8 @@ expiry, and takes the new tokens; the RFC 9470 merge also takes the new ID token
 `auth_time`. For the `acr` leg this replaces ADR-0057's statement that its re-drive lands as a new
 session. Every terminal refusal -- an identity-provider error, a subject mismatch, a missing session,
 a grant still lacking a sought scope, a push the identity provider refused at the step-up start --
-answers the page with the `refused` outcome and leaves the session byte-identical. A refusal the
-gateway cannot attribute to the step-up record answers its bare status instead: a saturated store
+answers the page with the `refused` outcome and leaves the session byte-identical. A failure that
+is not a judgement of the step-up answers its bare status instead: a saturated store
 `503`, a callback without a live record `400` or `403`, a failed session write `500`, a refused push on
 the callback's interactive re-drive `502`. A step-up pending record counts against
 the per-source cap of the pending store (ADR-0085).

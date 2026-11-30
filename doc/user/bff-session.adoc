@@ -692,9 +692,11 @@ is not opened from a user gesture, so offer a button for it.
 iframe; a link or frame on another site is refused, so a foreign page cannot have a session widened
 for scopes it picked. It needs a live session, and the scope names are checked again. Whatever is
 refused -- at the start, at the identity provider, or at the callback -- the session is left exactly
-as it was. The page posts `refused` for a refusal the gateway can attribute to the step-up: one at
-the start, one from the identity provider, and one at the callback once the step-up's record is found.
-Five cases post nothing, so give the wait a timeout and treat it as a refusal: a saturated pending
+as it was. The page posts `refused` when the step-up itself is refused: at the start (including a
+push the identity provider refuses), by an identity-provider error, or at the callback once the
+step-up's record is found and its grant is judged (a subject mismatch, a missing session, a grant that
+lacks a scope). A failure that is not such a judgement answers its bare status and posts nothing. Five
+cases post nothing, so give the wait a timeout and treat it as a refusal: a saturated pending
 store answers `503`; a callback that carries no binding cookie, or whose record is unknown or
 expired, is a bare `400` or `403`; a session write that fails at the callback answers `500`; a push
 the identity provider refuses on the callback's interactive re-drive answers `502`; and a sign-in page

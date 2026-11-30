@@ -42,9 +42,10 @@ import org.jspecify.annotations.Nullable;
  *   <li>{@link InsufficientUserAuthentication} — a {@code 401} carrying a {@code Bearer} challenge with
  *       {@code error="insufficient_user_authentication"} (RFC 9470). The {@code acr_values} /
  *       {@code max_age} grammar is the engine's own {@link StepUpChallengeParser}: this type only
- *       recognises the challenge and hands it over, it defines no second grammar. The one bound it adds
- *       is on {@code max_age}, which must be one the step-up endpoint accepts back
- *       ({@value InsufficientUserAuthentication#MAX_AGE_MAX_VALUE} at most, never negative);</li>
+ *       recognises the challenge and hands it over, it defines no second grammar. The bounds it adds
+ *       are on {@code max_age} and {@code acr_values}, which must be ones the step-up endpoint accepts
+ *       back ({@value InsufficientUserAuthentication#MAX_AGE_MAX_VALUE} at most and never negative;
+ *       {@value InsufficientUserAuthentication#MAX_ACR_VALUES_LENGTH} characters at most);</li>
  *   <li>{@link None} — everything else: another status, another or no {@code error}, a challenge kind
  *       answered with the status of the other kind, malformed or over-bound parameters, a header line
  *       that does not parse, or several {@code Bearer} challenges that do not all carry the same
@@ -189,6 +190,14 @@ public sealed interface UpstreamChallenge {
         public static final int MAX_AGE_MAX_VALUE = 999_999_999;
 
         /**
+         * The longest {@code acr_values} a challenge may name, in characters. The value is written
+         * percent-encoded into the {@code step_up_url}, up to three characters for one, so the bound keeps
+         * that link far below the edge's request-line limit; without it a challenge that fits the upstream
+         * response header could only be answered with a link the gateway's own listener refuses.
+         */
+        public static final int MAX_ACR_VALUES_LENGTH = 1024;
+
+        /**
          * @throws NullPointerException when {@code challenge} is {@code null}
          */
         public InsufficientUserAuthentication {
@@ -220,7 +229,7 @@ public sealed interface UpstreamChallenge {
         }
         if (InsufficientUserAuthentication.ERROR.equals(error) && status == InsufficientUserAuthentication.STATUS) {
             return new StepUpChallengeParser().parse(render(parameters))
-                    .filter(UpstreamChallenge::maxAgeWithinStepUpBound)
+                    .filter(UpstreamChallenge::withinStepUpBounds)
                     .map(InsufficientUserAuthentication::new)
                     .map(UpstreamChallenge.class::cast)
                     .orElse(None.INSTANCE);
@@ -229,15 +238,24 @@ public sealed interface UpstreamChallenge {
     }
 
     /**
-     * Whether the challenge's {@code max_age}, when it names one, is one the step-up endpoint accepts: a
-     * non-negative integer of at most {@value InsufficientUserAuthentication#MAX_AGE_MAX_VALUE}, the largest plain decimal of nine
-     * digits. The engine's parser also reads a negative value and one of ten digits, and the leg writes
-     * that value into the {@code step_up_url} the endpoint re-checks, so a challenge outside the bound
-     * could only be answered with a link the gateway itself refuses. It is not a challenge this type
-     * acts on, so it classifies as {@link None} and the upstream answer is relayed as it is.
+     * Whether the challenge's {@code max_age} and {@code acr_values}, when it names them, are ones the
+     * step-up endpoint accepts back: a {@code max_age} that is a non-negative integer of at most
+     * {@value InsufficientUserAuthentication#MAX_AGE_MAX_VALUE}, the largest plain decimal of nine digits,
+     * and an {@code acr_values} of at most {@value InsufficientUserAuthentication#MAX_ACR_VALUES_LENGTH}
+     * characters. The engine's parser also reads a negative {@code max_age}, one of ten digits and an
+     * {@code acr_values} of any length, and the leg writes both into the {@code step_up_url} the endpoint
+     * re-checks, so a challenge outside the bounds could only be answered with a link the gateway itself
+     * refuses. It is not a challenge this type acts on, so it classifies as {@link None} and the upstream
+     * answer is relayed as it is.
      */
-    private static boolean maxAgeWithinStepUpBound(StepUpChallenge challenge) {
-        return challenge.getMaxAge().map(maxAge -> maxAge >= 0 && maxAge <= InsufficientUserAuthentication.MAX_AGE_MAX_VALUE).orElse(true);
+    private static boolean withinStepUpBounds(StepUpChallenge challenge) {
+        boolean maxAgeInBounds = challenge.getMaxAge()
+                .map(maxAge -> maxAge >= 0 && maxAge <= InsufficientUserAuthentication.MAX_AGE_MAX_VALUE)
+                .orElse(true);
+        boolean acrValuesInBounds = challenge.getAcrValues()
+                .map(acr -> acr.length() <= InsufficientUserAuthentication.MAX_ACR_VALUES_LENGTH)
+                .orElse(true);
+        return maxAgeInBounds && acrValuesInBounds;
     }
 
     /**

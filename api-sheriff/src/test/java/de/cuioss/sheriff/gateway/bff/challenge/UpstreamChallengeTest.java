@@ -337,6 +337,29 @@ class UpstreamChallengeTest {
         }
 
         @Test
+        @DisplayName("an acr_values at the bound is carried to the step-up")
+        void shouldKeepAnAcrValuesAtTheBound() {
+            String acrValues = "u".repeat(UpstreamChallenge.InsufficientUserAuthentication.MAX_ACR_VALUES_LENGTH);
+
+            UpstreamChallenge parsed = UpstreamChallenge.parse(UNAUTHORIZED, List.of(
+                    "Bearer error=\"insufficient_user_authentication\", acr_values=\"" + acrValues + "\""));
+
+            UpstreamChallenge.InsufficientUserAuthentication challenge = assertInstanceOf(
+                    UpstreamChallenge.InsufficientUserAuthentication.class, parsed);
+            assertEquals(Optional.of(acrValues), challenge.challenge().getAcrValues());
+        }
+
+        @Test
+        @DisplayName("an acr_values one character over the bound is None, so it is relayed")
+        void shouldRefuseAnAcrValuesOverTheBound() {
+            String acrValues = "u".repeat(UpstreamChallenge.InsufficientUserAuthentication.MAX_ACR_VALUES_LENGTH + 1);
+
+            assertNone(UpstreamChallenge.parse(UNAUTHORIZED, List.of(
+                            "Bearer error=\"insufficient_user_authentication\", acr_values=\"" + acrValues + "\"")),
+                    "a step_up_url carrying this acr_values could exceed the gateway's own request-line limit");
+        }
+
+        @Test
         @DisplayName("an insufficient_user_authentication challenge answered 403 instead of 401 is None")
         void shouldRefuseUserAuthenticationChallengeOn403() {
             assertNone(UpstreamChallenge.parse(FORBIDDEN,

@@ -271,7 +271,7 @@ class StepUpCoordinatorTest {
             PendingAuthorizationRecord pending = pendingStore.consume(recordIdFrom(outcome), NOW).orElseThrow();
             assertEquals(Set.copyOf(STEP_UP_SCOPES), pending.requestedScopes(),
                     "the step-up request is built from the static oidc.scopes, so that is the set it records — "
-                            + "not the session's active set (the PLAN-20 residual)");
+                            + "not the session's active set (accepted by ADR-0086)");
         }
     }
 

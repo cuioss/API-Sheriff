@@ -109,7 +109,7 @@ mechanisms obtain more for a session, and they are separate:
 | Type / default | Boolean, default `false`. Only a declared `true` turns the leg on.
 | Scope | Part of the `auth` block: declared at route, endpoint or anchor level and resolved with the block's wholesale cascade (route -> endpoint -> anchor). A nearer `auth` block that omits the key turns the leg off for its routes. There is no gateway-level default, because `auth` has no gateway scope (ADR-0067).
 | Applies to | HTTP proxy routes, on a request let through on a session: `require: session` routes and the SESSION branch of a <<_auth_session_fallback,`session_fallback`>> route. The BEARER branch, and asset, redirect, gRPC and WebSocket routes, relay every upstream answer unchanged.
-| Recognised challenges | A `403` carrying `WWW-Authenticate: Bearer error="insufficient_scope", scope="..."` (RFC 6750 §3.1) whose scope tokens pass the RFC 6749 `scope-token` grammar, at most 8 tokens of at most 128 characters each; and a `401` carrying `WWW-Authenticate: Bearer error="insufficient_user_authentication"` with `acr_values` and/or a `max_age` of 0 to 999999999 seconds (RFC 9470; the step-up endpoint accepts no other). Anything else -- another status or `error`, a malformed or over-long parameter, a `max_age` outside that range, several `Bearer` challenges that disagree -- is no challenge and is relayed as it is.
+| Recognised challenges | A `403` carrying `WWW-Authenticate: Bearer error="insufficient_scope", scope="..."` (RFC 6750 §3.1) whose scope tokens pass the RFC 6749 `scope-token` grammar, at most 8 tokens of at most 128 characters each; and a `401` carrying `WWW-Authenticate: Bearer error="insufficient_user_authentication"` with `acr_values` of at most 1024 characters and/or a `max_age` of 0 to 999999999 seconds (RFC 9470; the step-up endpoint accepts no other). Anything else -- another status or `error`, a malformed or over-long parameter, a `max_age` outside that range, several `Bearer` challenges that disagree -- is no challenge and is relayed as it is.
 | Boot rules | `ApiSheriff-200`, fixed detail text naming the declaring anchor, endpoint or route, never a configured value, reported once per declaring block: `upstream_step_up: true` on a posture that bears no session (`require: none`, or `require: bearer` without `session_fallback: true`); `upstream_step_up: true` while `oidc.step_up.path` is not configured. A block violating both yields both.
 |===
 
@@ -980,8 +980,9 @@ redirect, no pending record, no cookie, the session untouched -- a request that:
   `iframe`, with no prefetch or prerender marker;
 * has no live session;
 * names a scope outside the RFC 6749 `scope-token` grammar or the bounds of 8 tokens of 128
-  characters, an `acr_values` / `max_age` the RFC 9470 parser refuses, or a scope *and* an
-  authentication context at once.
+  characters, an `acr_values` the RFC 9470 parser refuses or longer than 1024 characters, a `max_age`
+  that is not a plain decimal of 1 to 9 digits (the parser also reads a negative or a ten-digit value,
+  which this endpoint does not), or a scope *and* an authentication context at once.
 
 Otherwise:
 
