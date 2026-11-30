@@ -409,7 +409,7 @@ class UpstreamStepUpTest {
         @DisplayName("transparent refresh off: the pass-through obtains nothing and the browser leg answers")
         void shouldAnswerTheBrowserLegWithTransparentRefreshOff() {
             UpstreamStepUp passThrough = new UpstreamStepUp(binding, (live, cookie, requested, now) ->
-                    RefreshResult.mediate(new SessionBinding.BoundSession(live, List.of())), NEVER_SATISFIED,
+                            RefreshResult.mediate(new SessionBinding.BoundSession(live, List.of())), NEVER_SATISFIED,
                     STEP_UP_PATH, Clock.systemUTC());
 
             UpstreamDecision decision = passThrough.decide(route, scopeChallenge(), cookieHeader,

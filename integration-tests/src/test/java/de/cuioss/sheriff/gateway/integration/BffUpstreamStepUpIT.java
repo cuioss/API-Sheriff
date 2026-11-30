@@ -380,7 +380,7 @@ class BffUpstreamStepUpIT {
 
         /** The removed key {@code oidc.step_up.enabled}, declared. */
         REMOVED_ENABLED_KEY(true, Fixture.STEP_UP_BLOCK, Fixture.STEP_UP_BLOCK + "    enabled: true\n",
-                List.of("INVALID gateway.yaml", "enabled")),
+            List.of("INVALID gateway.yaml", "enabled")),
 
         /** The removed key {@code oidc.step_up.honor_upstream_challenge}, declared. */
         REMOVED_HONOR_KEY(true, Fixture.STEP_UP_BLOCK, Fixture.STEP_UP_BLOCK + "    honor_upstream_challenge: true\n",
@@ -440,7 +440,7 @@ class BffUpstreamStepUpIT {
     @ParameterizedTest(name = "{0}")
     @EnumSource(BootRefusal.class)
     @DisplayName("(d) the boot refuses a removed step_up key and each misuse of upstream_step_up")
-    void bootRefusesTheConfiguration(BootRefusal refusal) throws IOException {
+    void bootRefusesTheConfiguration(BootRefusal refusal) throws Exception {
         Path configuration = refusedConfiguration(refusal);
 
         List<String> expected = jvmVerdict(configuration);

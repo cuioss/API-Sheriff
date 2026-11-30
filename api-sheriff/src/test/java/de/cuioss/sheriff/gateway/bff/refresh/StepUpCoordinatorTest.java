@@ -250,7 +250,7 @@ class StepUpCoordinatorTest {
             PendingAuthorizationRecord pending = pendingStore.consume(recordIdFrom(outcome), NOW).orElseThrow();
             assertAll("the callback merges into the live session and answers the completion page",
                     () -> assertEquals(new Widening(SUBJECT, Widening.Attempt.INTERACTIVE, Widening.Landing.OPENER,
-                            Widening.Purpose.AUTHENTICATION), pending.widening(),
+                                    Widening.Purpose.AUTHENTICATION), pending.widening(),
                             "a widening record of the live subject — never a plain login that mints a new session"),
                     () -> assertEquals(QUOTA_KEY, pending.quotaKey(), "the re-drive record is counted under its requester"),
                     () -> assertEquals(CONFIGURED_DEFAULT, pending.returnUrl(),

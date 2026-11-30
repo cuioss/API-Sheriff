@@ -26,7 +26,6 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
-
 import de.cuioss.sheriff.token.client.flow.StepUpChallengeParser;
 import de.cuioss.sheriff.token.client.flow.StepUpChallengeParser.StepUpChallenge;
 import org.jspecify.annotations.Nullable;

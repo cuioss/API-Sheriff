@@ -345,7 +345,7 @@ public final class StepUpEndpoint {
         if (scope != null) {
             return authentication ? UpstreamChallenge.None.INSTANCE
                     : UpstreamChallenge.InsufficientScope.of(scope).map(UpstreamChallenge.class::cast)
-                            .orElse(UpstreamChallenge.None.INSTANCE);
+                    .orElse(UpstreamChallenge.None.INSTANCE);
         }
         String maxAge = trigger.maxAge();
         if (maxAge != null && !isMaxAge(maxAge)) {

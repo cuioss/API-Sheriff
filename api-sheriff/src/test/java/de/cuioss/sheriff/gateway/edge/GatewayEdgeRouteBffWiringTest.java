@@ -1114,17 +1114,17 @@ public class GatewayEdgeRouteBffWiringTest {
         private BffRuntime callbackRuntime() {
             SessionWidening widening = engineFreeSessionWidening(pendingStore, bindingCodec);
             CallbackEndpoint callback = new CallbackEndpoint((context, params) -> {
-                Map<String, ClaimValue> accessClaims = new HashMap<>();
-                accessClaims.put(ClaimName.SUBJECT.getName(), ClaimValue.forPlainString(SUBJECT));
-                AccessTokenContent access = new AccessTokenContent(accessClaims, RAW_ACCESS_TOKEN);
-                Map<String, ClaimValue> idClaims = new HashMap<>();
-                idClaims.put(ClaimName.SUBJECT.getName(), ClaimValue.forPlainString(SUBJECT));
-                IdTokenContent id = new IdTokenContent(idClaims, RAW_ID_TOKEN);
-                // This fixture asserts edge dispatch and the raw-query hand-off, never the refresh
-                // path, so the exchange grants no refresh token — the shape an authorization server
-                // that issues none produces, and the one that keeps this runtime's session inert.
-                return new AuthorizationCodeFlow.AuthenticationResult(access, id, null);
-            }, pendingStore, bindingCodec, sessionBinding, Duration.ofHours(1), widening,
+                        Map<String, ClaimValue> accessClaims = new HashMap<>();
+                        accessClaims.put(ClaimName.SUBJECT.getName(), ClaimValue.forPlainString(SUBJECT));
+                        AccessTokenContent access = new AccessTokenContent(accessClaims, RAW_ACCESS_TOKEN);
+                        Map<String, ClaimValue> idClaims = new HashMap<>();
+                        idClaims.put(ClaimName.SUBJECT.getName(), ClaimValue.forPlainString(SUBJECT));
+                        IdTokenContent id = new IdTokenContent(idClaims, RAW_ID_TOKEN);
+                        // This fixture asserts edge dispatch and the raw-query hand-off, never the refresh
+                        // path, so the exchange grants no refresh token — the shape an authorization server
+                        // that issues none produces, and the one that keeps this runtime's session inert.
+                        return new AuthorizationCodeFlow.AuthenticationResult(access, id, null);
+                    }, pendingStore, bindingCodec, sessionBinding, Duration.ofHours(1), widening,
                     new StepUpCompletionPage(ORIGIN));
 
             SessionAuthenticationStage sessionStage = engineFreeSessionStage(sessionBinding);
