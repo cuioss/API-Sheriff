@@ -2,8 +2,8 @@
   "id": "PLAN-20",
   "slug": "upstream-signalled-step-up",
   "workstream": "WS-04",
-  "status": "launched",
-  "plan_marshall_plan_id": "",
+  "status": "running",
+  "plan_marshall_plan_id": "plan-20-upstream-signalled-step-up",
   "pr": "",
   "landing": "",
   "seq": 8
