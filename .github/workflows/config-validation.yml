@@ -159,6 +159,11 @@ jobs:
             cp -R "$base" "$sets/$variant"
             cp "$docker_dir/sheriff-config-$variant/gateway.yaml" "$sets/$variant/gateway.yaml"
           done
+          # BffUpstreamStepUpIT's one-off gateway: the shared tree with its own gateway.yaml, plus its own
+          # endpoint file beside the shared ones.
+          cp -R "$base" "$sets/upstream-step-up"
+          cp "$docker_dir/sheriff-config-upstream-step-up/gateway.yaml" "$sets/upstream-step-up/gateway.yaml"
+          cp "$docker_dir/sheriff-config-upstream-step-up/endpoints/bff-upstream-step-up.yaml" "$sets/upstream-step-up/endpoints/bff-upstream-step-up.yaml"
           for standalone in late-idp jwks-egress-mismatch enumeration threat; do
             mkdir -p "$sets/$standalone/endpoints"
             cp "$docker_dir/sheriff-config-$standalone/gateway.yaml" "$sets/$standalone/gateway.yaml"
@@ -248,6 +253,14 @@ jobs:
           OIDC_CLIENT_SECRET: refresh-secret
           OIDC_DPOP_KEY_FILE: /app/signing-keys/dpop-rsa.pem
         run: '"$RUNNER_TEMP/validate-set.sh" tls-relaxation "$RUNNER_TEMP/config-sets/tls-relaxation"'
+
+      # BffUpstreamStepUpIT's one-off gateway, which the test starts with the challenging upstream's
+      # address as TOPOLOGY_UPSTREAM and the shared proof key.
+      - name: Validate the upstream-step-up variant
+        env:
+          TOPOLOGY_UPSTREAM: http://challenging-upstream:8080
+          OIDC_DPOP_KEY_FILE: /app/signing-keys/dpop-ec.pem
+        run: '"$RUNNER_TEMP/validate-set.sh" upstream-step-up "$RUNNER_TEMP/config-sets/upstream-step-up"'
 
       # Service api-sheriff-ws-admission.
       - name: Validate the ws-admission variant
