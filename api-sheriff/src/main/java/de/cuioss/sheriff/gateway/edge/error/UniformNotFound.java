@@ -82,11 +82,14 @@ import org.jspecify.annotations.Nullable;
  *   <li>{@link EventType#WEBSOCKET_ORIGIN_REJECTED}, {@link EventType#INBOUND_BODY_ABORTED},
  *       {@link EventType#REQUEST_BODY_TIMEOUT}, the streaming {@link EventType#CONTENT_TOO_LARGE}, the
  *       dispatch-time {@link EventType#SECURITY_FILTER_VIOLATION} for an undeclared body on a bodyless
- *       method, the asset action's dispatch-path {@code 405} and {@link EventType#UPSTREAM_ERROR} /
+ *       method, the asset action's dispatch-path {@code 405}, {@link EventType#UPSTREAM_ERROR} /
  *       {@link EventType#UPSTREAM_CIRCUIT_OPEN} / {@link EventType#UPSTREAM_POOL_SATURATED} /
- *       {@link EventType#UPSTREAM_TIMEOUT} — raised after
+ *       {@link EventType#UPSTREAM_TIMEOUT} and {@link EventType#UPSTREAM_STEP_UP_REQUIRED} — raised after
  *       stage 4 completed: the caller is trusted, or the route is anonymous and its own success
- *       answer already discloses that it exists;</li>
+ *       answer already discloses that it exists. {@code UPSTREAM_STEP_UP_REQUIRED} is raised only for a
+ *       session-admitted request and is an authenticated {@code 403} problem whose {@code step_up_url}
+ *       the application must read, so rendering it as the unrouted {@code 404} would break the step-up
+ *       leg;</li>
  *   <li>{@link EventType#RESERVED_BODY_TOO_LARGE} and {@link EventType#LOGOUT_TOKEN_INVALID} — the
  *       reserved paths are answered before route selection and are a fixed, public set
  *       (ADR-0018);</li>

@@ -64,7 +64,8 @@ import org.jspecify.annotations.Nullable;
  * <strong>Excluded, each for a recorded reason:</strong>
  * <ul>
  *   <li>every event raised after the trust boundary — {@link EventType#SCOPE_MISSING},
- *       {@link EventType#WEBSOCKET_ORIGIN_REJECTED}, and the post-stage-4 raises of
+ *       {@link EventType#WEBSOCKET_ORIGIN_REJECTED}, {@link EventType#UPSTREAM_STEP_UP_REQUIRED} (the
+ *       upstream's step-up challenge to a session-admitted request), and the post-stage-4 raises of
  *       {@code CONTENT_TOO_LARGE} and {@code SECURITY_FILTER_VIOLATION}: the caller is trusted, or the
  *       route is anonymous and its own success answer already discloses it;</li>
  *   <li>the upstream events {@link EventType#UPSTREAM_ERROR}, {@link EventType#UPSTREAM_CIRCUIT_OPEN},
