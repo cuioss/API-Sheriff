@@ -155,8 +155,8 @@ import org.jspecify.annotations.Nullable;
  *       {@code application/problem+json} via {@link EventType#SCOPE_MISSING}, carrying the problem
  *       extension members {@value #MISSING_SCOPES_MEMBER} (the missing scope names, sorted) and — only
  *       when {@code oidc.step_up.path} is configured — {@value #STEP_UP_URL_MEMBER}, the same-origin
- *       URL a browser follows to widen the session for the refused request. The request is never
- *       relayed.</li>
+ *       URL a browser follows to widen the session for the refused request, naming the request's
+ *       canonical path without its query. The request is never relayed.</li>
  * </ul>
  * Every name in {@value #MISSING_SCOPES_MEMBER} is drawn from the route's boot-configured
  * {@code neededScopes}, never from a token.
@@ -188,8 +188,9 @@ public final class SessionAuthenticationStage {
     /**
      * The RFC 9457 problem extension member naming the same-origin URL that widens the live session
      * for the refused request: the configured {@code oidc.step_up.path} with the refused request's
-     * path and query as its percent-encoded {@code returnUrl} parameter. Absent when no step-up path is
-     * configured.
+     * canonical path as its percent-encoded {@code returnUrl} parameter. The request's query is never
+     * part of it: a problem body member carries no raw request text (ADR-0081), and a query can carry a
+     * client's secret. Absent when no step-up path is configured.
      */
     public static final String STEP_UP_URL_MEMBER = "step_up_url";
 
@@ -381,8 +382,11 @@ public final class SessionAuthenticationStage {
         // Sorted, and drawn from the route's boot-configured neededScopes — never from the token.
         problemExtensions.put(MISSING_SCOPES_MEMBER, List.copyOf(new TreeSet<>(missing)));
         if (stepUpPath != null) {
+            // The path only, never the query: a problem body member must not carry raw request text
+            // (ADR-0081), and a query can hold a client's secret. The navigation widening above keeps
+            // the query because its return URL is a redirect target, not a body member.
             problemExtensions.put(STEP_UP_URL_MEMBER,
-                    stepUpPath + RETURN_URL_QUERY + URLEncoder.encode(returnUrl(request), StandardCharsets.UTF_8));
+                    stepUpPath + RETURN_URL_QUERY + URLEncoder.encode(requestPath(request), StandardCharsets.UTF_8));
         }
         throw new GatewayException(EventType.SCOPE_MISSING,
                 "Session missing a needed scope for session route " + route.id(), problemExtensions);
@@ -475,8 +479,7 @@ public final class SessionAuthenticationStage {
      * appended when there is no query.
      */
     private static String returnUrl(PipelineRequest request) {
-        String canonicalPath = request.canonicalPath();
-        String path = canonicalPath != null ? canonicalPath : request.requestPath();
+        String path = requestPath(request);
         List<QueryParameter> query = request.queryParameters();
         if (query.isEmpty()) {
             return path;
@@ -486,6 +489,15 @@ public final class SessionAuthenticationStage {
             rawQuery.add(pair.value() == null ? pair.name() : pair.name() + "=" + pair.value());
         }
         return rawQuery.toString();
+    }
+
+    /**
+     * The request's canonical path, or its raw request path when no canonical path was recorded — never
+     * its query.
+     */
+    private static String requestPath(PipelineRequest request) {
+        String canonicalPath = request.canonicalPath();
+        return canonicalPath != null ? canonicalPath : request.requestPath();
     }
 
     private static Route requireSelectedRoute(PipelineRequest request) {

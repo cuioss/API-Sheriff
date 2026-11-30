@@ -6,7 +6,7 @@
 :source-highlighter: highlight.js
 
 // adr-metadata
-// summary: An RFC 9457 extension member reaches a gateway problem document only through the GatewayException extension constructor, is written after the standard members type, title and status in insertion order, never redefines type, title, status, detail or instance (the constructor refuses), holds a JSON-shaped non-null value serialized with RFC 8259 escaping, and is disclosed to the client, so it never carries token material or a session identifier and carries text taken from the request only percent-encoded inside a URL the gateway builds; a rejection without members renders exactly the standard body, and the unrouted 404, the HTML error page, the trailers-only gRPC status and the opaque 500 carry none; the two members in use are missing_scopes and step_up_url on the session route's 403; free-form members per call site, members carrying diagnostic detail, overriding standard members, echoing raw request text and members on the unrouted 404 are rejected
+// summary: An RFC 9457 extension member reaches a gateway problem document only through the GatewayException extension constructor, is written after the standard members type, title and status in insertion order, never redefines type, title, status, detail or instance (the constructor refuses), holds a JSON-shaped non-null value serialized with RFC 8259 escaping, and is disclosed to the client, so it never carries token material or a session identifier and carries text taken from the request or from an upstream challenge only percent-encoded inside a URL the gateway builds, of the request only its path and never its query; a rejection without members renders exactly the standard body, and the unrouted 404, the HTML error page, the trailers-only gRPC status and the opaque 500 carry none; the members in use are missing_scopes and step_up_url on the session route's 403 and step_up_url on the upstream-signalled step-up 403; free-form members per call site, members carrying diagnostic detail, overriding standard members, echoing raw request text and members on the unrouted 404 are rejected
 // tags: error-contract, problem-details, rfc-9457, extension-members, disclosure, bff, scope-enforcement, rejected-alternatives
 // affects: api-sheriff
 // supersedes:
@@ -23,9 +23,10 @@ Accepted
 RFC 9457 lets a problem document carry extension members beside its standard members. A client
 reads them, so every member is disclosed.
 
-The gateway's problem document carries members on one rejection today: the `403` of a session route
-that lacks a needed OAuth scope
-(link:0057-Session_routes_obtain_their_declared_scopes_by_refreshing_inside_the_grant_and_widening_the_live_session_outside_it.adoc[ADR-0057]).
+The gateway's problem document carries members on two rejections today: the `403` of a session
+route that lacks a needed OAuth scope
+(link:0057-Session_routes_obtain_their_declared_scopes_by_refreshing_inside_the_grant_and_widening_the_live_session_outside_it.adoc[ADR-0057]),
+and the `403` a session route answers in place of an upstream's step-up challenge.
 ADR-0057, link:0059-Routing_rejections_report_under_their_own_ROUTING_problem_category.adoc[ADR-0059]
 and link:0073-Untrusted_callers_get_the_unrouted_404_for_every_rejection_raised_before_the_trust_boundary.adoc[ADR-0073]
 mention extension members. None of them states the rule a member follows.
@@ -60,10 +61,11 @@ gateway holds in confidence.* The rule has five parts.
   name and value with RFC 8259 string escaping.
 . *Disclosed, so confined.* The exception message is for the log only and never reaches the body.
   A member does reach the client. It therefore never carries token material the gateway holds, or a
-  session identifier. Text taken from the request appears in a member only percent-encoded inside a
-  URL the gateway builds, never raw. That text is whatever the client sent. A secret the client put
-  in its own query therefore returns to it inside `step_up_url`. A client that logs the body logs
-  that secret too.
+  session identifier. Text taken from the request, or from an upstream's challenge, appears in a
+  member only percent-encoded inside a URL the gateway builds, never raw. Of the request, that URL
+  carries the canonical path only, never the query: a query is whatever the client sent, and a
+  client can put a secret in it. A `step_up_url` therefore never returns a client's query to it, and
+  a client that logs the problem body logs no part of its query.
 
 === Where no member appears
 
@@ -91,13 +93,23 @@ member, whatever the rejection held:
 
 | `step_up_url`
 | The same `403`, only when `oidc.step_up.path` is configured
-| The configured step-up path with the refused request's path and query as its `returnUrl`
-  parameter, percent-encoded with `URLEncoder`. The path is a reserved path on the gateway's own
-  origin.
+| The configured step-up path with the refused request's canonical path as its `returnUrl`
+  parameter, percent-encoded with `URLEncoder`. The request's query is never part of it. The path
+  is a reserved path on the gateway's own origin.
+
+| `step_up_url`
+| `403` `UPSTREAM_STEP_UP_REQUIRED` on a session route with `auth.upstream_step_up: true`, only when
+  `oidc.step_up.path` is configured and a browser step-up can still cure the challenge
+| The configured step-up path with a query built from the upstream's challenge: a `scope` parameter
+  carrying the challenged scope tokens, or `acr_values` and `max_age` for an RFC 9470 challenge, each
+  value percent-encoded. A scope token is accepted only when it matches the RFC 6749 `scope-token`
+  grammar, within a fixed count and length bound. The request's path and query are not part of it.
 |===
 
-`SessionAuthenticationStage` builds both members. A navigation never reaches this `403`: the stage
-redirects it into a widening instead.
+`SessionAuthenticationStage` builds `missing_scopes` and the first `step_up_url`. A navigation never
+reaches that `403`: the stage redirects it into a widening instead. `UpstreamStepUp` builds the
+second `step_up_url`; a challenge the session already satisfies is answered with the same `403`
+without it, because no browser step-up can cure it.
 
 == Alternatives rejected
 
@@ -154,8 +166,8 @@ the operator through the metric and the log, not to the caller.
   order. A client that reads `type` first never meets a member that shadows it.
 * *Disclosure is a review rule, not a runtime check.* The constructor enforces the reserved names, the
   non-null values and the copy. It cannot tell token material from any other string. The members in
-  use are safe by construction: one comes from boot configuration, the other is a URL the gateway
-  builds.
+  use are safe by construction: `missing_scopes` comes from boot configuration, and each
+  `step_up_url` is a URL the gateway builds.
 * *A member is public surface.* A client may parse it. Renaming or removing one is a breaking change
   for that client.
 * *Members do not survive serialization.* The member map is transient, so a `GatewayException`
@@ -169,6 +181,8 @@ the operator through the metric and the log, not to the caller.
   body layout (`problemBody`) and the answers that carry no member
 * `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/bff/runtime/SessionAuthenticationStage.java`
   -- `missing_scopes` and `step_up_url` on the session route's `403`
+* `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/bff/challenge/UpstreamStepUp.java` --
+  `step_up_url` on the upstream-signalled step-up `403`
 * `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/events/GatewayExceptionTest.java` -- the
   carrier's contract
 * `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/bff/runtime/SessionAuthenticationStageScopeEnforcementTest.java`

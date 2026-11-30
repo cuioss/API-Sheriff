@@ -1850,8 +1850,9 @@ public class GatewayEdgeRouteBffWiringTest {
                     () -> assertEquals("""
                             {"type":"urn:api-sheriff:problem:authorization","title":"Authorization","status":403,\
                             "missing_scopes":["orders:read"],\
-                            "step_up_url":"/auth/step-up?returnUrl=%2Fscoped%2Forders%3Ftab%3Da"}""", answer.body(),
-                            "the body names the missing scope and the step-up URL for the refused request"),
+                            "step_up_url":"/auth/step-up?returnUrl=%2Fscoped%2Forders"}""", answer.body(),
+                            "the body names the missing scope and the step-up URL for the refused path, "
+                                    + "without the request's query"),
                     () -> assertNull(answer.wwwAuthenticate(), "a session refusal carries no bearer challenge"),
                     () -> assertEquals(0, upstreamHits.get(), "the request never reaches the upstream"));
         }
