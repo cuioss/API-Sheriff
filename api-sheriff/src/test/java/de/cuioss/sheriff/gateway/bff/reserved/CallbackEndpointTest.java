@@ -1131,6 +1131,23 @@ class CallbackEndpointTest {
             assertTrue(outcome.setCookieHeaders().isEmpty(), "a refusal touches no cookie, the session's least");
         }
 
+        /**
+         * The refusal of an opener widening: the completion page with the {@code refused} outcome,
+         * carrying the clear of the consumed binding cookie and nothing else — never a session cookie.
+         */
+        private void assertOpenerRefused(CallbackOutcome outcome) {
+            assertAll("the refused completion page",
+                    () -> assertEquals(200, outcome.status(), "the opener learns of the refusal from a page"),
+                    () -> assertFalse(outcome.isRedirect(), "a refusal never redirects"),
+                    () -> assertNull(outcome.location()),
+                    () -> assertNotNull(outcome.body()),
+                    () -> assertTrue(outcome.body().contains("\"outcome\": \"refused\""), outcome.body()),
+                    () -> assertFalse(outcome.body().contains("\"outcome\": \"completed\""), outcome.body()),
+                    () -> assertEquals("text/html; charset=utf-8", outcome.headers().get("Content-Type")),
+                    () -> assertEquals(List.of(bindingCodec.toClearingSetCookieHeader()), outcome.setCookieHeaders(),
+                            "only the binding-cookie clear — the session cookie is not touched"));
+        }
+
         @Nested
         @DisplayName("IdP error on the silent attempt")
         class SilentError {
@@ -1431,7 +1448,7 @@ class CallbackEndpointTest {
                 CallbackOutcome outcome = endpoint(foreignGrant, sessionBinding)
                         .handle("code=widen-code&state=" + wideningState, requestCookies(), QUOTA_KEY, CALLBACK_AT);
 
-                assertRefused(outcome);
+                assertOpenerRefused(outcome);
                 assertEquals(live, resolveServerSession(), "the subject is re-checked; the live session is unchanged");
             }
 
@@ -1589,6 +1606,185 @@ class CallbackEndpointTest {
                 assertEquals(live, resolveServerSession(), "a narrower grant is never merged");
                 LogAsserts.assertSingleLogMessagePresent(TestLogLevel.WARN,
                         BffLogMessages.WARN.SESSION_WIDENING_REFUSED.format("scope-not-granted"));
+            }
+        }
+
+        /**
+         * Every terminal refusal of an opener widening — the step-up started for an upstream's challenge
+         * from a popup or a hidden iframe — is answered the completion page with the {@code refused}
+         * outcome, so the opener learns of it, and it leaves the live session record exactly as it was.
+         * The interaction-needed re-drive of a silent attempt is not a refusal and stays a redirect.
+         */
+        @Nested
+        @DisplayName("Opener widening refusal")
+        class OpenerRefusal {
+
+            private static final String WIDEN_QUERY = "code=widen-code&state=";
+
+            private void pendOpener(PendingAuthorizationRecord.Widening.Attempt attempt) {
+                pendWidening(SUBJECT, attempt, PendingAuthorizationRecord.Widening.Landing.OPENER,
+                        PendingAuthorizationRecord.Widening.Purpose.SCOPE);
+            }
+
+            private CallbackOutcome callbackWith(CodeExchange exchange) {
+                return endpoint(exchange, sessionBinding).handle(WIDEN_QUERY + wideningState, requestCookies(),
+                        QUOTA_KEY, CALLBACK_AT);
+            }
+
+            @ParameterizedTest(name = "{0} answers the refused page")
+            @ValueSource(strings = {"invalid_scope", "access_denied"})
+            @DisplayName("Should answer a terminal IdP error with the refused page, leaving the session unchanged")
+            void shouldSignalATerminalIdpError(String refusal) {
+                bindLive(sessionBinding);
+                pendOpener(PendingAuthorizationRecord.Widening.Attempt.SILENT);
+
+                CallbackOutcome outcome = error(refusal);
+
+                assertOpenerRefused(outcome);
+                assertTrue(wideningCalls.isEmpty(), "a refusal is never re-driven");
+                assertEquals(live, resolveServerSession(), "the live session record is unchanged");
+                LogAsserts.assertSingleLogMessagePresent(TestLogLevel.WARN,
+                        BffLogMessages.WARN.SESSION_WIDENING_REFUSED.format(refusal));
+            }
+
+            @Test
+            @DisplayName("Should keep the interaction-needed re-drive a redirect, then refuse the interactive attempt's error")
+            void shouldRedriveThenSignalTheInteractiveRefusal() {
+                bindLive(sessionBinding);
+                pendOpener(PendingAuthorizationRecord.Widening.Attempt.SILENT);
+
+                CallbackOutcome redrive = error("login_required");
+                String interactiveBinding = cookiePair(redrive.setCookieHeaders().getFirst());
+                String interactiveState = wideningCalls.getFirst().context().state();
+                CallbackOutcome second = endpoint.handle("error=login_required&state=" + interactiveState,
+                        interactiveBinding + "; " + sessionCookie, QUOTA_KEY, CALLBACK_AT);
+
+                assertEquals(302, redrive.status(), "a popup carries the user on to the interactive attempt");
+                assertEquals(WIDENING_AUTHORIZATION_URL, redrive.location());
+                assertOpenerRefused(second);
+                assertEquals(1, wideningCalls.size(), "the interactive attempt is never re-driven");
+                assertEquals(live, resolveServerSession(), "the live session record is unchanged");
+            }
+
+            @Test
+            @DisplayName("Should answer a failed code exchange with the refused page, leaving the session unchanged")
+            void shouldSignalAFailedExchange() {
+                bindLive(sessionBinding);
+                pendOpener(PendingAuthorizationRecord.Widening.Attempt.SILENT);
+                CodeExchange failing = (context, params) -> {
+                    throw new ClientProtocolException("token endpoint rejected the code");
+                };
+
+                CallbackOutcome outcome = callbackWith(failing);
+
+                assertOpenerRefused(outcome);
+                assertEquals(live, resolveServerSession(), "the live session record is unchanged");
+            }
+
+            @Test
+            @DisplayName("Should answer validated tokens without a subject with the refused page")
+            void shouldSignalASubjectlessGrant() {
+                bindLive(sessionBinding);
+                pendOpener(PendingAuthorizationRecord.Widening.Attempt.SILENT);
+                AuthorizationCodeFlow.AuthenticationResult subjectless = new AuthorizationCodeFlow.AuthenticationResult(
+                        new AccessTokenContent(new HashMap<>(), WIDENED_ACCESS_TOKEN),
+                        new IdTokenContent(new HashMap<>(), WIDENED_ID_TOKEN), WIDENED_REFRESH_TOKEN);
+
+                CallbackOutcome outcome = callbackWith((context, params) -> subjectless);
+
+                assertOpenerRefused(outcome);
+                assertEquals(live, resolveServerSession(), "the live session record is unchanged");
+            }
+
+            @Test
+            @DisplayName("Should answer a grant for another subject with the refused page, leaving the session unchanged")
+            void shouldSignalASubjectMismatch() {
+                bindLive(sessionBinding);
+                pendOpener(PendingAuthorizationRecord.Widening.Attempt.SILENT);
+
+                CallbackOutcome outcome = callbackWith(
+                        grant(OTHER_SUBJECT, ClaimValue.forPlainString("openid profile orders:read")));
+
+                assertOpenerRefused(outcome);
+                assertEquals(live, resolveServerSession(), "a session is never swapped to another identity");
+                LogAsserts.assertSingleLogMessagePresent(TestLogLevel.WARN,
+                        BffLogMessages.WARN.SESSION_WIDENING_IDENTITY_MISMATCH.format());
+            }
+
+            @Test
+            @DisplayName("Should answer a callback without a live session with the refused page")
+            void shouldSignalAMissingLiveSession() {
+                pendOpener(PendingAuthorizationRecord.Widening.Attempt.SILENT);
+
+                CallbackOutcome outcome = endpoint(fullGrant(), sessionBinding)
+                        .handle(WIDEN_QUERY + wideningState, wideningBindingCookie, QUOTA_KEY, CALLBACK_AT);
+
+                assertOpenerRefused(outcome);
+                assertEquals(0, sessionStore.size(), "no session is created by a refused widening");
+            }
+
+            @Test
+            @DisplayName("Should answer a grant still lacking a sought scope with the refused page, leaving the session unchanged")
+            void shouldSignalAGrantLackingTheScope() {
+                bindLive(sessionBinding);
+                pendOpener(PendingAuthorizationRecord.Widening.Attempt.SILENT);
+
+                CallbackOutcome outcome = callbackWith(grant(SUBJECT, ClaimValue.forPlainString("openid profile")));
+
+                assertOpenerRefused(outcome);
+                assertTrue(wideningCalls.isEmpty(), "the browser is not sent round the widening again");
+                assertEquals(live, resolveServerSession(), "a narrower grant is never merged");
+                LogAsserts.assertSingleLogMessagePresent(TestLogLevel.WARN,
+                        BffLogMessages.WARN.SESSION_WIDENING_REFUSED.format("scope-not-granted"));
+            }
+
+            @Test
+            @DisplayName("Should answer a session terminated before the write with the refused page, leaving it gone")
+            void shouldSignalATerminatedSession() {
+                bindLive(sessionBinding);
+                pendOpener(PendingAuthorizationRecord.Widening.Attempt.SILENT);
+                TerminatingAfterResolve interleaved = new TerminatingAfterResolve(sessionBinding,
+                        SessionBinding::destroy);
+
+                CallbackOutcome outcome = endpoint(fullGrant(), interleaved)
+                        .handle(WIDEN_QUERY + wideningState, requestCookies(), QUOTA_KEY, CALLBACK_AT);
+
+                assertOpenerRefused(outcome);
+                assertAll("the merge does not bring the session back",
+                        () -> assertEquals(1, interleaved.terminationsRun()),
+                        () -> assertTrue(sessionBinding.resolve(sessionCookie, CALLBACK_AT).isEmpty()),
+                        () -> assertEquals(0, sessionStore.size(), "the merge stored nothing"));
+                LogAsserts.assertSingleLogMessagePresent(TestLogLevel.WARN,
+                        BffLogMessages.WARN.SESSION_WIDENING_REFUSED.format("session-terminated"));
+            }
+
+            @Test
+            @DisplayName("Should leave a cookie-mode session byte-identical when an opener widening is refused")
+            void shouldLeaveACookieModeSessionUnchanged() {
+                SessionBinding cookieBinding = cookieBinding();
+                bindLive(cookieBinding);
+                pendOpener(PendingAuthorizationRecord.Widening.Attempt.SILENT);
+
+                CallbackOutcome outcome = endpoint(
+                        grant(OTHER_SUBJECT, ClaimValue.forPlainString("openid profile orders:read")), cookieBinding)
+                        .handle(WIDEN_QUERY + wideningState, requestCookies(), QUOTA_KEY, CALLBACK_AT);
+
+                assertOpenerRefused(outcome);
+                assertEquals(live, cookieBinding.resolve(sessionCookie, CALLBACK_AT).orElseThrow(),
+                        "no re-sealed cookie is issued, so the browser's session is the one it had");
+            }
+
+            @Test
+            @DisplayName("Should answer a navigation widening's same refusal with the bare 403 (matched control)")
+            void shouldKeepTheBare403ForANavigationWidening() {
+                bindLive(sessionBinding);
+                pendWidening(SUBJECT, PendingAuthorizationRecord.Widening.Attempt.SILENT);
+
+                CallbackOutcome outcome = callbackWith(
+                        grant(OTHER_SUBJECT, ClaimValue.forPlainString("openid profile orders:read")));
+
+                assertRefused(outcome);
+                assertNull(outcome.body(), "only the opener landing is answered with the page");
             }
         }
 

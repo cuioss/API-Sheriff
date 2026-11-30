@@ -34,6 +34,8 @@ import de.cuioss.sheriff.gateway.bff.pending.PendingAuthorizationRecord.Widening
 import de.cuioss.sheriff.gateway.bff.refresh.StepUpCoordinator;
 import de.cuioss.sheriff.gateway.bff.session.SessionBinding;
 import de.cuioss.sheriff.gateway.bff.session.SessionRecord;
+import de.cuioss.sheriff.gateway.events.EventType;
+import de.cuioss.sheriff.gateway.events.GatewayException;
 import de.cuioss.sheriff.token.client.flow.StepUpChallengeParser.StepUpChallenge;
 import de.cuioss.tools.logging.CuiLogger;
 import org.jspecify.annotations.Nullable;
@@ -115,8 +117,14 @@ import org.jspecify.annotations.Nullable;
  *       session rather than replacing it. A challenge the session already satisfies needs no re-drive
  *       and is answered the completion page with the {@code completed} outcome.</li>
  * </ul>
- * A refused push and a saturated pending store propagate out of {@link #handleUpstream} exactly as they
- * do out of {@link #handle}. Nothing the trigger logs carries the scope text, the authentication context,
+ * <strong>A refused push is signalled to the opener.</strong> When the identity provider refuses the
+ * pushed request — a {@code 400 invalid_request} for a scope it does not know or has not assigned to the
+ * client, or any other failure of the push — the {@code 502} refusal of
+ * {@link de.cuioss.sheriff.gateway.bff.login.ScopedEngineFlows} (recorded {@code ApiSheriff-132} by its
+ * latch) is not propagated: the trigger answers the completion page with the {@code refused} outcome. The
+ * push precedes the pending store, so no pending record exists, no cookie is set and the live session is
+ * left as it was. A saturated pending store still propagates out of {@link #handleUpstream} exactly as it
+ * does out of {@link #handle}. Nothing the trigger logs carries the scope text, the authentication context,
  * a cookie, a token or a session id.
  * <p>
  * The endpoint is framework-agnostic (raw query parameters, a raw {@code Cookie} header and the
@@ -250,14 +258,12 @@ public final class StepUpEndpoint {
      * @param now           the reference instant (session-resolution TTL anchor and the pending record's
      *                      TTL anchor)
      * @return the completion page with the {@code refused} outcome when the proof, the live session or a
-     *         readable parameter set is missing; the completion page with the {@code completed} outcome
-     *         when the session already satisfies the authentication context; otherwise a {@code 302} to the
-     *         identity provider carrying the binding {@code Set-Cookie}
-     * @throws de.cuioss.sheriff.gateway.events.GatewayException with
-     *                                                           {@code PENDING_AUTHORIZATION_SATURATED}
-     *                                                           when the pending store is full of live
-     *                                                           records, or with the {@code 502} refusal
-     *                                                           of a failed push
+     *         readable parameter set is missing, or when the identity provider refuses the pushed request;
+     *         the completion page with the {@code completed} outcome when the session already satisfies the
+     *         authentication context; otherwise a {@code 302} to the identity provider carrying the binding
+     *         {@code Set-Cookie}
+     * @throws GatewayException with {@code PENDING_AUTHORIZATION_SATURATED} when the pending store is full
+     *                          of live records
      */
     public StepUpOutcome handleUpstream(UpstreamTrigger trigger, @Nullable String origin,
             CsrfDefence.FetchMetadata fetchMetadata, @Nullable String cookieHeader, String quotaKey, Instant now) {
@@ -276,8 +282,26 @@ public final class StepUpEndpoint {
             LOGGER.debug("upstream-signalled step-up without a live session — refused, no IdP redirect");
             return refused();
         }
-        SessionRecord live = session.get();
-        return switch (challengeOf(trigger)) {
+        try {
+            return start(session.get(), challengeOf(trigger), quotaKey, now);
+        } catch (GatewayException failure) {
+            if (failure.getEventType() != EventType.UPSTREAM_ERROR) {
+                throw failure;
+            }
+            // The push precedes the pending store: nothing was stored, no cookie minted, the session untouched.
+            LOGGER.debug("upstream-signalled step-up push refused by the identity provider — refused");
+            return refused();
+        }
+    }
+
+    /**
+     * Starts the widening or the RFC 9470 re-drive the read challenge names, or refuses an unreadable one.
+     * A refused push propagates as the {@code 502} {@link EventType#UPSTREAM_ERROR} refusal for
+     * {@link #handleUpstream} to answer.
+     */
+    private StepUpOutcome start(SessionRecord live, UpstreamChallenge challengeRead, String quotaKey,
+            Instant now) {
+        return switch (challengeRead) {
             case UpstreamChallenge.InsufficientScope(Set<String> scopes) -> {
                 LoginRedirect widening = sessionWidening.initiate(live, null, scopes, Widening.Attempt.SILENT,
                         Widening.Landing.OPENER, quotaKey, now);

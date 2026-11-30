@@ -116,6 +116,11 @@ class StepUpEndpointTest {
     private CsrfDefence stepUpDefence;
     /** Whether the step-up coordinator's silent-satisfaction seam reports the challenge as already met. */
     private boolean alreadySatisfied;
+    /**
+     * Whether the widening and step-up authorization seams refuse the push, as the identity provider's
+     * {@code 400 invalid_request} for an unknown or unassigned scope surfaces through the runtime.
+     */
+    private boolean pushRefused;
     private List<StepUpChallenge> stepUpInitiations;
     private StepUpCoordinator stepUpCoordinator;
     private StepUpCompletionPage completionPage;
@@ -130,8 +135,12 @@ class StepUpEndpointTest {
         AuthorizationCodeFlow.AuthorizationRedirect redirect =
                 new AuthorizationCodeFlow.AuthorizationRedirect(AUTHORIZATION_URL, flowContext);
         seamCalls = new ArrayList<>();
+        pushRefused = false;
         sessionWidening = new SessionWidening((scopes, silent) -> {
             seamCalls.add(new SeamCall(scopes, silent));
+            if (pushRefused) {
+                throw pushRefusal();
+            }
             return redirect;
         }, pendingStore, bindingCodec, GATEWAY_ORIGIN, CONFIGURED_DEFAULT, Clock.fixed(T0, ZoneOffset.UTC));
         // The idle timeout equals the absolute lifetime, so it is not in play in these cases.
@@ -146,12 +155,28 @@ class StepUpEndpointTest {
                 (session, challenge, now) -> alreadySatisfied ? Optional.of(session) : Optional.empty(),
                 challenge -> {
                     stepUpInitiations.add(challenge);
+                    if (pushRefused) {
+                        throw pushRefusal();
+                    }
                     return new StepUpHandler.StepUpRequest(STEP_UP_AUTHORIZATION_URL,
                             FlowContext.create(GATEWAY_ORIGIN + "/auth/callback"));
                 }, pendingStore, bindingCodec, CONFIGURED_DEFAULT, OIDC_SCOPES, Clock.fixed(T0, ZoneOffset.UTC));
         completionPage = new StepUpCompletionPage(GATEWAY_ORIGIN);
         endpoint = new StepUpEndpoint(sessionWidening, sessionBinding, returnTargetScopes(), GATEWAY_ORIGIN,
                 CONFIGURED_DEFAULT, stepUpDefence, stepUpCoordinator, completionPage);
+    }
+
+    /**
+     * The {@code 502} refusal the runtime's push seam raises for a pushed request the identity provider
+     * refused — the shape of {@code ScopedEngineFlows}' refusal, whose message names the reason only.
+     */
+    private static GatewayException pushRefusal() {
+        return new GatewayException(EventType.UPSTREAM_ERROR, "Pushed authorization request refused (push-failed)");
+    }
+
+    /** The session record the cookie resolves now — the snapshot a refusal must leave unchanged. */
+    private SessionRecord liveSession(String cookie) {
+        return sessionBinding.resolve(cookie, T0).orElseThrow();
     }
 
     /** A route table with one {@code require: session} route under {@code /dashboard}. */
@@ -475,6 +500,11 @@ class StepUpEndpointTest {
                     () -> assertEquals(0, pendingStore.size(), "no pending record"));
         }
 
+        private void assertRefusedLeavingSession(StepUpOutcome outcome, String cookie, SessionRecord before) {
+            assertRefused(outcome);
+            assertEquals(before, liveSession(cookie), "the live session record is left exactly as it was");
+        }
+
         private void assertCompletionPage(StepUpOutcome outcome, String literal) {
             assertAll("the completion page",
                     () -> assertEquals(200, outcome.status()),
@@ -491,22 +521,24 @@ class StepUpEndpointTest {
         @DisplayName("Should refuse without a same-origin navigation proof, even with a live session")
         void shouldRefuseWithoutProof() {
             String cookie = liveSessionCookie(OIDC_SCOPES);
+            SessionRecord before = liveSession(cookie);
 
             StepUpOutcome outcome = upstream(new UpstreamTrigger(DEMANDED, null, null),
                     new CsrfDefence.FetchMetadata("cross-site", "navigate", "iframe", null), cookie);
 
-            assertRefused(outcome);
+            assertRefusedLeavingSession(outcome, cookie, before);
         }
 
         @Test
         @DisplayName("Should refuse a speculative load, even with a live session")
         void shouldRefuseASpeculativeLoad() {
             String cookie = liveSessionCookie(OIDC_SCOPES);
+            SessionRecord before = liveSession(cookie);
 
             StepUpOutcome outcome = upstream(new UpstreamTrigger(DEMANDED, null, null),
                     new CsrfDefence.FetchMetadata("same-origin", "navigate", "document", "prefetch"), cookie);
 
-            assertRefused(outcome);
+            assertRefusedLeavingSession(outcome, cookie, before);
         }
 
         @Test
@@ -523,32 +555,35 @@ class StepUpEndpointTest {
         @DisplayName("Should refuse a scope outside the scope-token grammar or the token bound")
         void shouldRefuseAnUnreadableScope(String scope) {
             String cookie = liveSessionCookie(OIDC_SCOPES);
+            SessionRecord before = liveSession(cookie);
 
             StepUpOutcome outcome = upstream(new UpstreamTrigger(scope, null, null), IFRAME_NAVIGATION, cookie);
 
-            assertRefused(outcome);
+            assertRefusedLeavingSession(outcome, cookie, before);
         }
 
         @Test
         @DisplayName("Should refuse a scope token longer than the length bound")
         void shouldRefuseAnOverlongScopeToken() {
             String cookie = liveSessionCookie(OIDC_SCOPES);
+            SessionRecord before = liveSession(cookie);
             String overlong = "s".repeat(129);
 
             StepUpOutcome outcome = upstream(new UpstreamTrigger(overlong, null, null), IFRAME_NAVIGATION, cookie);
 
-            assertRefused(outcome);
+            assertRefusedLeavingSession(outcome, cookie, before);
         }
 
         @Test
         @DisplayName("Should refuse a request naming both a scope and an authentication context")
         void shouldRefuseBothKinds() {
             String cookie = liveSessionCookie(OIDC_SCOPES);
+            SessionRecord before = liveSession(cookie);
 
             StepUpOutcome outcome = upstream(new UpstreamTrigger(DEMANDED, "urn:example:gold", null),
                     IFRAME_NAVIGATION, cookie);
 
-            assertRefused(outcome);
+            assertRefusedLeavingSession(outcome, cookie, before);
         }
 
         @ParameterizedTest(name = "max_age \"{0}\" is refused")
@@ -556,10 +591,59 @@ class StepUpEndpointTest {
         @DisplayName("Should refuse a max_age that is not a plain decimal of at most nine digits")
         void shouldRefuseAnUnreadableMaxAge(String maxAge) {
             String cookie = liveSessionCookie(OIDC_SCOPES);
+            SessionRecord before = liveSession(cookie);
 
             StepUpOutcome outcome = upstream(new UpstreamTrigger(null, null, maxAge), IFRAME_NAVIGATION, cookie);
 
-            assertRefused(outcome);
+            assertRefusedLeavingSession(outcome, cookie, before);
+        }
+
+        @Test
+        @DisplayName("Should answer the refused page when the identity provider refuses the scope widening push")
+        void shouldSignalARefusedWideningPush() {
+            String cookie = liveSessionCookie(OIDC_SCOPES);
+            SessionRecord before = liveSession(cookie);
+            pushRefused = true;
+
+            StepUpOutcome outcome = upstream(new UpstreamTrigger(DEMANDED, null, null), IFRAME_NAVIGATION, cookie);
+
+            assertCompletionPage(outcome, "refused");
+            assertAll("a refused push starts nothing and changes nothing",
+                    () -> assertEquals(1, seamCalls.size(), "the push was attempted once"),
+                    () -> assertTrue(outcome.setCookieHeaders().isEmpty(), "no Set-Cookie"),
+                    () -> assertEquals(0, pendingStore.size(), "the push precedes the store: no pending record"),
+                    () -> assertEquals(before, liveSession(cookie), "the live session record is unchanged"));
+        }
+
+        @Test
+        @DisplayName("Should answer the refused page when the identity provider refuses the step-up push")
+        void shouldSignalARefusedStepUpPush() {
+            String cookie = liveSessionCookie(OIDC_SCOPES);
+            SessionRecord before = liveSession(cookie);
+            pushRefused = true;
+
+            StepUpOutcome outcome = upstream(new UpstreamTrigger(null, "urn:example:gold", "300"), IFRAME_NAVIGATION,
+                    cookie);
+
+            assertCompletionPage(outcome, "refused");
+            assertAll("a refused push starts nothing and changes nothing",
+                    () -> assertEquals(1, stepUpInitiations.size(), "the push was attempted once"),
+                    () -> assertTrue(outcome.setCookieHeaders().isEmpty(), "no Set-Cookie"),
+                    () -> assertEquals(0, pendingStore.size(), "the push precedes the store: no pending record"),
+                    () -> assertEquals(before, liveSession(cookie), "the live session record is unchanged"));
+        }
+
+        @Test
+        @DisplayName("Should still propagate a refused route-trigger push — only the upstream trigger signals the opener")
+        void shouldPropagateARefusedRouteTriggerPush() {
+            String cookie = liveSessionCookie(OIDC_SCOPES);
+            pushRefused = true;
+
+            GatewayException thrown = assertThrows(GatewayException.class,
+                    () -> endpoint.handle("/dashboard", cookie, QUOTA_KEY, T0));
+
+            assertEquals(EventType.UPSTREAM_ERROR, thrown.getEventType());
+            assertEquals(0, pendingStore.size(), "no pending record");
         }
 
         @Test

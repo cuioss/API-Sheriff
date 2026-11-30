@@ -186,6 +186,18 @@ import org.jspecify.annotations.Nullable;
  * with the {@code completed} outcome instead, a {@code 200} carrying the same cookies the redirect would
  * have carried; it never redirects to the API URL the upstream refused.
  * <p>
+ * <strong>An opener learns of a refusal too.</strong> Every terminal refusal of an
+ * {@link PendingAuthorizationRecord.Widening.Landing#OPENER OPENER} widening — an IdP error the widening
+ * does not re-drive ({@code invalid_scope}, {@code access_denied}, an interaction-needed error on the
+ * interactive attempt, …), a failed code exchange or token validation, validated tokens without a subject,
+ * a subject mismatch, a callback without a live session, a grant still lacking a sought scope, a session
+ * terminated before the write — is answered the completion page with the {@code refused} outcome, a
+ * {@code 200} carrying only the clear of the consumed binding cookie, instead of the bare {@code 400} /
+ * {@code 403} a {@code NAVIGATION} widening gets. It is the same refusal: nothing is written, the live
+ * session stays exactly as it was, and the WARN records below are emitted unchanged. The interaction-needed
+ * re-drive of a silent attempt is not a refusal and stays a {@code 302}, so a popup carries the user on to
+ * the interactive attempt. A merge the binding cannot hold stays the {@code 500} of a failed write.
+ * <p>
  * <strong>An RFC 9470 step-up merges like a widening.</strong> A widening record of purpose
  * {@link PendingAuthorizationRecord.Widening.Purpose#AUTHENTICATION AUTHENTICATION} is the re-drive of the
  * step-up coordinator. Its callback is checked and merged exactly as a scope widening is — the same
@@ -321,8 +333,10 @@ public final class CallbackEndpoint {
      * @param quotaKey     the callback request's quota key, the key the pending record of an
      *                     interactive widening re-drive is counted under
      * @param now         the reference instant (TTL anchor for pending resolution and session expiry)
-     * @return the redirect outcome on success or on the interactive re-drive of a silent widening, a
-     *         {@code 400}/{@code 403} error outcome when the callback is rejected or a widening is
+     * @return the redirect outcome on success or on the interactive re-drive of a silent widening, the
+     *         completion page on the success or the terminal refusal of an
+     *         {@link PendingAuthorizationRecord.Widening.Landing#OPENER OPENER} widening, a
+     *         {@code 400}/{@code 403} error outcome when the callback is rejected or any other widening is
      *         refused, or a {@code 500} error outcome when the validated session could not be bound
      *         or persisted (e.g. the sealed cookie-mode value exceeds the cookie-size budget)
      * @throws de.cuioss.sheriff.gateway.events.GatewayException with
@@ -379,7 +393,7 @@ public final class CallbackEndpoint {
             result = codeExchange.exchange(pending.flowContext(), params);
         } catch (TokenSheriffException engineFailure) {
             LOGGER.debug(engineFailure, "OIDC callback code exchange / token validation failed");
-            return CallbackOutcome.error(BAD_REQUEST);
+            return refuse(pending.widening(), BAD_REQUEST);
         }
         PendingAuthorizationRecord.Widening widening = pending.widening();
         return widening == null ? completeLogin(result, pending, cookieHeader, now)
@@ -408,15 +422,34 @@ public final class CallbackEndpoint {
             return CallbackOutcome.redirect(redrive.authorizationUrl(), redrive.setCookieHeaders());
         }
         LOGGER.warn(BffLogMessages.WARN.SESSION_WIDENING_REFUSED, reason);
-        return CallbackOutcome.error(FORBIDDEN);
+        return refuse(widening, FORBIDDEN);
+    }
+
+    /**
+     * The terminal refusal of a callback, which leaves the live session untouched: for an
+     * {@link PendingAuthorizationRecord.Widening.Landing#OPENER OPENER} widening the completion page with
+     * the {@code refused} outcome, carrying only the clear of the consumed binding cookie; for a login and
+     * a {@link PendingAuthorizationRecord.Widening.Landing#NAVIGATION NAVIGATION} widening the bare error
+     * status.
+     *
+     * @param widening the pending record's widening, {@code null} for a login
+     * @param status   the error status a record without the opener landing is answered with
+     */
+    private CallbackOutcome refuse(PendingAuthorizationRecord.@Nullable Widening widening, int status) {
+        if (widening != null && widening.landing() == PendingAuthorizationRecord.Widening.Landing.OPENER) {
+            return CallbackOutcome.page(completionPage.render(StepUpCompletionPage.Outcome.REFUSED),
+                    List.of(bindingCookieCodec.toClearingSetCookieHeader()));
+        }
+        return CallbackOutcome.error(status);
     }
 
     /**
      * Merges a successful widening grant into the live session the request carries, after checking
      * that it is the same identity and that the grant carries the scopes the widening sought. The
      * merge is written through the binding's re-issuing updating write, so a session the binding
-     * reports gone at that point is refused {@code 403} instead of being created anew, and the cookies
-     * that write produced are the ones the redirect carries.
+     * reports gone at that point is refused instead of being created anew, and the cookies that write
+     * produced are the ones the redirect or the completion page carries. Every refusal goes through
+     * {@link #refuse}, so an opener widening learns of it from the completion page.
      */
     private CallbackOutcome completeWidening(AuthorizationCodeFlow.AuthenticationResult result,
             PendingAuthorizationRecord pending, PendingAuthorizationRecord.Widening widening,
@@ -426,18 +459,18 @@ public final class CallbackEndpoint {
         Optional<String> subject = idToken.getSubject().or(accessToken::getSubject);
         if (subject.isEmpty()) {
             LOGGER.debug("OIDC widening callback validated tokens carried no subject — rejected");
-            return CallbackOutcome.error(BAD_REQUEST);
+            return refuse(widening, BAD_REQUEST);
         }
         Optional<SessionRecord> resolvedLive = sessionBinding.resolve(cookieHeader, now);
         if (resolvedLive.isEmpty()) {
             LOGGER.debug("OIDC widening callback carried no live session — rejected");
-            return CallbackOutcome.error(FORBIDDEN);
+            return refuse(widening, FORBIDDEN);
         }
         SessionRecord live = resolvedLive.get();
         // The identity is re-checked on the resolved record, never taken from the pending record alone.
         if (!live.sub().equals(subject.get()) || !live.sub().equals(widening.sub())) {
             LOGGER.warn(BffLogMessages.WARN.SESSION_WIDENING_IDENTITY_MISMATCH);
-            return CallbackOutcome.error(FORBIDDEN);
+            return refuse(widening, FORBIDDEN);
         }
 
         Set<String> granted = activeScopes(accessToken, pending);
@@ -447,7 +480,7 @@ public final class CallbackEndpoint {
             // A narrower grant merged into the session would leave the route's scope missing and send
             // the browser round the widening again — refuse instead, the session unchanged.
             LOGGER.warn(BffLogMessages.WARN.SESSION_WIDENING_REFUSED, REASON_SCOPE_NOT_GRANTED);
-            return CallbackOutcome.error(FORBIDDEN);
+            return refuse(widening, FORBIDDEN);
         }
         // The merged tokens belong to the identity-provider session that answered this widening, so the
         // session is indexed under that session's sid; an ID token carrying none leaves its own in place.
@@ -487,7 +520,7 @@ public final class CallbackEndpoint {
             // a back-channel logout). Nothing was written, so it stays terminated; the answer is the
             // one a callback without a live session gets, and the grant's tokens are dropped unstored.
             LOGGER.warn(BffLogMessages.WARN.SESSION_WIDENING_REFUSED, REASON_SESSION_TERMINATED);
-            return CallbackOutcome.error(FORBIDDEN);
+            return refuse(widening, FORBIDDEN);
         }
 
         Set<String> added = new TreeSet<>(granted);
