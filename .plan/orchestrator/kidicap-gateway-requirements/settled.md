@@ -787,3 +787,43 @@ stays in `epic.md`. These three bullets record the first cut and why it was made
   `GatewayExceptionMapper` was already fixed by `0c0680b3`; the race in PLAN-33 D5 involves the
   widening/step-up landing, not login (login mints a new session id). Alternative considered: one
   large plan covering both; rejected because PLAN-34 cannot start before a TokenSheriff release.
+
+## PLAN-35 analyze, PLAN-20 re-ground, cleanup and land of 2026-11-27
+
+- 2026-11-27 — **`analyze`, `cleanup` (settled included) and `land` (operator: "analyze, cleanup (handle settled as well) and land").** **Analyze:** PLAN-35 landed (#665, `3e530b3e`,
+  merge verified through the CI abstraction) and was reconciled: one inbox landing drained (incomplete at three `unknown` keys, folded into the routed landing-gap entry), one read-only
+  three-layer leaf with the key points re-read by the orchestrator, no blocker (six minor layer-3, three layer-2, three layer-1 findings, all unstaged leads), row `shipped`, stamped `665`,
+  `landings/PLAN-35.md`. Ten of ten live deliverables done; the landing's 11 counts one outline-added item for the dropped D10. **Not verifiable here:** the post-merge Maven Build and Integration
+  Tests on `3e530b3e` (the CI abstraction cannot read push runs on `main`, routed as message 024). Two Open Defects were retired on positive account (the PLAN-16 `Vary: Accept` half, the PLAN-22
+  relay cleanups) and two gaps of the PLAN-21 residue closed. **Cleanup:** PLAN-20, the only staged spec, was re-grounded at `3e530b3e` (7 verdicts persisted, all unchanged, anchors and ordinals
+  corrected, `ConfigValidator` and ADR-0085 added to its surface, verified by membership); no duplication, no Done-when finding, 0 blocking. **Settled relocation** (operator-instructed): four
+  Decisions entries moved verbatim to `settled.md` (the 2026-11-25 analyze/cleanup/land, the 2026-11-24 routed-out messages, the second 2026-11-23 handle-open pass, the 2026-11-12 WS-05 staging);
+  compaction ok, 34 pointers. **Next free ids at `3e530b3e`:** ADR 0086, WARN 155.
+
+## Distribution of the open backlog over the remaining plans (2026-11-25)
+
+- 2026-11-25 — **`cleanup`: the open backlog is distributed over the remaining plans (operator: "distribute the open aspects /
+  leftover sensibly over the remaining plans").** Three owners, by surface. **PLAN-34 (running, in finalize, PR #663): nothing
+  added, the running-row exclusion holds.** **PLAN-20 (staged, held): four carries, no new deliverable** (it is already at eight
+  past the ~6 split guard; each is dropped at outline if refuted): the reserved-path canonical-form boot check for callback,
+  logout, logout-return and back-channel-logout plus the duplicate-reserved-path rule (into D1's `ReservedPathRules` edit), the
+  cookie-size re-measure (into D8, two surface entries added), the 0.2.4 default-path residual and the PLAN-33 L3-4/L3-5
+  refresh-versus-widening leads plus the PLAN-23 superseded-refresh-token item (outline questions, not deliverables).
+  **PLAN-35 `fix-pass-bff-edge-jwks-hygiene` (WS-01, NEW, staged): the DUE FIX PLAN, eleven deliverables**, under the operator's
+  12-deliverable authorisation (memory `plan-size-12-deliverables`: aggregate into few large plans; this overrides the ~6 guard,
+  and the rationale is recorded here as the guard asks). Map: D1 `Vary: Accept`; D2 WebSocket relay cleanups; D3 per-reason
+  `ApiSheriff-147` WARN plus the cookie-mode replay decision; D4 PLAN-26 layer-2 pass plus `destroyIfCurrent` test; D5
+  pending-store fairness ADR plus eviction signal; D6 retry-gap wording (operator picks soften or `.jitter(0)` at outline); D7
+  PLAN-28 config leftovers; D8 the five held `RetryingJwksLoader` fixes; D9 PLAN-33 JWKS findings L3-1..L3-3; D10 logout-verifier
+  WARN reason (PLAN-33 L2-1); D11 hygiene sweep (`@since`, doc lag, raw-value echo), run last. **Sequencing: PLAN-35 is emitted
+  after PLAN-34 merges** (D7 to D10 are written against files PLAN-34 rewrites and are dropped, not re-implemented, where it
+  deleted the code), and after PLAN-20 unless the `next` gate reads the overlap as acceptable (shared: `BffLogMessages`,
+  `SessionBinding`, `doc/LogMessages.adoc`, `doc/security-threat-model.adoc`, `doc/user/bff-session.adoc`). **Left open as
+  decisions, owned by no plan** (the operator's answers did not decide them): the access log, the PLAN-23 scope-fallback item,
+  the login-initiation rate limiter, `authorize` before the store, the TokenSheriff separation audit's TS-first remainder, the
+  Sonar `architecture enrich insight` call, the PLAN-26 wall-clock figure, the PLAN-18 red run. **Staging acts were the
+  operator's wording and are recorded as such; the specs are staged, nothing is emitted.** Claims in PLAN-35 that were not
+  re-read this run are labelled HYPOTHESIS with their last-read date; three were re-read at `b236bf06` (`pongHandler`
+  :531, the single `revocationFailureReported` latch, the "100 ms apart" wording). **Cleanup A1 re-ground of PLAN-20 stays
+  DEFERRED** until PLAN-34 merges (it shares 36 files and rewrites the claimed surface; PLAN-34 itself is `running` and excluded).
+  **Phase B relocation judgement deferred** (no settled-versus-live confirmation asked this pass; a deferred relocation is safe).

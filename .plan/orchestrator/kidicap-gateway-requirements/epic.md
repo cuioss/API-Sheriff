@@ -198,15 +198,8 @@ decision.
 
 ## Decisions
 
-- 2026-11-27 — **`analyze`, `cleanup` (settled included) and `land` (operator: "analyze, cleanup (handle settled as well) and land").** **Analyze:** PLAN-35 landed (#665, `3e530b3e`,
-  merge verified through the CI abstraction) and was reconciled: one inbox landing drained (incomplete at three `unknown` keys, folded into the routed landing-gap entry), one read-only
-  three-layer leaf with the key points re-read by the orchestrator, no blocker (six minor layer-3, three layer-2, three layer-1 findings, all unstaged leads), row `shipped`, stamped `665`,
-  `landings/PLAN-35.md`. Ten of ten live deliverables done; the landing's 11 counts one outline-added item for the dropped D10. **Not verifiable here:** the post-merge Maven Build and Integration
-  Tests on `3e530b3e` (the CI abstraction cannot read push runs on `main`, routed as message 024). Two Open Defects were retired on positive account (the PLAN-16 `Vary: Accept` half, the PLAN-22
-  relay cleanups) and two gaps of the PLAN-21 residue closed. **Cleanup:** PLAN-20, the only staged spec, was re-grounded at `3e530b3e` (7 verdicts persisted, all unchanged, anchors and ordinals
-  corrected, `ConfigValidator` and ADR-0085 added to its surface, verified by membership); no duplication, no Done-when finding, 0 blocking. **Settled relocation** (operator-instructed): four
-  Decisions entries moved verbatim to `settled.md` (the 2026-11-25 analyze/cleanup/land, the 2026-11-24 routed-out messages, the second 2026-11-23 handle-open pass, the 2026-11-12 WS-05 staging);
-  compaction ok, 34 pointers. **Next free ids at `3e530b3e`:** ADR 0086, WARN 155.
+> ↪ Relocated to `settled.md` § "PLAN-35 analyze, PLAN-20 re-ground, cleanup and land of 2026-11-27" — PLAN-35 shipped (#665) and reconciled, the pass is landed (#672); its next-free-id statements are superseded by the anchor
+- 2026-11-30 — **`cleanup` (settled included) and `handle-open` (operator: "make a full cleanup now (including settled) and handle-open").** **Cleanup:** corpus clean (23 rows, 23 specs, no staged spec to re-ground, PLAN-20 running and excluded, the one cross-check match is the running plan against its own spec); two more Decisions entries moved verbatim to `settled.md` (36 pointers resolve). **`handle-open` (threshold 90, 38 items, 35 already carried a decision):** the PLAN-31 findings defect was RETIRED by the orchestrator at confidence 92 on positive account (L3-3 and L3-4 fixed in `RetryingJwksLoader`, the layer-2 tests rebuilt, L3-1 stays accepted). **Operator, item 4:** the four PLAN-26 logout defects are retired (L3-1 fixed, L3-2 accepted in ADR-0080, L3-3 and L3-4 accepted in writing); the PLAN-26 layer-2 residue stays open with its unverified remainder added to the fix plan's scope. **Operator, item 3:** the superseded-refresh-token audit item is accepted in writing (threat model :4183-4196); the PLAN-23 audit entry is retired, with the scope fallback retired by the orchestrator and the duplicate-reserved-path rule carried by PLAN-20 D1. **Operator, item 2:** PLAN-21's leftover gaps are settled: the PAR push before the store is accepted as a documented residual and the login rate limiter is deferred as a feature outside this epic; the entry is retired. **Operator, item 1:** a fix plan is due for the PLAN-34 and PLAN-35 backlog (about 13 items) plus the approved cleanup, sequenced after PLAN-20; it SUPERSEDES the 2026-11-27 routing of the PLAN-34 fixes onto PLAN-20, which is impossible while PLAN-20 runs. Follow-up named, not staged. Remaining items are presented one per turn.
 - 2026-11-27 — **`handle-open` (threshold 90, knob; 41 items, 31 already decided or accepted, 10 open).** **Item 1 (operator, proposal 1):** PLAN-34's six
   fixes (three test gaps, the doc-drift bundle, the ADR-0063 D6-drop reason, the "foreign issuer" wording) are routed onto PLAN-20 by the standing
   fix-routing rule; follow-up named, NOT staged (written into PLAN-20's spec at its re-ground after PLAN-35 merges, grouped to at most four deliverables).
@@ -227,31 +220,7 @@ decision.
   not staged. **Item 8 (operator, proposal 1):** the owed `architecture enrich insight --module api-sheriff` call was made (success); the practice stays as
   standing practice. The call left two modified files under `.plan/project-architecture/` in the primary checkout, uncommitted. Remaining open items are presented one per turn; their answers append here.
 > ↪ Relocated to `settled.md` § "PLAN-34 analyze, PLAN-20 and PLAN-35 re-ground, cleanup and land of 2026-11-25" — PLAN-34 shipped (#663) and reconciled, the pass is landed (#664), and its re-ground is replaced by the 2026-11-27 one; the superseded `gatewayParClients` premise moved with it
-- 2026-11-25 — **`cleanup`: the open backlog is distributed over the remaining plans (operator: "distribute the open aspects /
-  leftover sensibly over the remaining plans").** Three owners, by surface. **PLAN-34 (running, in finalize, PR #663): nothing
-  added, the running-row exclusion holds.** **PLAN-20 (staged, held): four carries, no new deliverable** (it is already at eight
-  past the ~6 split guard; each is dropped at outline if refuted): the reserved-path canonical-form boot check for callback,
-  logout, logout-return and back-channel-logout plus the duplicate-reserved-path rule (into D1's `ReservedPathRules` edit), the
-  cookie-size re-measure (into D8, two surface entries added), the 0.2.4 default-path residual and the PLAN-33 L3-4/L3-5
-  refresh-versus-widening leads plus the PLAN-23 superseded-refresh-token item (outline questions, not deliverables).
-  **PLAN-35 `fix-pass-bff-edge-jwks-hygiene` (WS-01, NEW, staged): the DUE FIX PLAN, eleven deliverables**, under the operator's
-  12-deliverable authorisation (memory `plan-size-12-deliverables`: aggregate into few large plans; this overrides the ~6 guard,
-  and the rationale is recorded here as the guard asks). Map: D1 `Vary: Accept`; D2 WebSocket relay cleanups; D3 per-reason
-  `ApiSheriff-147` WARN plus the cookie-mode replay decision; D4 PLAN-26 layer-2 pass plus `destroyIfCurrent` test; D5
-  pending-store fairness ADR plus eviction signal; D6 retry-gap wording (operator picks soften or `.jitter(0)` at outline); D7
-  PLAN-28 config leftovers; D8 the five held `RetryingJwksLoader` fixes; D9 PLAN-33 JWKS findings L3-1..L3-3; D10 logout-verifier
-  WARN reason (PLAN-33 L2-1); D11 hygiene sweep (`@since`, doc lag, raw-value echo), run last. **Sequencing: PLAN-35 is emitted
-  after PLAN-34 merges** (D7 to D10 are written against files PLAN-34 rewrites and are dropped, not re-implemented, where it
-  deleted the code), and after PLAN-20 unless the `next` gate reads the overlap as acceptable (shared: `BffLogMessages`,
-  `SessionBinding`, `doc/LogMessages.adoc`, `doc/security-threat-model.adoc`, `doc/user/bff-session.adoc`). **Left open as
-  decisions, owned by no plan** (the operator's answers did not decide them): the access log, the PLAN-23 scope-fallback item,
-  the login-initiation rate limiter, `authorize` before the store, the TokenSheriff separation audit's TS-first remainder, the
-  Sonar `architecture enrich insight` call, the PLAN-26 wall-clock figure, the PLAN-18 red run. **Staging acts were the
-  operator's wording and are recorded as such; the specs are staged, nothing is emitted.** Claims in PLAN-35 that were not
-  re-read this run are labelled HYPOTHESIS with their last-read date; three were re-read at `b236bf06` (`pongHandler`
-  :531, the single `revocationFailureReported` latch, the "100 ms apart" wording). **Cleanup A1 re-ground of PLAN-20 stays
-  DEFERRED** until PLAN-34 merges (it shares 36 files and rewrites the claimed surface; PLAN-34 itself is `running` and excluded).
-  **Phase B relocation judgement deferred** (no settled-versus-live confirmation asked this pass; a deferred relocation is safe).
+> ↪ Relocated to `settled.md` § "Distribution of the open backlog over the remaining plans (2026-11-25)" — PLAN-34 (#663) and PLAN-35 (#665) shipped; PLAN-20's four carries live in its own spec (CARRIED blocks) and the still-open decisions are restated in the 2026-11-27 handle-open entry and the anchor
 > ↪ Relocated to `settled.md` § "Plan-marshall items routed out (2026-11-24)" — the nine messages are written to the plan-marshall inbox and the entries carry routed pointers; nothing is owed here
 > ↪ Relocated to `settled.md` § "PLAN-34 emission, PLAN-33 landing and batch B2 (2026-11-24)" — PLAN-33 (#656) and PLAN-34 (#663) both shipped and are reconciled; batch B2 was closed by the operator's Actions check
 - 2026-11-23 — **Batch C: a fix plan is DUE (operator, proposal 1; threshold rule of the standing fix-routing entry).** The pending-fix
@@ -358,6 +327,7 @@ decision.
 
 ## Open Defects
 
+> ↪ DECIDED 2026-11-30 by the operator: a FIX PLAN IS DUE (operator, `handle-open` 2026-11-30, item 1 of the run, proposal 1; the recommendation sat at confidence 72, below the threshold of 90): the backlog is about 13 items (PLAN-34: three test gaps, the doc-drift bundle with the ADR-0063 D6 reason, the "foreign issuer" wording, the `TokenValidator` closing fixture with the production `@Disposes`; PLAN-35: ADR-0085 wording, the retired-delegate leak, the `SheriffMetrics` Javadoc, the SVG "100 ms apart", the loosened 404 `Vary` assertion, the two weak `LogAsserts`), over the standing rule's threshold of 10. The approved cleanup (drop `token-sheriff-client-quarkus`, the five-fold Cookie-parse consolidation, the CIDR and trust-all dedup) rides along, grouped to stay under the 12-deliverable cap. Sequence it AFTER PLAN-20 lands, because the two overlap. **Follow-up named, NOT staged:** the staging is the operator's wording; the spec is drafted at that point from this entry and `landings/PLAN-34.md`, `landings/PLAN-35.md`. See `## Decisions` 2026-11-30.
 - **PLAN-35 layer-2 and layer-3 findings, reported to the operator, nothing fixed inline (2026-11-27).** No blocker, all minor. (L3-1) ADR-0085's title and Consequences say a source at
   saturation refuses new logins from "any other source" and that it refuses only at saturation, but the own-oldest branch runs before the saturation check, so an at-cap source is admitted by
   evicting its own oldest while a source below its share is refused 503 (`InMemoryPendingAuthorizationStore` :178-185; wording, not behaviour). (L3-2) if closing the older retired delegate
@@ -379,6 +349,7 @@ decision.
 > would pass the 12-deliverable cap: group them into at most four (tests, doc drift plus the ADR-0063 reason, wording). The two leads (L3-2 readiness read, L3-4 the 5 s key-set wait) and the
 > accepted ones (L3-1 library WARN, L3-3 fail-closed session end) are NOT counted into the backlog. The entry stays open until the fixes land.
 > See `## Decisions` 2026-11-27.
+> ↪ SUPERSEDED 2026-11-30 (operator, `handle-open`): the routing onto PLAN-20 above cannot happen (PLAN-20 is running and a running spec is never edited); this entry's fixes move to the fix plan: a FIX PLAN IS DUE (operator, `handle-open` 2026-11-30, item 1 of the run, proposal 1; the recommendation sat at confidence 72, below the threshold of 90): the backlog is about 13 items (PLAN-34: three test gaps, the doc-drift bundle with the ADR-0063 D6 reason, the "foreign issuer" wording, the `TokenValidator` closing fixture with the production `@Disposes`; PLAN-35: ADR-0085 wording, the retired-delegate leak, the `SheriffMetrics` Javadoc, the SVG "100 ms apart", the loosened 404 `Vary` assertion, the two weak `LogAsserts`), over the standing rule's threshold of 10. The approved cleanup (drop `token-sheriff-client-quarkus`, the five-fold Cookie-parse consolidation, the CIDR and trust-all dedup) rides along, grouped to stay under the 12-deliverable cap. Sequence it AFTER PLAN-20 lands, because the two overlap. **Follow-up named, NOT staged:** the staging is the operator's wording; the spec is drafted at that point from this entry and `landings/PLAN-34.md`, `landings/PLAN-35.md`. See `## Decisions` 2026-11-30.
 - **PLAN-34 layer-3 and layer-2 findings, reported to the operator, nothing fixed inline (2026-11-25).** No blocker. (L3-1, major, **operator-accepted
   2026-11-25**) an unauthenticated back-channel logout with a hostile `iss` makes the library log WARN `TokenSheriff-114` with that `iss` raw (CWE-117);
   the gateway sanitizes only its own DEBUG line (`BackchannelLogoutReceiver` :115-125). Accepted in the threat model (:3430-3453); reopens only if the
@@ -426,25 +397,7 @@ decision.
   :208 and four ADR or doc tables the PR left open on purpose. **Routed (standing fix-routing rule): these join the due fix plan's
   scope**, see `## Decisions` 2026-11-24. — source: `landings/PLAN-33.md`
 
-> ↪ Decided 2026-11-23 by the operator in `handle-open` (item 1; the recommendation sat at confidence 70, below the 75 threshold, so it was
-> put to the operator): **the narrowing is ACCEPTED in writing.** PLAN-31's shipped publish rule discards a refresh whose basis moved
-> during the fetch and counts a retired delegate's key ids as held, which is narrower than the frozen D1 "publish when the key ids differ
-> at settle time"; the cost is stated in ADR-0063 and the functional review carried it as the non-blocking residual D1.R1. No plan
-> re-opens the criterion. Original close condition: the operator accepts the narrowing in writing, or a plan re-opens it.
-> — source: `landings/PLAN-31.md` L1-1, L2-1; see `## Decisions` 2026-11-23 handle-open item 1
-> ↪ DECIDED 2026-11-23 by the operator in `handle-open` (item 2): the findings are FIXES, routed by the standing fix-routing rule in
-> `## Decisions` 2026-11-23. Re-read at HEAD that day: L3-1 (:553-557) still true and the code comment calls it deliberate, so it is
-> ACCEPTED, no fix; L3-3 (:668-681), L3-4 (:556) and the three layer-2 test items are FIXES, **5 fixes** into the backlog. Follow-up
-> named, not yet staged: a deliverable on the plan that owns `RetryingJwksLoader`; the target is OPEN because PLAN-34 D6 reduces
-> that very class. The entry below stays open until the fixes land.
-- **PLAN-31 layer-3 and layer-2 findings, all minor (2026-11-15), reported to the operator, nothing fixed inline.**
-  (L3-1) the claim's basis snapshot is read before the in-flight flag is taken, so a refresh that publishes in between
-  leaves the new claim a stale basis and it wastes its window (`RetryingJwksLoader.java` :553-557); (L3-3) an exception in
-  `settleRefresh` is swallowed by the `whenComplete` future, leaves the fresh delegate unclosed and logs no
-  `JWKS_REFRESH_FAILED` (:596-606, :668); (L3-4, not shown by reading) `RefreshBasis.of` runs on the request thread
-  outside the try that shields scheduling (:226-229); (L2) `refreshOutrunByADropIsDiscarded` (test :1133) may not fail if
-  `isCurrent` were deleted, two near-duplicate unit tests (:1010, :1035) and a redundant IT leg 5. One small pass
-  would close all of it. The operator decides. — source: `landings/PLAN-31.md`
+> ↪ Retired 2026-11-30 on positive account (`handle-open`, confidence 92 over threshold 90; re-read at `origin/main` this run): every fix this entry owed has landed through PLAN-35 (#665, `3e530b3e`). (L3-3) `RetryingJwksLoader.settleRefresh` :734-756 now closes the fresh delegate in a `finally` and logs `JWKS_REFRESH_FAILED` when neither a discard nor a publication was reached. (L3-4) `RefreshBasis.of` runs inside the shielded `try` (:596-624, broad `catch (RuntimeException _)`), so a failed capture is answered and logged. (L2) `refreshOutrunByADropIsDiscarded` (`RetryingJwksLoaderTest` :1464) is rebuilt so the fetch gains a key id against its basis and only the `isCurrent` check keeps it from being published; the near-duplicate `inventedKeyIdPublishesARotatedKeySet` is gone (`git grep` finds only the surviving `inventedKeyIdRefreshPublishesANewlyRotatedKey`); no `leg 5` text remains in `JwksKeyRotationIT`. (L3-1) stays ACCEPTED, no fix, as decided 2026-11-23 (the comment at :604 calls the order deliberate). The PLAN-31 narrowing of D1 was ACCEPTED IN WRITING by the operator on 2026-11-23 (ADR-0063 states the cost; the functional review carried it as D1.R1); no plan re-opens it. Not re-read directly: the removal of IT leg 5 (inferred from the absent text). Residue found by PLAN-35's three-layer read, tracked in its own entry: a throwing close in `publishRefreshed` leaves a delegate unclosed. — source: `landings/PLAN-31.md`, `landings/PLAN-35.md`; see `## Decisions` 2026-11-30
 > **Decided 2026-11-23 (operator, `handle-open`, proposal 1): MEASURE AFTER PLAN-33 LANDS.** Run `verify -Ppre-commit` once on a clean `main` checkout, then `git status --porcelain`. Clean tree: retire this entry to `settled.md`. Dirty tree: it becomes a fix in the pending backlog (then 6). The entry stays open until measured; I did not confirm the 457-file claim.
 > ↪ Decided 2026-11-27 by the operator in `handle-open` (item 10 of 10: "task the next plan to do the measurement"; the recommendation sat at confidence 70, below the threshold
 > of 90, so it was put to the operator): THE MEASUREMENT IS ROUTED TO THE NEXT PLAN, PLAN-20 (the only staged plan, and the next emitted). **Written into PLAN-20's spec** at the
@@ -543,10 +496,7 @@ decision.
 > the cookie-mode residual (already an accepted residual; deliverable 3 dropped) and the two missing ADRs (ADR-0081 for the problem+json
 > rule, an ADR-0018 amendment for the reserved-path boot rule; ADR-0080 records the logout decision). Record: `landings/PLAN-26.md`
 
-> ➜ Decided 2026-11-23 (`handle-open` batch C, operator proposal 1): in the scope of the DUE FIX PLAN (backlog over 10); entry stays open until the fix lands; staging is the operator's act. See `## Decisions` 2026-11-23 — fix 5 for the duplicate-reserved-path rule; the other two stay open as decisions.
-- Three info-level audit items from PLAN-23, unstaged: a widening does not revoke the superseded refresh
-  token; the active scope set falls back to the requested set when the provider states none; no boot rule
-  refuses duplicate reserved paths. — source: `landings/PLAN-23.md`
+> ↪ Retired 2026-11-30 (`handle-open`): the three PLAN-23 info-level audit items are all settled. (a) a widening does not revoke the superseded refresh token: ACCEPTED IN WRITING by the operator (item 3 of the run, proposal 1; the recommendation sat at confidence 80, below the threshold of 90). Account: `doc/security-threat-model.adoc` :4183-4196 records that the abandoned token is not revoked because the widening's grant shares its client session at the identity provider, and Keycloak answers a refresh-token revocation by detaching the revoking client from the user session (pinned by `BffLogoutIT`), so a revocation could end the session the gateway keeps; the token never reaches the browser, no copy is held, and it lapses under the IdP's refresh-token lifetime. Not checked: that the kept session's next refresh would then fail (reasoning from the detachment, no test). Reopens only if a plan finds an IdP whose revocation is safe. (b) the active-scope fallback was RETIRED by the orchestrator at confidence 93: a refresh response without `scope` leaves the requested set as the active set, which is RFC 6749 section 5.1 (`TokenRefreshCoordinator` Javadoc :58-82, `SessionRecord` Javadoc :78, re-read at `origin/main`). (c) the duplicate-reserved-path boot rule is CARRIED by the running PLAN-20, deliverable 1 (`ReservedPathRulesTest` row for duplicates, solution outline :126-131, :148), and closes with its landing: it is the one piece still owed. — source: `landings/PLAN-23.md`; see `## Decisions` 2026-11-30
 > ➜ Decided 2026-11-23 (`handle-open` batch C, operator proposal 1): in the scope of the DUE FIX PLAN (backlog over 10); entry stays open until the fix lands; staging is the operator's act. See `## Decisions` 2026-11-23 — fix 8, the hygiene pass.
 - Pre-existing and unstaged: boot refusal messages echo configured values raw (`default_view`, trusted
   proxies, base-URL alias, websocket origins, anchor prefixes), and roughly forty older comment
@@ -564,6 +514,7 @@ decision.
 > (:190-193, `@Produces @ApplicationScoped`) has no `@Disposes`, so the shared validator is not closed at shutdown (not checked: a Quarkus extension closing it, and
 > whether leaked executor threads change any test outcome, both need a run). **Follow-up named, NOT staged:** one shared test fixture that closes validators, plus the
 > production `@Disposes`, written into PLAN-20's spec at its re-ground. The entry stays open until that lands. See `## Decisions` 2026-11-27.
+> ↪ SUPERSEDED 2026-11-30 (operator, `handle-open`): the fold into PLAN-20's test-gap deliverable above cannot happen (PLAN-20 is running); the closing fixture and the production `@Disposes` move to the fix plan named in the PLAN-34 findings entry. See `## Decisions` 2026-11-30.
 - **19 api-sheriff test files build a `TokenValidator` without closing it or disabling the access-token cache (CodeRabbit cd316e on #663, accepted not
   fixed, 2026-11-25).** The pattern predates 0.9.10; it needs one shared test-setup change and no issue is filed. Retires when that change lands or the
   operator files the issue. — source: `landings/PLAN-34.md`
@@ -573,16 +524,7 @@ decision.
 
 > ↪ Relocated to `settled.md` § "Cross-epic hold on api-sheriff-0-2-0, resolved by its closure" — every sibling plan it names has shipped and the sibling epic is closed and archived
 
-> ➜ Decided 2026-11-23 (`handle-open` batch C, operator proposal 1): in the scope of the DUE FIX PLAN (backlog over 10); entry stays open until the fix lands; staging is the operator's act. See `## Decisions` 2026-11-23 — fix 3 (L3-1) and fix 9 (L3-2 accept or plan); L3-3 and L3-4 unchanged.
-- **Four minor defects in the merged logout revocation (2026-11-10).** (L3-1) one process-wide latch covers a discovery failure,
-  a transport failure and a non-success answer, so a transient first failure consumes the only `ApiSheriff-147` WARN and a later
-  persistent failure stays at DEBUG (`RpInitiatedLogout.java` :251; the spec offered one-per-reason, as `ApiSheriff-132` does);
-  (L3-2) cookie mode is stateless, so a replayed still-valid cookie triggers one synchronous revocation POST per logout
-  (about 15 s bound per call) and never trips the latch, and ADR-0080 does not discuss it; (L3-3) two concurrent logouts of one
-  server-mode session send two revocation POSTs (harmless, RFC 7009 section 2.2, unrecorded); (L3-4, not shown by reading)
-  `metadata.get()` is called twice per logout and the memoizing supplier may serialise concurrent logouts during a discovery
-  outage. L3-1 plus L3-2 are the ones worth a plan. The operator decides. Closes when each is planned or accepted in writing.
-  — source: `landings/PLAN-26.md` L3-1..L3-4
+> ↪ Retired 2026-11-30 on the operator's written acceptance (`handle-open`, item 4 of the run, proposal 1; the recommendation sat at confidence 78, below the threshold of 90): the four logout defects are settled. (L3-1) FIXED by PLAN-35 (#665): `RpInitiatedLogout` holds `Set<RevocationFailureReason> reportedRevocationFailures = ConcurrentHashMap.newKeySet()` (:134, re-read at `origin/main`), one WARN per reason. (L3-2) ACCEPTED in ADR-0080 "Accepted residual: a replayed cookie in cookie mode" (:180, re-read). (L3-3) two concurrent logouts of one server-mode session sending two revocation POSTs: ACCEPTED IN WRITING here, harmless under RFC 7009 section 2.2. (L3-4, not shown by reading) `metadata.get()` called twice per logout while a discovery outage may serialise concurrent logouts: ACCEPTED IN WRITING as an unproven lead; reopens if a run shows a serialising outage. — source: `landings/PLAN-26.md` L3-1..L3-4; `landings/PLAN-35.md`; see `## Decisions` 2026-11-30
 > ➜ Decided 2026-11-23 (`handle-open` batch C, operator proposal 1): in the scope of the DUE FIX PLAN (backlog over 10); entry stays open until the fix lands; staging is the operator's act. See `## Decisions` 2026-11-23 — fix 4, the layer-2 pass.
 - **Layer-2 residue of PLAN-26 (2026-11-10).** A test named `shouldRevokeNothingWhenTheSessionWasGoneAtDestruction` asserts the
   opposite and the threat model cites it by that name (:3079); `RpInitiatedLogoutTest` :145 pins the WARN only through its
@@ -592,6 +534,7 @@ decision.
   refresh token, `variants/03-bff-cookie.adoc` :298 drops two conditions the prose carries; ADR-0080 and the ADR-0018
   amendment do not link ADR-0071; no cookie-mode runtime or IT case observes the revocation request at the IdP. One small
   documentation-and-test pass would close all of it. — source: `landings/PLAN-26.md` L2-1..L2-5
+  **Update 2026-11-30 (`handle-open`, operator item 4):** CLOSED since: the misleading test name (`git grep` finds no `shouldRevokeNothing…` on `origin/main`) and the hand-kept `BffLogMessages` inventory (the Javadoc now says `LogMessagesCatalogueTest` enforces it). STILL OPEN or unverified, and ADDED TO THE SCOPE of the named fix plan (not staged): ADR-0080 links no ADR-0071 (the PR body says the link was dropped), the BFF-09 summary row's not-revoked list, `variants/03-bff-cookie.adoc` :298, the `ApiSheriff-147` test that builds its expected text from the record's own template, and a cookie-mode IT that observes the revocation request at the IdP. Not re-read: the BFF-09 row, `variants/03` and the IT.
 > ➜ Decided 2026-11-23 (`handle-open` batch C, operator proposal 1): in the scope of the DUE FIX PLAN (backlog over 10); entry stays open until the fix lands; staging is the operator's act. See `## Decisions` 2026-11-23 — fix 5 for the canonical-form boot check; the `step_up_url` echo stays with PLAN-20's re-ground.
 - **Two gaps the PLAN-26 reviews found outside its scope (2026-11-10).** The boot does not check the callback, logout,
   logout-return and back-channel-logout reserved paths for canonical form (ADR-0018 now says so), and `step_up_url` echoes the
@@ -608,16 +551,7 @@ decision.
 
 - **PLAN-26 lane `total_wall_seconds` of about 28 hours does not reconcile with the session clock (kept open).** Closes when the figure is explained. No Actions lookup settles it. — source: `landings/PLAN-26.md`
 
-> ➜ Decided 2026-11-23 (`handle-open` batch C, operator proposal 1): in the scope of the DUE FIX PLAN (backlog over 10); entry stays open until the fix lands; staging is the operator's act. See `## Decisions` 2026-11-23 — fixes 6 (ADR) and 7 (eviction WARN or metric); gaps 2 and 3 stay open as decisions.
-- **What #581 left of PLAN-21's scope (2026-11-09).** Four gaps, none a defect of the shipped fix: (1) no ADR records
-  the pending-store fairness mechanism (`doc/adr` has none; PLAN-21 deliverable 1 asked for one, and the sibling
-  epic's plan did not write it); (2) no login-initiation rate limiter (`rate_limit` stays reserved, ADR-0077);
-  (3) `LoginFlow.initiate` calls `authorize` (the PAR push to the IdP) before the store, so a refused login has
-  already cost the IdP a round trip, which #581 accepts as a residual; (4) more than 256 concurrent logins behind
-  one shared source key (a NAT) evict that source's own oldest record, with no WARN or metric. The operator decides
-  whether any of them earns a plan; (1) is the cheapest and the one a reviewer would ask for. Closes when each is
-  planned or accepted in writing. — source: PLAN-21's spec banner; #581 body
-  **Update 2026-11-27 (PLAN-35, #665):** gaps (1) and (4) are CLOSED: ADR-0085 records the pending-store fairness mechanism and the own-oldest eviction now raises `ApiSheriff-154` plus a counter (`InMemoryPendingAuthorizationStore` :175-185, re-read; the ADR file exists in `doc/adr/`). Gaps (2) the login-initiation rate limiter and (3) the PAR push before the store stay open as decisions; the entry closes when each is planned or accepted in writing. Known wording defect in ADR-0085 (an at-cap source is admitted by own-oldest eviction while the title says it refuses only at saturation): `landings/PLAN-35.md` L3-1.
+> ↪ Retired 2026-11-30 on the operator's written acceptance and deferral (`handle-open`, item 2 of the run, proposal 1; the recommendation sat at confidence 70, below the threshold of 90): the four gaps #581 left of PLAN-21's scope are all settled. (1) the missing pending-store ADR and (4) the silent own-oldest eviction CLOSED by PLAN-35 (#665): ADR-0085 and `ApiSheriff-154` plus a counter. (3) `LoginFlow.initiate` calls `authorization.authorize` (the PAR push) at `LoginFlow.java` :157 before `pendingStore.store` at :167 (re-read at `origin/main` 2026-11-30), so a refused login has already cost the IdP one push: ACCEPTED AS A DOCUMENTED RESIDUAL, bounded per source by the 256-record cap and the saturation 503 (ADR-0085); a fix would need a reserve-then-fill slot because the record is built from `authorize`'s result. (2) the login-initiation rate limiter is DEFERRED as a separate feature outside this epic: the per-route `rate_limit` block is parsed and not implemented (`RateLimitConfig.java` :22, boot WARN `ConfigLogMessages` :619-639), ADR-0077 reserves it, no AS item and no downstream request asks for it. Reopens only if a plan or the downstream asks for rate limiting. Not checked: the IdP load one source can cause, and whether a successor epic owns rate limiting. — source: PLAN-21's spec banner; #581 body; `landings/PLAN-35.md`; see `## Decisions` 2026-11-30
 
 > **Decided 2026-11-23 by `handle-open` (confidence 80 over threshold 60): factual question answered, one wording fix to the backlog.** Read this run from the SmallRye Fault Tolerance 6.11.1 bytecode (`GuardImpl$BuilderImpl$RetryBuilderImpl`): the retry builder's default jitter is 200 ms (`jitter = 200`, `jitterUnit = MILLIS`), so a retry is NOT a fixed 100 ms apart; the guard (`UpstreamGuards.java` :172-174) sets `.delay(100, MILLIS)` and no `.jitter(...)`, so the default applies. The "about 90 s" bound moves by at most a fraction of a second. Fix (backlog +1): soften "100 ms apart" at ADR-0064 :86, `doc/configuration/routing-and-forwarding.adoc` :566 and `UpstreamGuards.java` :141 and :85, or set `.jitter(0, MILLIS)` explicitly if a fixed gap is intended (an operator choice). Not read: the exact version Quarkus resolves at runtime (6.11.1, 6.11.2 and 6.11.4 are all in the local repository). The entry stays open until the fix lands.
 - **Retry gap "100 ms apart" is unverified against SmallRye's default jitter (2026-11-09).** ADR-0064:86,
@@ -780,6 +714,7 @@ decision.
   0.2.1 — re-verify each against HEAD at decompose / outline; HEAD may already have moved
   (e.g. AS-10 references API-Sheriff#194). — trigger: every spec's verify-first clause.
 
+> ➕ 2026-11-30 (operator, `handle-open`): these three items ride in the fix plan named in the PLAN-34 and PLAN-35 findings entries, after PLAN-20 lands; still not staged. See `## Decisions` 2026-11-30.
 - **Cleanup carried out of the TokenSheriff audit (2026-11-27, approved by the operator; follow-up named, NOT staged).** Three gateway-internal items remain after the
   library-side work: (1) drop the unused dependency `token-sheriff-client-quarkus` (`api-sheriff/pom.xml` :121; no import of `de.cuioss.sheriff.token.client.quarkus` in
   `api-sheriff/src/main` at `3e530b3e`; **the operator approved the drop on 2026-11-27**, the approval CLAUDE.md requires for a dependency change, and the BOM comment is
