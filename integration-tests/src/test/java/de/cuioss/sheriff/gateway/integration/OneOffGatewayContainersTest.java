@@ -53,8 +53,9 @@ import org.junit.jupiter.params.provider.ValueSource;
  * what a one-off gateway mounts and publishes: the refusal of an extra mount reaching into a path the
  * harness mounts itself, the assembly of a configuration directory below {@code target/}, the
  * {@code docker run} argument list both feed, the derivation of a one-off descriptor from a compose
- * descriptor — the origin triple retargeted, a cookie-mode sealing key pointed at the suite's own, a
- * source naming another origin refused — and the publication rule: no container a test starts
+ * descriptor — the origin triple retargeted, a cookie-mode sealing key pointed at the suite's own,
+ * named top-level blocks left out, a source naming another origin refused, and a refused derivation
+ * writing nothing — and the publication rule: no container a test starts
  * carries two loopback publications, or one loopback publication on two networks.
  * <p>
  * Every case goes through an argument builder or a helper it calls, never through a start method, so
@@ -152,12 +153,31 @@ class OneOffGatewayContainersTest {
                 descriptorOrDirectory, "localhost.crt", "localhost.key", List.of("HARNESS_TEST=1"));
     }
 
-    /** The value of every {@code -p} option of a docker argument list, in order. */
+    private static final String SHORT_PUBLISH = "-p";
+    private static final String LONG_PUBLISH = "--publish";
+
+    /**
+     * The value of every publish option of a docker argument list, in order, in every spelling docker
+     * accepts: a separate value ({@code -p X}, {@code --publish X}) and a value joined to the option
+     * ({@code -pX}, {@code -p=X}, {@code --publish=X}). A publish option without a value publishes
+     * nothing. Recognising every spelling is what lets a "publishes nothing" assertion hold for a
+     * joined option as well — the harness itself reads joined options.
+     */
     private static List<String> published(List<String> arguments) {
         List<String> published = new ArrayList<>();
-        for (int index = 0; index < arguments.size() - 1; index++) {
-            if ("-p".equals(arguments.get(index))) {
-                published.add(arguments.get(index + 1));
+        boolean valueFollows = false;
+        for (String argument : arguments) {
+            if (valueFollows) {
+                published.add(argument);
+                valueFollows = false;
+            } else if (SHORT_PUBLISH.equals(argument) || LONG_PUBLISH.equals(argument)) {
+                valueFollows = true;
+            } else if (argument.startsWith(LONG_PUBLISH + "=")) {
+                published.add(argument.substring(LONG_PUBLISH.length() + 1));
+            } else if (argument.startsWith(SHORT_PUBLISH + "=")) {
+                published.add(argument.substring(SHORT_PUBLISH.length() + 1));
+            } else if (argument.startsWith(SHORT_PUBLISH)) {
+                published.add(argument.substring(SHORT_PUBLISH.length()));
             }
         }
         return published;
@@ -377,10 +397,7 @@ class OneOffGatewayContainersTest {
             List<String> arguments = OneOffGatewayContainers.auxiliaryContainerArguments(List.of("create"),
                     CONTAINER, "harness-test-image", options, List.of(), 1);
 
-            assertAll("TLS-relaxation proxy",
-                    () -> assertEquals(List.of(), published(arguments)),
-                    () -> assertTrue(arguments.stream().noneMatch(argument -> argument.startsWith("--publish")),
-                            () -> "no publish option in any spelling: " + arguments));
+            assertEquals(List.of(), published(arguments), () -> "no publish option in any spelling: " + arguments);
         }
 
         @Test
@@ -392,8 +409,7 @@ class OneOffGatewayContainersTest {
                     CONTAINER, "harness-test-image", options, List.of(), 0);
 
             assertAll("TLS-relaxation echo container",
-                    () -> assertEquals(List.of(), published(arguments)),
-                    () -> assertTrue(arguments.stream().noneMatch(argument -> argument.startsWith("--publish")),
+                    () -> assertEquals(List.of(), published(arguments),
                             () -> "no publish option in any spelling: " + arguments),
                     () -> assertEquals(1, arguments.stream().filter("--network"::equals).count()));
         }
@@ -407,10 +423,24 @@ class OneOffGatewayContainersTest {
                     CONTAINER, ChallengingUpstreamRig.IMAGE, options, List.of(), 0);
 
             assertAll("challenging upstream",
-                    () -> assertEquals(List.of(), published(arguments)),
-                    () -> assertTrue(arguments.stream().noneMatch(argument -> argument.startsWith("--publish")),
+                    () -> assertEquals(List.of(), published(arguments),
                             () -> "no publish option in any spelling: " + arguments),
                     () -> assertEquals(1, arguments.stream().filter("--network"::equals).count()));
+        }
+
+        /**
+         * The publishes-nothing assertions above rely on {@code published}: a publication in any spelling
+         * docker accepts — a joined short option included — is read, so it would fail them.
+         */
+        @ParameterizedTest(name = "reads {0}")
+        @ValueSource(strings = {"-p", "--publish", "-p10479:8080", "-p=10479:8080", "--publish=10479:8080"})
+        @DisplayName("the publication reader of this test reads every publish spelling")
+        void shouldReadEveryPublishSpelling(String option) {
+            List<String> arguments = option.contains("10479")
+                    ? List.of("--network", "one", option, "--privileged")
+                    : List.of("--network", "one", option, "10479:8080", "--privileged");
+
+            assertEquals(List.of("10479:8080"), published(arguments));
         }
 
         @Test
@@ -744,6 +774,8 @@ class OneOffGatewayContainersTest {
         private static final Path COOKIE_REFRESH_SOURCE =
                 MODULE.resolve("src/main/docker/sheriff-config-cookie-refresh/gateway.yaml");
         private static final String COOKIE_REFRESH_ORIGIN = "https://localhost:10455";
+        private static final Path BASE_SOURCE = MODULE.resolve("src/main/docker/sheriff-config/gateway.yaml");
+        private static final String BASE_ORIGIN = "https://localhost:10443";
         private static final int PORT = 10498;
         private static final String ORIGIN = "https://localhost:" + PORT;
 
@@ -906,15 +938,87 @@ class OneOffGatewayContainersTest {
         }
 
         @Test
-        @DisplayName("refuses a derivation that leaves the origin keys as they were: the port is the source's own")
-        void shouldRefuseADerivationThatChangesNoOriginKey() {
+        @DisplayName("refuses a derivation that leaves the origin keys as they were, and writes nothing")
+        void shouldRefuseADerivationThatChangesNoOriginKey() throws Exception {
             int sourcePort = Integer.parseInt(REFRESH_ORIGIN.substring(REFRESH_ORIGIN.lastIndexOf(':') + 1));
+            Path wouldBeWritten = cleared("harness-test-derived-unmoved");
 
             AssertionError refusal = assertThrows(AssertionError.class, () -> OneOffGatewayContainers
                     .writeDerivedDescriptor("harness-test-derived-unmoved", REFRESH_SOURCE, REFRESH_ORIGIN, sourcePort));
 
-            assertTrue(refusal.getMessage().contains("must differ from it in exactly the retargeted keys"),
-                    refusal::getMessage);
+            assertAll("the refusal",
+                    () -> assertTrue(refusal.getMessage().contains("must differ from it in exactly the retargeted keys"),
+                            refusal::getMessage),
+                    () -> assertFalse(Files.exists(wouldBeWritten),
+                            "a derivation that fails the comparison writes no descriptor"));
+        }
+
+        @Test
+        @DisplayName("leaves out the named top-level blocks and carries every other block of the source")
+        void shouldLeaveOutTheRemovedBlocks() throws Exception {
+            Map<String, Object> source = OneOffGatewayContainers.loadDescriptor(BASE_SOURCE);
+
+            Path derived = OneOffGatewayContainers.writeDerivedDescriptor("harness-test-derived-removed",
+                    BASE_SOURCE, BASE_ORIGIN, PORT, Map.of(), List.of("tls", "portal"));
+
+            Map<String, Object> document = OneOffGatewayContainers.loadDescriptor(derived);
+            Map<String, Object> oidc = child(document, "oidc");
+            List<String> carried = source.keySet().stream()
+                    .filter(key -> !"tls".equals(key) && !"portal".equals(key)).toList();
+            assertAll("the derived descriptor without two blocks",
+                    () -> assertTrue(source.containsKey("tls") && source.containsKey("portal"),
+                            "precondition: the source declares both blocks"),
+                    () -> assertFalse(document.containsKey("tls"), "the tls block is left out"),
+                    () -> assertFalse(document.containsKey("portal"), "the portal block is left out"),
+                    () -> assertEquals(carried, List.copyOf(document.keySet()),
+                            "every other top-level block is carried, in the source's order"),
+                    () -> assertEquals(source.get("anchors"), document.get("anchors"), "the anchors are the source's"),
+                    () -> assertEquals(ORIGIN + "/bff/callback", oidc.get("redirect_uri"), "the origin triple still moves"),
+                    () -> assertEquals(child(child(source, "oidc"), "step_up"), child(oidc, "step_up"),
+                            "the oidc block keeps every key the derivation does not retarget"));
+        }
+
+        @Test
+        @DisplayName("refuses to remove a block the source does not declare, and writes nothing")
+        void shouldRefuseToRemoveAnUndeclaredBlock() throws Exception {
+            Path wouldBeWritten = cleared("harness-test-derived-remove-undeclared");
+
+            AssertionError refusal = assertThrows(AssertionError.class, () -> OneOffGatewayContainers
+                    .writeDerivedDescriptor("harness-test-derived-remove-undeclared", REFRESH_SOURCE, REFRESH_ORIGIN,
+                            PORT, Map.of(), List.of("portal")));
+
+            assertAll("the refusal",
+                    () -> assertTrue(refusal.getMessage().contains("portal of " + REFRESH_SOURCE + " is not declared"),
+                            refusal::getMessage),
+                    () -> assertFalse(Files.exists(wouldBeWritten), "a refused derivation writes no descriptor"));
+        }
+
+        @Test
+        @DisplayName("refuses to remove the oidc block the derivation retargets, and writes nothing")
+        void shouldRefuseToRemoveTheOidcBlock() throws Exception {
+            Path wouldBeWritten = cleared("harness-test-derived-remove-oidc");
+
+            AssertionError refusal = assertThrows(AssertionError.class, () -> OneOffGatewayContainers
+                    .writeDerivedDescriptor("harness-test-derived-remove-oidc", REFRESH_SOURCE, REFRESH_ORIGIN, PORT,
+                            Map.of(), List.of("oidc")));
+
+            assertAll("the refusal",
+                    () -> assertTrue(refusal.getMessage().contains("oidc of " + REFRESH_SOURCE + " cannot be removed"),
+                            refusal::getMessage),
+                    () -> assertFalse(Files.exists(wouldBeWritten), "a refused derivation writes no descriptor"));
+        }
+
+        @Test
+        @DisplayName("a refused derivation removes the descriptor an earlier derivation wrote for the same gateway")
+        void shouldRemoveAnEarlierDescriptorOnRefusal() throws Exception {
+            String gateway = "harness-test-derived-stale";
+            Path earlier = OneOffGatewayContainers.writeDerivedDescriptor(gateway, REFRESH_SOURCE, REFRESH_ORIGIN, PORT);
+            assertTrue(Files.exists(earlier), "precondition: an earlier derivation wrote the descriptor");
+
+            assertThrows(AssertionError.class, () -> OneOffGatewayContainers.writeDerivedDescriptor(gateway,
+                    REFRESH_SOURCE, REFRESH_ORIGIN, PORT, Map.of(), List.of("portal")));
+
+            assertFalse(Files.exists(earlier), "a refusal must not leave an earlier descriptor for a caller to mount");
         }
 
         /** Where the derivation for {@code gateway} would write, removed first so a refusal can be seen to write nothing. */

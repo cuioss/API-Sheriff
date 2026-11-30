@@ -815,10 +815,12 @@ final class OneOffGatewayContainers {
      * <p>
      * Refused before anything is written: an origin key that does not name {@code sourceOrigin}, a
      * cookie-mode source that declares no sealing key file and a server-mode source that declares one.
-     * Once written, the derived document is read back and compared with its source key by key. It
-     * must differ in exactly the retargeted keys, so a derivation that changed more, or left one of
-     * them as it was, fails here rather than as a gateway that behaves unlike the compose instance it
-     * stands in for.
+     * The derived document is rendered, parsed back from that rendering and compared with its source
+     * key by key before it is written. It must differ in exactly the retargeted keys, so a derivation
+     * that changed more, or left one of them as it was, fails here rather than as a gateway that
+     * behaves unlike the compose instance it stands in for. A refused derivation writes nothing, and a
+     * descriptor an earlier derivation wrote for the same gateway is removed first, so a refusal never
+     * leaves a stale document behind for a caller to mount.
      *
      * @param gateway             the one-off gateway's container name, and the directory below
      *                            {@code target/} the descriptor is written to
@@ -852,10 +854,51 @@ final class OneOffGatewayContainers {
      */
     static Path writeDerivedDescriptor(String gateway, Path source, String sourceOrigin, int applicationHostPort,
             Map<String, Object> sessionAdditions) {
+        return writeDerivedDescriptor(gateway, source, sourceOrigin, applicationHostPort, sessionAdditions, List.of());
+    }
+
+    /**
+     * {@link #writeDerivedDescriptor(String, Path, String, int, Map)}, with top-level blocks of the
+     * source left out of the derived document — for a one-off gateway that runs the source's
+     * configuration but must not carry a block whose mere presence changes the instance, such as a
+     * {@code tls} block whose {@code passthrough_sni} starts the SNI front listener.
+     * <p>
+     * A removal only ever removes a block the source declares: a name the source does not declare is
+     * refused before anything is written, so a removal cannot silently stop removing anything once the
+     * source drops the block. {@code oidc} cannot be removed, because the derivation retargets keys
+     * inside it. Each removed block is one more key the comparison expects to differ, in dotted form,
+     * and nothing below it may survive.
+     *
+     * @param gateway             the one-off gateway's container name, and the directory below
+     *                            {@code target/} the descriptor is written to
+     * @param source              the committed descriptor derived from
+     * @param sourceOrigin        the gateway origin the source names
+     * @param applicationHostPort the fixed host port the one-off gateway publishes its application
+     *                            listener on
+     * @param sessionAdditions    the keys to declare below {@code oidc.session}, with their values
+     * @param removedBlocks       the top-level keys of the source left out of the derived document
+     * @return the derived descriptor, readable by others
+     */
+    static Path writeDerivedDescriptor(String gateway, Path source, String sourceOrigin, int applicationHostPort,
+            Map<String, Object> sessionAdditions, List<String> removedBlocks) {
         assertTrue(GATEWAY_NAME.matcher(gateway).matches(),
                 () -> "the gateway name '" + gateway + "' must be one lower-case directory name");
+        Path derived = BUILD_DIRECTORY.resolve(gateway).resolve(DESCRIPTOR_FILE);
+        try {
+            Files.deleteIfExists(derived);
+        } catch (IOException e) {
+            throw new UncheckedIOException("cannot remove the earlier derived descriptor " + derived.toAbsolutePath(),
+                    e);
+        }
         String origin = "https://localhost:" + applicationHostPort;
         Map<String, Object> document = loadDescriptor(source);
+        for (String block : removedBlocks) {
+            assertFalse("oidc".equals(block), () -> "oidc of " + source
+                    + " cannot be removed: the derivation retargets the gateway origin inside it");
+            assertTrue(document.containsKey(block), () -> block + " of " + source
+                    + " is not declared, so removing it would remove nothing; drop the removal or restore the block");
+            document.remove(block);
+        }
         Map<String, Object> oidc = descriptorMapping(document.get("oidc"), "oidc");
         Map<String, Object> logout = descriptorMapping(oidc.get("logout"), "oidc.logout");
         Map<String, Object> session = descriptorMapping(oidc.get("session"), "oidc.session");
@@ -887,26 +930,29 @@ final class OneOffGatewayContainers {
         oidc.put("session", session);
         document.put("oidc", oidc);
 
-        Path derived = BUILD_DIRECTORY.resolve(gateway).resolve(DESCRIPTOR_FILE);
         DumperOptions options = new DumperOptions();
         options.setDefaultFlowStyle(DumperOptions.FlowStyle.BLOCK);
-        try {
-            Files.createDirectories(derived.getParent());
-            Files.writeString(derived, new Yaml(options).dump(document), StandardCharsets.UTF_8);
-            Files.setPosixFilePermissions(derived, PosixFilePermissions.fromString(DESCRIPTOR_MODE));
-        } catch (IOException e) {
-            throw new UncheckedIOException("cannot write the derived descriptor " + derived.toAbsolutePath(), e);
-        }
+        String rendered = new Yaml(options).dump(document);
 
         Set<String> expected = new TreeSet<>(ORIGIN_KEYS);
         sessionAdditions.keySet().forEach(key -> expected.add("oidc.session." + key));
         if (cookieMode) {
             expected.add(SEALING_KEY_FILE_KEY);
         }
+        expected.addAll(removedBlocks);
         Set<String> changed = new TreeSet<>();
-        collectDifferingKeys("", loadDescriptor(source), loadDescriptor(derived), changed);
+        collectDifferingKeys("", loadDescriptor(source), descriptorMapping(new Yaml().load(rendered),
+                "the derived descriptor of " + gateway), changed);
         assertEquals(expected, changed, () -> "the descriptor " + derived + " derived from " + source
                 + " must differ from it in exactly the retargeted keys");
+
+        try {
+            Files.createDirectories(derived.getParent());
+            Files.writeString(derived, rendered, StandardCharsets.UTF_8);
+            Files.setPosixFilePermissions(derived, PosixFilePermissions.fromString(DESCRIPTOR_MODE));
+        } catch (IOException e) {
+            throw new UncheckedIOException("cannot write the derived descriptor " + derived.toAbsolutePath(), e);
+        }
         return derived;
     }
 

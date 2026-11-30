@@ -113,8 +113,10 @@ mechanisms obtain more for a session, and they are separate:
 | Boot rules | `ApiSheriff-200`, fixed detail text naming the declaring anchor, endpoint or route, never a configured value, reported once per declaring block: `upstream_step_up: true` on a posture that bears no session (`require: none`, or `require: bearer` without `session_fallback: true`); `upstream_step_up: true` while `oidc.step_up.path` is not configured. A block violating both yields both.
 |===
 
-*What the gateway answers.* Each request causes at most one refresh, at most one replay and at most
-one step-up answer:
+*What the gateway answers.* The leg adds at most one refresh, at most one replay and at most one
+step-up answer to a request -- beside any refresh the session stage already made for the same
+request before dispatch (the near-expiry refresh, or the scope-driven refresh of
+<<_endpoint_scopes>>), which is not counted against it:
 
 [cols="2,3", options="header"]
 |===
@@ -129,13 +131,15 @@ one step-up answer:
   `WARN` `ApiSheriff-155` once per route and challenge kind.
 
 | `insufficient_scope` for scopes inside the session's granted set, on a `GET` or `HEAD` sent without a body
-| One refresh requesting the session's active set plus the named scopes; when it obtains them, the
-  request is sent to the upstream *once more* with only `Authorization` changed, and the client
-  receives that second answer, with the refresh's `Set-Cookie`. A refresh that fails, or that lost a
+| One refresh requesting the session's active set plus the named scopes. When the refreshed active
+  set carries the named scopes *and* every scope the route needs, the request is sent to the
+  upstream *once more* with only `Authorization` changed, with the refresh's `Set-Cookie`; what the
+  client then receives is decided below the table. A refresh that obtains less is answered with
+  `step_up_url` as in the next row, still with the refresh's `Set-Cookie`. A refresh that fails, or that lost a
   race to a concurrent widening, is answered `401` `application/problem+json` (`TOKEN_MISSING`) and
   the request is not replayed; only a refresh that ended the session also clears its cookies.
 
-| Any other `insufficient_scope` -- a scope outside the granted set, a request with a body or any other method, a request relayed without a token (`token_relay: false`), a refresh that did not obtain the scopes
+| Any other `insufficient_scope` -- a scope outside the granted set, a request with a body or any other method, a request relayed without a token (`token_relay: false`), a `Cookie` that no longer resolves the session whose token was relayed, a refresh that did not obtain the named scopes and the route's needed scopes
 | `403` `application/problem+json` (`UPSTREAM_STEP_UP_REQUIRED`) whose only extension member is
   `step_up_url` = `{oidc.step_up.path}?scope={scopes}` (space-joined, percent-encoded).
 
@@ -148,7 +152,9 @@ one step-up answer:
 
 The answer to the one replay is never refreshed or replayed again: it is relayed when it carries no
 challenge, answered the terminal `403` when it challenges scopes the refreshed token carries, and
-answered with `step_up_url` otherwise. The `step_up_url` carries no request query, token or session
+answered with `step_up_url` otherwise -- every RFC 9470 challenge included. Only a challenge the
+classification recognises reaches these rows; a malformed or over-bound one is the first row's "no
+challenge" and is relayed unchanged. The `step_up_url` carries no request query, token or session
 id; the upstream's scope names reach the client only percent-encoded inside it, and are never logged
 or put into `missing_scopes`. What the application does with `step_up_url`, and what the upstream
 must do for a replay to be safe, is in
@@ -1002,11 +1008,12 @@ step-up.
 The callback of either answers the *completion page* instead of a redirect: `completed` with the
 merged session's `Set-Cookie`, or `refused`, with only the binding cookie cleared and the session
 unchanged, on any identity-provider error, subject mismatch, missing session or grant that still
-lacks a requested scope. A push the identity provider refuses at the step-up start (`ApiSheriff-132`,
-e.g. a scope the client is not assigned) is answered `refused` too. A saturated pending store is `503`
-with `Retry-After: 30`, as for a login; a callback without a live record is a bare `400` or `403`, a
-failed session write `500`, and a push refused on the callback's interactive re-drive `502`; a step-up record counts against the per-source cap of 256
-pending records like any login.
+lacks a requested scope. A push the identity provider refuses (`ApiSheriff-132`, e.g. a scope the
+client is not assigned) is answered `refused` too, at the step-up start and on the callback's
+interactive re-drive alike; nothing is stored, because the push precedes the pending record. A
+saturated pending store is `503` with `Retry-After: 30`, as for a login; a callback without a live
+record is a bare `400` or `403`, and a failed session write `500`; a step-up record counts against
+the per-source cap of 256 pending records like any login.
 
 The page is `200` `text/html` with a fixed body whose one inline script posts
 `{"type": "api-sheriff-step-up", "outcome": "completed"}` (or `"refused"`) to `window.opener` or,

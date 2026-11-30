@@ -145,6 +145,19 @@ class UpstreamStepUpTest {
                     () -> assertEquals(rebindCookies, replay.setCookieHeaders(), "the re-bind's cookies are emitted"),
                     () -> assertEquals(List.of(requested), refreshCalls, "exactly one refresh, for A united with s"));
         }
+
+        @Test
+        @DisplayName("a refresh carrying the challenged scope and every route-needed scope is replayed")
+        void shouldReplayWhenTheRefreshCarriesTheRouteNeededScopes() {
+            route = routeNeeding(session.activeScopes());
+
+            UpstreamDecision decision = decideScope(true, session.accessToken());
+
+            UpstreamDecision.Replay replay = assertInstanceOf(UpstreamDecision.Replay.class, decision,
+                    "a refreshed set holding both the challenged and the route-needed scopes is replayed");
+            assertTrue(replay.activeScopes().containsAll(route.neededScopes()),
+                    "the replayed token carries what the route needs: " + replay.activeScopes());
+        }
     }
 
     /**
@@ -406,6 +419,20 @@ class UpstreamStepUpTest {
         }
 
         @Test
+        @DisplayName("a refresh obtaining the challenged scope but narrowing away a route-needed scope is never replayed")
+        void shouldNotReplayShortOfARouteNeededScope() {
+            route = routeNeeding(session.activeScopes());
+            scriptedRefresh = mediateWith(Set.of(challengedScope));
+
+            UpstreamDecision decision = decideScope(true, session.accessToken());
+
+            assertBrowserLeg(decision, rebindCookies);
+            assertEquals(STEP_UP_PATH + "?scope=" + challengedScope, stepUpUrl(decision),
+                    "the browser leg for the challenged scope");
+            assertEquals(1, refreshCalls.size(), "the one refresh was made, and no replay followed it");
+        }
+
+        @Test
         @DisplayName("transparent refresh off: the pass-through obtains nothing and the browser leg answers")
         void shouldAnswerTheBrowserLegWithTransparentRefreshOff() {
             UpstreamStepUp passThrough = new UpstreamStepUp(binding, (live, cookie, requested, now) ->
@@ -501,38 +528,22 @@ class UpstreamStepUpTest {
             assertEquals(STEP_UP_PATH + "?scope=" + challengedScope, stepUpUrl(decision));
         }
 
-        @Test
-        @DisplayName("an RFC 9470 challenge points at the step-up path with acr_values and max_age")
-        void shouldBuildTheAuthenticationUrl() {
-            UpstreamDecision decision = stepUp().decide(route, authenticationChallenge(
-                    "Bearer error=\"insufficient_user_authentication\", acr_values=\"urn:example:gold\", max_age=300"),
+        /**
+         * An RFC 9470 challenge carries exactly the parameters it names: {@code acr_values} percent-encoded,
+         * {@code max_age} as given, and neither parameter when the challenge does not name it.
+         */
+        @ParameterizedTest(name = "an RFC 9470 challenge points at the step-up path with {1}")
+        @CsvSource(delimiter = '|', textBlock = """
+                Bearer error="insufficient_user_authentication", acr_values="urn:example:gold", max_age=300 | ?acr_values=urn%3Aexample%3Agold&max_age=300
+                Bearer error="insufficient_user_authentication", acr_values="urn:example:gold urn:example:silver" | ?acr_values=urn%3Aexample%3Agold%20urn%3Aexample%3Asilver
+                Bearer error="insufficient_user_authentication", max_age=60 | ?max_age=60
+                """)
+        void shouldBuildTheAuthenticationUrl(String challengeHeader, String expectedQuery) {
+            UpstreamDecision decision = stepUp().decide(route, authenticationChallenge(challengeHeader),
                     cookieHeader, session.accessToken(), true);
 
             assertBrowserLeg(decision, List.of());
-            assertEquals(STEP_UP_PATH + "?acr_values=urn%3Aexample%3Agold&max_age=300", stepUpUrl(decision));
-        }
-
-        @Test
-        @DisplayName("an RFC 9470 challenge naming acr_values alone carries no max_age parameter")
-        void shouldOmitAnUnnamedMaxAge() {
-            UpstreamDecision decision = stepUp().decide(route, authenticationChallenge(
-                    "Bearer error=\"insufficient_user_authentication\", acr_values=\"urn:example:gold urn:example:silver\""),
-                    cookieHeader, session.accessToken(), true);
-
-            assertBrowserLeg(decision, List.of());
-            assertEquals(STEP_UP_PATH + "?acr_values=urn%3Aexample%3Agold%20urn%3Aexample%3Asilver",
-                    stepUpUrl(decision));
-        }
-
-        @Test
-        @DisplayName("an RFC 9470 challenge naming max_age alone carries no acr_values parameter")
-        void shouldOmitUnnamedAcrValues() {
-            UpstreamDecision decision = stepUp().decide(route, authenticationChallenge(
-                    "Bearer error=\"insufficient_user_authentication\", max_age=60"),
-                    cookieHeader, session.accessToken(), true);
-
-            assertBrowserLeg(decision, List.of());
-            assertEquals(STEP_UP_PATH + "?max_age=60", stepUpUrl(decision));
+            assertEquals(STEP_UP_PATH + expectedQuery, stepUpUrl(decision));
         }
 
         @Test
@@ -642,6 +653,13 @@ class UpstreamStepUpTest {
 
     private UpstreamDecision decideScope(boolean bodyless, @Nullable String relayedBearer) {
         return stepUp().decide(route, scopeChallenge(), cookieHeader, relayedBearer, bodyless);
+    }
+
+    /** The fixture route, re-declared to need {@code neededScopes}. */
+    private Route routeNeeding(Set<String> neededScopes) {
+        return ConfigFixtures.route(route.id(), "/api")
+                .upstream(new ResolvedUpstream("https", "upstream.example", 443, ""))
+                .neededScopes(neededScopes).build();
     }
 
     private UpstreamChallenge scopeChallenge() {

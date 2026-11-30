@@ -72,10 +72,13 @@ import org.jspecify.annotations.Nullable;
  * decides the answer:
  * <ul>
  *   <li>{@link RefreshResult.Mediate mediate} with a session whose active set carries every member of
- *       {@code s} — {@link UpstreamDecision.Replay replay} the request once with the refreshed access
- *       token, emitting the re-bind's {@code Set-Cookie} lines;</li>
- *   <li>{@link RefreshResult.Mediate mediate} with a session still short of a member of {@code s} — the
- *       browser leg, still emitting the re-bind's {@code Set-Cookie} lines;</li>
+ *       {@code s} and every scope the route needs ({@link Route#neededScopes()}) —
+ *       {@link UpstreamDecision.Replay replay} the request once with the refreshed access token, emitting
+ *       the re-bind's {@code Set-Cookie} lines;</li>
+ *   <li>{@link RefreshResult.Mediate mediate} with a session still short of a member of {@code s} or of
+ *       a route-needed scope — a processed refresh may narrow the active set — the browser leg, still
+ *       emitting the re-bind's {@code Set-Cookie} lines. No request is replayed with a token short of
+ *       what the route needs;</li>
  *   <li>{@link RefreshResult.SessionEnded session ended} — the refresh-failure answer together with the
  *       binding's clearing cookies;</li>
  *   <li>{@link RefreshResult.RequestFailed request failed} and {@link RefreshResult.NoSession no
@@ -107,8 +110,9 @@ import org.jspecify.annotations.Nullable;
  * {@code oidc.step_up.path} — which boot validation refuses to combine with {@code upstream_step_up} —
  * answers the problem without the member.
  * <p>
- * <strong>The loop guard.</strong> A challenged request causes at most one refresh, at most one replay and
- * at most one step-up answer:
+ * <strong>The loop guard.</strong> This leg adds at most one refresh, at most one replay and at most one
+ * step-up answer of its own to a challenged request — beside any refresh the session stage already made
+ * for the same request before dispatch (the ADR-0057 scope-driven or near-expiry refresh):
  * <ul>
  *   <li>a scope challenge for scopes the relayed access token already carries — every member of
  *       {@code s} lies in the active set {@code A} of the session whose token was relayed — is answered
@@ -319,14 +323,16 @@ public final class UpstreamStepUp {
         RefreshResult refreshed = scopeRefresh.refreshForScopes(session, cookieHeader, requested, now);
         return switch (refreshed) {
             case RefreshResult.Mediate(SessionBinding.BoundSession bound) -> {
-                if (bound.session().activeScopes().containsAll(scopes)) {
+                Set<String> refreshedActive = bound.session().activeScopes();
+                if (refreshedActive.containsAll(scopes) && refreshedActive.containsAll(route.neededScopes())) {
                     LOGGER.debug("Upstream of route '%s' challenged a scope the refresh obtained — replaying the "
                             + "bodyless request once", route.id());
-                    yield UpstreamDecision.replay(bound.session().accessToken(), bound.session().activeScopes(),
+                    yield UpstreamDecision.replay(bound.session().accessToken(), refreshedActive,
                             bound.setCookieHeaders());
                 }
-                // Kept, but the refresh did not obtain the set — a narrower grant, a refresh that is
-                // backing off, or no refresh path at all. The request is never replayed short.
+                // Kept, but the refreshed active set lacks a challenged scope or a scope the route needs — a
+                // narrower grant (a processed refresh may narrow the active set), a refresh that is backing
+                // off, or no refresh path at all. The request is never replayed short of either set.
                 yield browserStepUp(route, scopeQuery(scopes), bound.setCookieHeaders());
             }
             case RefreshResult.SessionEnded() -> refreshFailure(route, sessionBinding.clearingSetCookieHeaders());

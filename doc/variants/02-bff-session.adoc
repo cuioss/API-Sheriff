@@ -265,15 +265,22 @@ the relayed token itself, with a `WWW-Authenticate` challenge. By default that r
 the client like any other answer. A route whose effective `auth` block declares
 `upstream_step_up: true` answers it instead
 (link:../adr/0086-Upstream-signalled_step-up_refreshes_and_replays_a_bodyless_request_once_and_answers_every_other_challenge_with_a_browser_step-up_that_merges_into_the_live_session.adoc[ADR-0086]);
-the key is refused at boot on a posture that bears no session and without `oidc.step_up.path`. The
-two mechanisms are separate and share only the step-up path.
+the key is refused at boot on a posture that bears no session, and refused when `oidc.step_up.path`
+is not configured -- either refusal alone stops the boot. The two mechanisms are separate and share
+the step-up path and the scope-driven refresh of <<_scope_enforcement>>, nothing else.
 
+* *No challenge* -- including a challenge with a malformed or over-bound parameter (a `max_age`
+  outside `0` to `999999999`, an `acr_values` over 1024 characters, scope names outside the RFC 6749
+  grammar or beyond 8 of 128 characters): relayed unchanged.
 * *A missing scope inside the grant, on a bodyless `GET` or `HEAD`* (`403` with
-  `error="insufficient_scope"`, RFC 6750): one refresh for the session's scopes plus the named ones,
-  then the same request is sent once more with only `Authorization` changed. Nothing is buffered, so
-  no other request is ever sent twice.
-* *Everything else* -- a scope outside the grant, a request with a body or another method, an RFC 9470
-  `insufficient_user_authentication` challenge (`401`): `403` `application/problem+json` with a
+  `error="insufficient_scope"`, RFC 6750): one refresh for the session's scopes plus the named ones;
+  only when the refreshed session carries the named scopes and every scope the route needs is the
+  same request sent once more, with only `Authorization` changed. Its answer is relayed when it
+  carries no challenge; a renewed challenge gets the terminal `403` or the browser leg below, never a
+  further refresh or attempt. Nothing is buffered, so no other request is ever sent twice.
+* *Every other actionable challenge* -- a scope outside the grant, a request with a body or another
+  method, a refresh that obtained less, an RFC 9470 `insufficient_user_authentication` challenge
+  (`401`): `403` `application/problem+json` with a
   `step_up_url` on `oidc.step_up.path`. The application opens it in a hidden iframe or a popup; the
   step-up merges into the live session and lands on a gateway page that posts `completed` or
   `refused` to the application, which then retries or stops.
@@ -281,8 +288,12 @@ two mechanisms are separate and share only the step-up path.
   `auth_time` that satisfy the challenge: the terminal `403` without `step_up_url`, logged
   `ApiSheriff-155`, since neither a refresh nor a step-up can cure it.
 
-A request causes at most one refresh, one second attempt and one `step_up_url`; a refusal anywhere
-leaves the session as it was. The application's part and the upstream's contract are in
+The leg adds at most one refresh, one second attempt and one `step_up_url` to a request, beside any
+refresh the session stage made for it before dispatch (near expiry, or for a declared scope). A
+refused step-up -- at its start, at the IdP or at the callback -- leaves the session as it was. A
+refresh the IdP refuses is a refresh failure, not a step-up refusal: it is answered `401` under
+either `on_failure` policy, and the session is kept or ended by the failure's kind as in
+<<_transparent_token_refresh>> -- a refresh that ends the session clears its cookies. The application's part and the upstream's contract are in
 link:../user/bff-session.adoc#upstream-step-up[the operator guide].
 
 == User-Info Endpoint

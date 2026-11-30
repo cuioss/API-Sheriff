@@ -402,7 +402,9 @@ public sealed interface UpstreamChallenge {
             }
             element.append(c);
         }
-        if (quoted || escaped) {
+        // An escape is only ever opened inside a quoted string, so an unfinished escape leaves that string
+        // unclosed: the quoted flag alone covers both.
+        if (quoted) {
             return null;
         }
         addElement(elements, element);

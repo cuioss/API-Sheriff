@@ -3986,8 +3986,11 @@ link:adr/0057-Session_routes_obtain_their_declared_scopes_by_refreshing_inside_t
   next refresh waits out the back-off instead of hammering the provider. The request is still never
   relayed short of a scope, because the stage compares again and widens or refuses.
 * *RFC 9470 step-up leg.* An RFC 9470 step-up re-drive still requests the static `oidc.scopes`
-  (recorded in ADR-0083); the session-side lookup that re-drive uses is currently unwired. This is
-  the `acr` leg, not the `oidc.step_up.path` scope widening of <<bff-17>>.
+  (recorded in ADR-0083). The re-drive is reachable through the step-up path's upstream-signalled
+  trigger (ADR-0086, <<bff-22>>); the integration suite asserts the `step_up_url` answer but does not
+  follow an `acr_values` step-up through its callback, so the pushed re-drive and its merge into the
+  live session are proven at unit level only. This is the `acr` leg, not the `oidc.step_up.path`
+  scope widening of <<bff-17>>.
 
 *Assertion.* A navigation login on a scoped session route carries exactly `oidc.scopes ∪
 endpoint.scopes`, and `/bff/login?returnUrl=` to an unauthenticated target carries exactly
@@ -4564,10 +4567,13 @@ could be stale by the time the record is stored. A refused login has therefore a
 identity provider one authenticated request and one stored `request_uri`, which expires there
 unused. Whether the store gains a reservation taken before the push is an open decision of ADR-0085.
 
-*Residual risk (accepted) -- the RFC 9470 step-up seam has no live caller.* The RFC 9470 re-drive
-(`StepUpCoordinator`) is assembled and its request is pushed, but no edge code calls it. On that
-seam the control is proven at unit level only (<<bff-15>>). It is not the step-up *path*
-(`oidc.step_up.path`, <<bff-17>>), which is live and starts a session widening.
+*Residual risk (accepted) -- the pushed RFC 9470 step-up re-drive is proven at unit level only.* The
+RFC 9470 re-drive (`StepUpCoordinator`) pushes its request and is reachable through the step-up
+path's upstream-signalled trigger (ADR-0086, <<bff-22>>). The integration suite asserts the
+`step_up_url` answer to an upstream's `insufficient_user_authentication` challenge but does not
+follow an `acr_values` step-up through its callback, so the pushed re-drive and its merge into the
+live session are proven at unit level only (<<bff-15>>). The scope trigger of the same path starts
+a session widening, which the integration stack does reach (<<bff-17>>).
 
 *Residual risk (accepted) -- parts of the pushed widening are proven at unit level only.* What the
 pushed request of a widening carries, the interactive re-drive, and that a refused push stores
@@ -4884,7 +4890,10 @@ streamed proxy (<<gw-02>>). Clickjacking and cross-site framing of an authentica
 * *Once, and only `Authorization` changes.* The replay carries the same method, URI and forwarded
   headers; only the bearer is the refreshed one. Its answer is never refreshed or replayed again.
 * *Only inside the grant.* A replay follows one scope-driven refresh for scopes inside the session's
-  granted set; it never obtains a scope the identity provider has not granted the session.
+  granted set; it never obtains a scope the identity provider has not granted the session. The
+  request is replayed only when the refreshed session carries the named scopes and every scope the
+  route needs; a refresh that obtains less is answered with the browser step-up, so no request is
+  replayed with a token short of what its route needs.
 * *The upstream's part.* The upstream answers the challenge before any side effect. That is a
   deployment contract the gateway cannot check, and it is documented as one.
 
@@ -4902,15 +4911,21 @@ streamed proxy (<<gw-02>>). Clickjacking and cross-site framing of an authentica
   the parameters again. A cross-site link or frame cannot start a widening for scopes it chose.
 * *The identity provider stays the bound.* The scopes are requested for the live session, so consent
   and client-scope assignment at the identity provider decide what is granted. A scope the client is
-  not assigned is refused at the pushed request and the page reports `refused`.
+  not assigned is refused at the pushed request and the page reports `refused` -- at the step-up
+  start and on the callback's interactive re-drive alike, with nothing stored because the push
+  precedes the pending record. Only a saturated pending store (`503`), a callback without a live
+  record (`400`/`403`) and a failed session write (`500`) answer a bare status and post nothing.
 * *Merge into the live session only.* Both the scope and the `acr` step-up merge after the subject
-  check of <<bff-17>>; a refusal anywhere leaves the session byte-identical.
+  check of <<bff-17>>; a refused step-up, at any stage, leaves the session byte-identical. A refresh
+  the identity provider refuses on the replay leg is a refresh failure, not a step-up refusal: it is
+  answered `401`, and a refresh that ends the session clears its cookies (<<bff-08>>).
 * *The completion page.* Fixed body, no request, identity-provider or token text; per-response
   128-bit nonce in a `Content-Security-Policy` of `default-src 'none'` with
   `frame-ancestors 'self'`; `X-Frame-Options: SAMEORIGIN`; `no-store`; `no-referrer`. Its message is
   posted to the gateway's own origin only. For this one response the page's headers replace
   `security_headers.frame_deny`, so a same-origin hidden iframe can host it; no other origin can.
-* *Bounded work.* A request causes at most one refresh, one replay and one step-up answer. A
+* *Bounded work.* The leg adds at most one refresh, one replay and one step-up answer to a request,
+  beside any refresh the session stage made for it before dispatch (<<bff-15>>, near expiry). A
   challenge the session already satisfies is answered `403` without a `step_up_url`
   (`ApiSheriff-155`, latched per route and kind), so an upstream cannot drive a refresh or step-up
   loop. A step-up pending record counts against the per-source cap of <<bff-20>>.
@@ -4940,7 +4955,8 @@ The replay of a scope inside a narrowed active set is asserted at unit level onl
 the active and granted sets are equal after login and after a widening, so the integration suite
 cannot produce it. The proof, the session requirement and the parameter checks of the step-up start
 (`StepUpEndpointTest`, `CsrfDefenceTest`), the page's headers and nonce (`StepUpCompletionPageTest`),
-the merge and every callback refusal on the opener landing (`CallbackEndpointTest`) and the
+the merge and every callback refusal on the opener landing -- a refused interactive re-drive push
+included, beside the saturated store that stays `503` -- (`CallbackEndpointTest`) and the
 pending-store count (`PendingAuthorizationStoreTest`) are unit-level. Against the native image and
 Keycloak, `BffUpstreamStepUpIT` asserts a scope outside the grant answered with `step_up_url`, the
 `prompt=none` step-up completing in the page with matching header and script nonces and the retried

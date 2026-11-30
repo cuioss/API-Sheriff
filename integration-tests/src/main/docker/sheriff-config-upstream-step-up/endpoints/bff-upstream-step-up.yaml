@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=../../../../../../api-sheriff/src/main/resources/schema/endpoint.schema.json
 # The session route that turns the upstream-signalled step-up leg on (auth.upstream_step_up: true),
-# exercised by BffUpstreamStepUpIT on the one-off gateway of ../gateway.yaml.
+# exercised by BffUpstreamStepUpIT on a one-off gateway whose gateway.yaml it derives from sheriff-config.
 #
 # WHY IT IS NOT UNDER sheriff-config/endpoints/. Every gateway instance of the stack mounts that
 # directory, so a route declared there would turn the leg on for every instance, the two
@@ -21,7 +21,7 @@
 #     already holds, which the loop guard answers 403 without a step_up_url.
 #
 # The UPSTREAM alias resolves to the ChallengingUpstreamRig container, because the test sets
-# TOPOLOGY_UPSTREAM on the gateway (see ../gateway.yaml). The shared /app route reaches the same
+# TOPOLOGY_UPSTREAM on the gateway (see BffUpstreamStepUpIT). The shared /app route reaches the same
 # upstream without the key and relays its challenge unchanged, which is the matched control.
 #
 # The file declares no allowed_methods, forward or security_filter key: the assertions it backs are

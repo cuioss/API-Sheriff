@@ -81,19 +81,28 @@ token-binding check of <<_bff_client_controls>>, and RFC 9457 rendering for gate
 
 *The scope check above acts on what the gateway's configuration declares; an upstream can ask for
 more after the fact.* On HTTP proxy routes whose effective `auth` block declares
-`upstream_step_up: true` (refused at boot on a posture without a session and without
-`oidc.step_up.path`), a request let through on a session has its upstream answer read before any
-byte reaches the client
+`upstream_step_up: true` (refused at boot on a posture without a session, or without
+`oidc.step_up.path` -- each refusal on its own), a request let through on a session has its upstream
+answer read before any byte reaches the client
 (link:../adr/0086-Upstream-signalled_step-up_refreshes_and_replays_a_bodyless_request_once_and_answers_every_other_challenge_with_a_browser_step-up_that_merges_into_the_live_session.adoc[ADR-0086]):
 
-* *No challenge* -- the answer is relayed, as on every other route.
+* *No challenge* -- the answer is relayed, as on every other route. A challenge with a malformed or
+  over-bound parameter (`max_age` outside `0..999999999`, `acr_values` over 1024 characters, scope
+  tokens outside the RFC 6749 grammar or beyond 8 tokens of 128 characters) counts as no challenge
+  and is relayed unchanged.
 
 * *`403 insufficient_scope` inside `S`, on a bodyless `GET` or `HEAD`* -- one scope-driven refresh
-  requesting `A ∪ scope` through the same leg the session check uses, then exactly one replay of the
-  request with only `Authorization` changed; the second answer is relayed with the refresh's
-  `Set-Cookie`. A failed refresh, or one that lost to a concurrent widening, is `401` with no replay.
+  requesting `A ∪ scope` through the same leg the session check uses. Only when the refreshed active
+  set carries the named scopes and every scope the route needs is the request replayed, exactly
+  once, with only `Authorization` changed and the refresh's `Set-Cookie`; a refresh that obtains less
+  is answered with the browser leg below. The replay's answer is relayed only when it carries no
+  challenge: a scope challenge the replayed token already carries gets the terminal `403` without
+  `step_up_url`, any other challenge -- every RFC 9470 challenge included -- the browser leg, and it
+  is never refreshed or replayed again. A failed refresh, or one that lost to a concurrent widening,
+  is `401` with no replay.
 
-* *Every other challenge* -- a scope outside `S`, a request with a body or another method, a
+* *Every other actionable challenge* -- an in-bound challenge naming a scope outside `S`, a request
+  with a body or another method, a refresh that obtained less, a
   `401 insufficient_user_authentication` (RFC 9470) -- is answered `403 UPSTREAM_STEP_UP_REQUIRED`
   with `step_up_url` on `oidc.step_up.path` (`?scope=` or `?acr_values=&max_age=`). The step-up path's
   upstream-signalled trigger requires a same-origin navigation proof and a live session, widens
@@ -101,7 +110,8 @@ byte reaches the client
   page that posts `completed` or `refused` to the opener or parent window.
 
 * *A challenge the session already satisfies* -- the terminal `403` without `step_up_url`
-  (`ApiSheriff-155`). A request causes at most one refresh, one replay and one step-up answer.
+  (`ApiSheriff-155`). The leg adds at most one refresh, one replay and one step-up answer to a
+  request, beside any refresh the session check made for it before dispatch.
 
 The two mechanisms share the step-up path and the refresh leg, nothing else: the session check runs
 before dispatch on the configured `neededScopes`, the upstream-signalled leg after dispatch on what

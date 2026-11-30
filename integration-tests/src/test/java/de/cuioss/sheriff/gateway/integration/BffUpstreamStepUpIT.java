@@ -73,14 +73,30 @@ import org.junit.jupiter.params.provider.ValueSource;
  * <h2>The topology</h2>
  *
  * One one-off server-mode BFF gateway, {@value #GATEWAY}, on the compose network, published on
- * {@value #APPLICATION_PORT}. Its configuration is assembled below {@code target/} from the shared
- * {@code sheriff-config} tree, {@code sheriff-config-upstream-step-up/gateway.yaml} as its
- * {@code gateway.yaml} and {@code sheriff-config-upstream-step-up/endpoints/bff-upstream-step-up.yaml}
- * beside the shared endpoint files, so the key-on route {@value #KEY_ON} reaches this gateway alone. It
- * authenticates as {@code integration-client} with the committed key files, so the signing-key
- * directory is mounted and {@code OIDC_DPOP_KEY_FILE} names the proof key. {@code TOPOLOGY_UPSTREAM}
- * points the shared {@code UPSTREAM} alias at {@link ChallengingUpstreamRig}, an auxiliary container on
- * the same network that publishes no port. See {@code doc/development/integration-test-topology.adoc}.
+ * {@value #APPLICATION_PORT}. Its configuration is assembled below {@code target/} by
+ * {@link #assembleConfiguration(Path)}: the shared {@code sheriff-config} tree, a {@code gateway.yaml}
+ * derived from the shared {@code sheriff-config/gateway.yaml}, and
+ * {@code sheriff-config-upstream-step-up/endpoints/bff-upstream-step-up.yaml} beside the shared endpoint
+ * files, so the key-on route {@value #KEY_ON} reaches this gateway alone. It authenticates as
+ * {@code integration-client} with the committed key files, so the signing-key directory is mounted and
+ * {@code OIDC_DPOP_KEY_FILE} names the proof key. {@code TOPOLOGY_UPSTREAM} points the shared
+ * {@code UPSTREAM} alias at {@link ChallengingUpstreamRig}, an auxiliary container on the same network
+ * that publishes no port. See {@code doc/development/integration-test-topology.adoc}.
+ *
+ * <h2>The descriptor is derived, not committed</h2>
+ *
+ * The shared document already carries everything the leg needs: {@code oidc.step_up.path}, server
+ * session mode with refresh enabled, {@code integration-client} and its two key files. So the
+ * descriptor is {@link OneOffGatewayContainers#writeDerivedDescriptor(String, Path, String, int, Map, List)}
+ * over that document, the same derivation the sibling one-off gateways use, with two changes and no
+ * more: the gateway-origin triple moves from {@value #SHARED_ORIGIN} to this gateway's own origin, and
+ * the {@link #REMOVED_BLOCKS} are left out — {@code tls}, whose {@code passthrough_sni} would start the
+ * SNI front listener on 8443, and {@code portal}, whose {@code error_pages: true} would turn an
+ * HTML-accepting error answer into a page. The anchors, issuers and every other block are the shared
+ * document's, so a shared endpoint that names a new anchor resolves here as on a compose instance. The
+ * offline check of {@code .github/workflows/config-validation.yml} validates the set
+ * {@link UpstreamStepUpConfigurationTest} assembles through the very same method, so it checks what
+ * this suite starts.
  *
  * <h2>What this suite proves</h2>
  *
@@ -147,12 +163,30 @@ class BffUpstreamStepUpIT {
     /** The gateway container, and its alias on the compose network. */
     private static final String GATEWAY = "sheriff-upstream-step-up";
 
-    private static final Path FIXTURE = DOCKER.resolve("sheriff-config-upstream-step-up");
-    private static final Path DESCRIPTOR = FIXTURE.resolve("gateway.yaml");
-    private static final Path ENDPOINT_FILE = FIXTURE.resolve(Path.of("endpoints", "bff-upstream-step-up.yaml"));
+    /** The shared document this gateway's descriptor is derived from. */
+    static final Path SHARED_DESCRIPTOR = DOCKER.resolve(Path.of("sheriff-config", "gateway.yaml"));
+
+    /** The gateway origin the shared document names, which the derivation retargets. */
+    static final String SHARED_ORIGIN = "https://localhost:10443";
+
+    /**
+     * The top-level blocks of the shared document this gateway must not carry: {@code tls}, whose
+     * {@code passthrough_sni} would start the SNI front listener on 8443, and {@code portal}, whose
+     * {@code error_pages: true} would answer an HTML-accepting error with a page.
+     */
+    static final List<String> REMOVED_BLOCKS = List.of("tls", "portal");
+
+    private static final Path ENDPOINT_FILE = DOCKER.resolve(
+            Path.of("sheriff-config-upstream-step-up", "endpoints", "bff-upstream-step-up.yaml"));
 
     /** Where this suite assembles what it mounts; a build output, never committed. */
     private static final Path WORK = Path.of("target", "upstream-step-up");
+
+    /**
+     * Where {@link UpstreamStepUpConfigurationTest} assembles the configuration set the offline check of
+     * {@code .github/workflows/config-validation.yml} validates.
+     */
+    static final Path OFFLINE_CHECK_SET = WORK.resolve("config-validation");
 
     /** Where the gateway finds the proof key, in the mounted signing-key directory. */
     private static final String PROOF_KEY_FILE = "/app/signing-keys/dpop-ec.pem";
@@ -208,8 +242,7 @@ class BffUpstreamStepUpIT {
         removeContainer(GATEWAY);
         String network = composeNetwork();
         rig = ChallengingUpstreamRig.start(network, List.of(GRANTABLE_SCOPE, REFUSED_SCOPE));
-        Path configuration = assembleConfigurationDirectory(WORK.resolve("configuration"), DESCRIPTOR,
-                List.of(ENDPOINT_FILE));
+        Path configuration = assembleConfiguration(WORK.resolve("configuration"));
         List<String> environment = new ArrayList<>();
         ENVIRONMENT.forEach((name, value) -> environment.add(name + "=" + value));
         startBffGatewayWithSigningKeys(new BffGateway(GATEWAY, network, GATEWAY, APPLICATION_PORT, configuration,
@@ -226,6 +259,35 @@ class BffUpstreamStepUpIT {
         if (rig != null) {
             rig.close();
         }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // The configuration: one derivation for this suite and for the offline check of config-validation.yml
+    // ---------------------------------------------------------------------------------------------
+
+    /**
+     * Derives this gateway's descriptor from {@link #SHARED_DESCRIPTOR}: the origin triple retargeted at
+     * {@value #APPLICATION_PORT} and the {@link #REMOVED_BLOCKS} left out, nothing else changed.
+     *
+     * @return the derived descriptor, below {@code target/}{@value #GATEWAY}
+     */
+    static Path derivedDescriptor() {
+        return OneOffGatewayContainers.writeDerivedDescriptor(GATEWAY, SHARED_DESCRIPTOR, SHARED_ORIGIN,
+                APPLICATION_PORT, Map.of(), REMOVED_BLOCKS);
+    }
+
+    /**
+     * Assembles the configuration directory this gateway mounts: the shared tree, the
+     * {@link #derivedDescriptor() derived descriptor} as its {@code gateway.yaml} and the key-on endpoint
+     * file beside the shared ones. {@link UpstreamStepUpConfigurationTest} assembles the set the offline
+     * check of {@code .github/workflows/config-validation.yml} validates through this method too, so the
+     * workflow and this suite cannot assemble two different configurations.
+     *
+     * @param destination where to assemble; strictly below the module's {@code target/}
+     * @return the assembled directory, absolute
+     */
+    static Path assembleConfiguration(Path destination) {
+        return assembleConfigurationDirectory(destination, derivedDescriptor(), List.of(ENDPOINT_FILE));
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -375,7 +437,10 @@ class BffUpstreamStepUpIT {
     // The boot rules
     // ---------------------------------------------------------------------------------------------
 
-    /** A configuration the boot refuses, made from the committed fixture by one textual change. */
+    /**
+     * A configuration the boot refuses, made by one textual change to the derived descriptor or to the
+     * committed endpoint file.
+     */
     enum BootRefusal {
 
         /** The removed key {@code oidc.step_up.enabled}, declared. */
@@ -408,10 +473,10 @@ class BffUpstreamStepUpIT {
         }
     }
 
-    /** The committed text each {@link BootRefusal} changes. */
+    /** The text each {@link BootRefusal} changes. */
     private static final class Fixture {
 
-        /** The {@code oidc.step_up} block of the descriptor. */
+        /** The {@code oidc.step_up} block of the derived descriptor, as the derivation renders it. */
         static final String STEP_UP_BLOCK = "  step_up:\n    path: /bff/step-up\n";
 
         /** The endpoint-level {@code auth} block of the key-on endpoint. */
@@ -424,8 +489,7 @@ class BffUpstreamStepUpIT {
     @Test
     @DisplayName("control: the unmodified configuration passes the boot pipeline and the image's offline check")
     void unmodifiedConfigurationPasses() {
-        Path configuration = assembleConfigurationDirectory(WORK.resolve("boot-control"), DESCRIPTOR,
-                List.of(ENDPOINT_FILE));
+        Path configuration = assembleConfiguration(WORK.resolve("boot-control"));
 
         List<String> expected = jvmVerdict(configuration);
         OfflineCheck check = offlineCheck(configuration);
@@ -455,26 +519,27 @@ class BffUpstreamStepUpIT {
     }
 
     /**
-     * The configuration directory of a refusal: the committed descriptor and endpoint file, one of them
-     * changed as the refusal says, assembled below {@code target/} like the gateway's own.
+     * The configuration directory of a refusal: the derived descriptor and the committed endpoint file,
+     * one of them changed as the refusal says, assembled below {@code target/} like the gateway's own.
      */
     private static Path refusedConfiguration(BootRefusal refusal) throws IOException {
         Path variant = WORK.resolve("boot-" + refusal.name().toLowerCase(Locale.ROOT));
-        Path source = refusal.inDescriptor ? DESCRIPTOR : ENDPOINT_FILE;
-        String committed = Files.readString(source, StandardCharsets.UTF_8);
-        int at = committed.indexOf(refusal.committed);
-        assertTrue(at >= 0 && at == committed.lastIndexOf(refusal.committed),
+        Path derived = derivedDescriptor();
+        Path source = refusal.inDescriptor ? derived : ENDPOINT_FILE;
+        String original = Files.readString(source, StandardCharsets.UTF_8);
+        int at = original.indexOf(refusal.committed);
+        assertTrue(at >= 0 && at == original.lastIndexOf(refusal.committed),
                 () -> source + " must hold the text " + refusal + " changes exactly once");
         Path changed = variant.resolve("input").resolve(source.getFileName());
         Files.createDirectories(changed.getParent());
-        Files.writeString(changed, committed.replace(refusal.committed, refusal.replacement), StandardCharsets.UTF_8);
-        Path descriptor = refusal.inDescriptor ? changed : DESCRIPTOR;
+        Files.writeString(changed, original.replace(refusal.committed, refusal.replacement), StandardCharsets.UTF_8);
+        Path descriptor = refusal.inDescriptor ? changed : derived;
         Path endpoint = refusal.inDescriptor ? ENDPOINT_FILE : changed;
         return assembleConfigurationDirectory(variant.resolve("configuration"), descriptor, List.of(endpoint));
     }
 
     /** The boot pipeline's violations over a configuration, rendered as the offline check prints them. */
-    private static List<String> jvmVerdict(Path configuration) {
+    static List<String> jvmVerdict(Path configuration) {
         return new ConfigBootPipeline(new EnvSecretResolver(ENVIRONMENT::get)).run(configuration, null)
                 .violations().stream().map(BffUpstreamStepUpIT::invalidLine).toList();
     }

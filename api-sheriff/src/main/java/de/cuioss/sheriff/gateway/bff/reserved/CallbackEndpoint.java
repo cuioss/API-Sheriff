@@ -40,6 +40,8 @@ import de.cuioss.sheriff.gateway.bff.pending.PendingAuthorizationRecord;
 import de.cuioss.sheriff.gateway.bff.pending.PendingAuthorizationStore;
 import de.cuioss.sheriff.gateway.bff.session.SessionBinding;
 import de.cuioss.sheriff.gateway.bff.session.SessionRecord;
+import de.cuioss.sheriff.gateway.events.EventType;
+import de.cuioss.sheriff.gateway.events.GatewayException;
 import de.cuioss.sheriff.token.client.flow.AuthorizationCodeFlow;
 import de.cuioss.sheriff.token.client.flow.CallbackParameters;
 import de.cuioss.sheriff.token.client.flow.FlowContext;
@@ -156,7 +158,12 @@ import org.jspecify.annotations.Nullable;
  *       full of live records it raises
  *       {@link de.cuioss.sheriff.gateway.events.EventType#PENDING_AUTHORIZATION_SATURATED} out of
  *       {@link #handle}, no binding cookie is set, the live session is unchanged, and the edge answers
- *       {@code 503} with {@code Retry-After: 30}.</li>
+ *       {@code 503} with {@code Retry-After: 30}, whatever the widening's landing. The re-drive pushes
+ *       its request before it stores anything; when the identity provider refuses that push, the
+ *       {@code 502} {@link EventType#UPSTREAM_ERROR} refusal of
+ *       {@link de.cuioss.sheriff.gateway.bff.login.ScopedEngineFlows} propagates out of {@link #handle}
+ *       for a {@code NAVIGATION} widening, and the edge answers {@code 502}; an {@code OPENER} widening
+ *       is answered the refused completion page instead (below).</li>
  *   <li><strong>Any other error, or any error on the interactive attempt</strong>, is terminal:
  *       {@code 403}, no {@code Set-Cookie}, the live session unchanged and no further redirect.</li>
  *   <li><strong>Success.</strong> The live session is resolved from the request {@code Cookie}
@@ -191,12 +198,17 @@ import org.jspecify.annotations.Nullable;
  * does not re-drive ({@code invalid_scope}, {@code access_denied}, an interaction-needed error on the
  * interactive attempt, …), a failed code exchange or token validation, validated tokens without a subject,
  * a returned state that does not match the consumed record, a subject mismatch, a callback without a live session, a grant still lacking a sought scope, a session
- * terminated before the write — is answered the completion page with the {@code refused} outcome, a
- * {@code 200} carrying only the clear of the consumed binding cookie, instead of the bare {@code 400} /
- * {@code 403} a {@code NAVIGATION} widening gets. It is the same refusal: nothing is written, the live
- * session stays exactly as it was, and the WARN records below are emitted unchanged. The interaction-needed
- * re-drive of a silent attempt is not a refusal and stays a {@code 302}, so a popup carries the user on to
- * the interactive attempt. A merge the binding cannot hold stays the {@code 500} of a failed write.
+ * terminated before the write, and a push of the interactive re-drive the identity provider refuses — is
+ * answered the completion page with the {@code refused} outcome, a {@code 200} carrying only the clear of
+ * the consumed binding cookie, instead of the bare {@code 400} / {@code 403} / {@code 502} a
+ * {@code NAVIGATION} widening gets. It is the same refusal: nothing is written, the live session stays
+ * exactly as it was, and the WARN records below are emitted unchanged. A refused re-drive push stores
+ * nothing either, because the push precedes the pending store; it is recorded as the step-up endpoint
+ * records a push refused at the step-up start — {@code ApiSheriff-132} by the push's own latch, and one
+ * fixed-text {@code DEBUG} line here. The interaction-needed re-drive of a silent attempt is not a refusal
+ * and stays a {@code 302}, so a popup carries the user on to the interactive attempt. A merge the binding
+ * cannot hold stays the {@code 500} of a failed write, and a saturated pending store on the re-drive stays
+ * the bare {@code 503}, for an {@code OPENER} widening as for a {@code NAVIGATION} one.
  * <p>
  * <strong>An RFC 9470 step-up merges like a widening.</strong> A widening record of purpose
  * {@link PendingAuthorizationRecord.Widening.Purpose#AUTHENTICATION AUTHENTICATION} is the re-drive of the
@@ -339,10 +351,10 @@ public final class CallbackEndpoint {
      *         {@code 400}/{@code 403} error outcome when the callback is rejected or any other widening is
      *         refused, or a {@code 500} error outcome when the validated session could not be bound
      *         or persisted (e.g. the sealed cookie-mode value exceeds the cookie-size budget)
-     * @throws de.cuioss.sheriff.gateway.events.GatewayException with
-     *                                                           {@code PENDING_AUTHORIZATION_SATURATED}
-     *                                                           when an interactive re-drive finds the
-     *                                                           pending store full of live records
+     * @throws GatewayException with {@code PENDING_AUTHORIZATION_SATURATED} when an interactive re-drive
+     *                          finds the pending store full of live records, and with {@code UPSTREAM_ERROR}
+     *                          when the identity provider refuses the pushed request of the interactive
+     *                          re-drive of a {@code NAVIGATION} widening
      */
     public CallbackOutcome handle(String rawParameters, @Nullable String cookieHeader, String quotaKey,
             Instant now) {
@@ -403,7 +415,9 @@ public final class CallbackEndpoint {
     /**
      * Answers an IdP error response on an already-bound callback: {@code 400} for a login; for a
      * widening, exactly one interactive re-drive when a silent attempt needs interaction, otherwise a
-     * terminal {@code 403} leaving the live session unchanged.
+     * terminal {@code 403} leaving the live session unchanged. A refused push of that re-drive is the
+     * terminal refusal of an {@code OPENER} widening; for a {@code NAVIGATION} widening it propagates as
+     * the {@code 502} {@link EventType#UPSTREAM_ERROR}. A saturated pending store propagates for both.
      */
     private CallbackOutcome answerError(CallbackParameters params, PendingAuthorizationRecord pending,
             String quotaKey, Instant now) {
@@ -416,7 +430,20 @@ public final class CallbackEndpoint {
         }
         if (widening.attempt() == PendingAuthorizationRecord.Widening.Attempt.SILENT
                 && INTERACTION_NEEDED.contains(reason)) {
-            LoginRedirect redrive = sessionWidening.redriveInteractive(pending, quotaKey, now);
+            LoginRedirect redrive;
+            try {
+                redrive = sessionWidening.redriveInteractive(pending, quotaKey, now);
+            } catch (GatewayException failure) {
+                if (failure.getEventType() != EventType.UPSTREAM_ERROR
+                        || widening.landing() != PendingAuthorizationRecord.Widening.Landing.OPENER) {
+                    throw failure;
+                }
+                // The push precedes the pending store: nothing was stored, no cookie minted, the session
+                // untouched. An opener learns of the refusal from the page, as at the step-up start.
+                LOGGER.debug("Interactive re-drive push of an opener widening refused by the identity provider — "
+                        + "refused");
+                return refuse(widening, FORBIDDEN);
+            }
             LOGGER.debug("Silent session widening needs interaction (%s) — re-driving one interactive attempt",
                     reason);
             return CallbackOutcome.redirect(redrive.authorizationUrl(), redrive.setCookieHeaders());

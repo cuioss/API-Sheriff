@@ -440,10 +440,11 @@ class UpstreamChallengeTest {
 
             UpstreamChallenge.InsufficientScope scope = new UpstreamChallenge.InsufficientScope(source);
             source.add("openid");
+            Set<String> scopes = scope.scopes();
 
             assertAll("an independent, unmodifiable, ordered copy",
-                    () -> assertEquals(List.of("orders", "profile"), List.copyOf(scope.scopes())),
-                    () -> assertThrows(UnsupportedOperationException.class, () -> scope.scopes().add("openid")));
+                    () -> assertEquals(List.of("orders", "profile"), List.copyOf(scopes)),
+                    () -> assertThrows(UnsupportedOperationException.class, () -> scopes.add("openid")));
         }
 
         @Test

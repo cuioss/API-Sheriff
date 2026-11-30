@@ -775,6 +775,8 @@ public class BffRuntimeProducer {
         // both navigation seams, and the runtime exposes it to the edge for the reserved paths.
         PendingQuotaKeys pendingQuotaKeys = pendingQuotaKeys();
         OidcConfig.StepUp stepUp = oidc.stepUp();
+        // Resolved once: the session stage's 403 and the upstream-signalled leg's step_up_url name it.
+        @Nullable String stepUpPath = stepUp == null ? null : stepUp.path();
         SessionAuthenticationStage sessionStage = new SessionAuthenticationStage(sessionBinding,
                 tokenRefresh,
                 scopeRefresh,
@@ -793,7 +795,7 @@ public class BffRuntimeProducer {
                 },
                 pendingQuotaKeys,
                 onFailure,
-                stepUp == null ? null : stepUp.path(),
+                stepUpPath,
                 clock);
 
         // D7 RFC 9470 step-up — the engine StepUpHandler mints the step-up transaction inside
@@ -898,7 +900,7 @@ public class BffRuntimeProducer {
         // wherever upstream_step_up is declared. An RFC 9470 challenge the relayed session already
         // satisfies is judged by the step-up coordinator's own check and answered the terminal 403.
         UpstreamStepUp upstreamStepUp = new UpstreamStepUp(sessionBinding, scopeRefresh, sessionSatisfaction,
-                stepUp == null ? null : stepUp.path(), clock);
+                stepUpPath, clock);
         return new BffRuntime(sessionStage, csrfDefence, stepUpCoordinator, callbackEndpoint, logoutEndpoint,
                 backchannelLogoutEndpoint, userInfoEndpoint, loginInitiationEndpoint, stepUpEndpoint,
                 clientCredential.jwksEndpoint(), gatewayJson, sessionRelays, sessionHeld, pendingQuotaKeys,

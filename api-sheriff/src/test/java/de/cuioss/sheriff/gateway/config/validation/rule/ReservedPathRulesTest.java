@@ -30,6 +30,7 @@ import de.cuioss.sheriff.gateway.config.load.ConfigError;
 import de.cuioss.sheriff.gateway.config.model.GatewayConfig;
 import de.cuioss.sheriff.gateway.config.model.OidcConfig;
 import de.cuioss.sheriff.gateway.config.validation.ConfigValidator;
+import de.cuioss.test.generator.Generators;
 import de.cuioss.test.generator.junit.EnableGeneratorController;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -812,8 +813,9 @@ class ReservedPathRulesTest {
      * The canonical-form and shape review the four reserved paths of the {@code redirect_uri} and
      * {@code logout} keys are held to: the callback path of {@code oidc.redirect_uri},
      * {@code oidc.logout.path}, the path of {@code oidc.logout.post_logout_redirect_uri} and
-     * {@code oidc.logout.backchannel_path}. Each is judged on the path the registry registers for it,
-     * at the key's own pointer.
+     * {@code oidc.logout.backchannel_path}. A path-valued key is judged on its declared value, a
+     * URI-valued key on the path the registry derives from it, each at the key's own pointer; a declared
+     * value that registers no path is refused, an omitted key is not.
      * <p>
      * The refused spellings are literals: each is one shape the rule exists to refuse. They carry no
      * percent-encoded character, because the path of a URI-valued key is the decoded path component —
@@ -827,6 +829,7 @@ class ReservedPathRulesTest {
         private static final String ORIGIN = "https://gateway.example.com";
         private static final String CANONICAL_REFUSAL = "must be a canonical gateway path";
         private static final String SHAPE_REFUSAL = "must be an absolute gateway path starting with a single '/'";
+        private static final String LOGOUT_RETURN_REFUSAL = "registers no logout return endpoint";
 
         /** The four keys, each placing a path where it registers one, with its pointer. */
         enum CallbackOrLogoutKey {
@@ -933,14 +936,67 @@ class ReservedPathRulesTest {
                     () -> refusals.getFirst().message());
         }
 
-        @Test
-        @DisplayName("Should judge nothing for a logout key that registers no path")
-        void shouldIgnoreAKeyThatRegistersNoPath() {
+        static Stream<Arguments> declaredValuesRegisteringNoPath() {
+            return Stream.of(
+                    Arguments.of("/oidc/logout/path", "", SHAPE_REFUSAL,
+                            OidcConfig.Logout.builder().path("").build()),
+                    Arguments.of("/oidc/logout/path", "bff/logout", SHAPE_REFUSAL,
+                            OidcConfig.Logout.builder().path("bff/logout").build()),
+                    Arguments.of("/oidc/logout/backchannel_path", "", SHAPE_REFUSAL,
+                            OidcConfig.Logout.builder().backchannelPath("").build()),
+                    Arguments.of("/oidc/logout/backchannel_path", "bff/backchannel", SHAPE_REFUSAL,
+                            OidcConfig.Logout.builder().backchannelPath("bff/backchannel").build()),
+                    Arguments.of("/oidc/logout/post_logout_redirect_uri", "", LOGOUT_RETURN_REFUSAL,
+                            OidcConfig.Logout.builder().postLogoutRedirectUri("").build()),
+                    Arguments.of("/oidc/logout/post_logout_redirect_uri", "bff/logged-out", LOGOUT_RETURN_REFUSAL,
+                            OidcConfig.Logout.builder().postLogoutRedirectUri("bff/logged-out").build()));
+        }
+
+        /**
+         * A declared blank or relative value registers no path at the reserved-path registry, so it would
+         * boot with the endpoint silently unregistered; it is refused on the key's own pointer instead.
+         */
+        @ParameterizedTest(name = "{0} = ''{1}''")
+        @MethodSource("declaredValuesRegisteringNoPath")
+        @DisplayName("Should refuse a declared logout key that registers no path, on the key's own pointer")
+        void shouldRefuseADeclaredKeyThatRegistersNoPath(String pointer, String declared, String refusal,
+                OidcConfig.Logout logout) {
             List<ConfigError> errors = validator.validate(
-                    validGateway().oidc(CallbackOrLogoutKey.LOGOUT_PATH.declaring("bff/logout")).build(), List.of(),
+                    validGateway().oidc(OidcConfig.builder().logout(logout).build()).build(), List.of(),
                     topologyWith());
 
-            assertTrue(errors.stream().noneMatch(error -> "/oidc/logout/path".equals(error.pointer())),
+            List<ConfigError> refusals = errors.stream()
+                    .filter(error -> pointer.equals(error.pointer()) && error.message().contains(refusal))
+                    .toList();
+            assertEquals(1, refusals.size(),
+                    () -> "exactly one refusal of '" + declared + "' at " + pointer + ", got: " + errors);
+            assertEquals("gateway.yaml", refusals.getFirst().file());
+        }
+
+        @Test
+        @DisplayName("Should refuse a relative post_logout_redirect_uri in fixed text that echoes no configured value")
+        void shouldRefuseARelativeLogoutReturnWithoutEchoingIt() {
+            String declared = "logged-out-" + Generators.letterStrings(6, 12).next();
+
+            List<ConfigError> errors = validator.validate(validGateway().oidc(OidcConfig.builder()
+                    .logout(OidcConfig.Logout.builder().postLogoutRedirectUri(declared).build()).build()).build(),
+                    List.of(), topologyWith());
+
+            ConfigError refusal = errors.stream()
+                    .filter(error -> "/oidc/logout/post_logout_redirect_uri".equals(error.pointer()))
+                    .findFirst().orElseThrow(() -> new AssertionError("a refusal is reported: " + errors));
+            assertFalse(refusal.message().contains(declared), refusal::message);
+        }
+
+        @Test
+        @DisplayName("Should not refuse an omitted logout key (matched control)")
+        void shouldIgnoreAnOmittedKey() {
+            List<ConfigError> errors = validator.validate(
+                    validGateway().oidc(OidcConfig.builder().logout(OidcConfig.Logout.builder().build()).build())
+                            .build(),
+                    List.of(), topologyWith());
+
+            assertTrue(errors.stream().noneMatch(error -> error.pointer().startsWith("/oidc/logout/")),
                     errors::toString);
         }
     }

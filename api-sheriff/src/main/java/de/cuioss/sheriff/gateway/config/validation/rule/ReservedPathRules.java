@@ -63,8 +63,11 @@ import org.jspecify.annotations.Nullable;
  * JSON pointer.
  * <p>
  * The callback-and-logout rule ({@link #validateCallbackAndLogoutPaths}) holds the four reserved paths
- * the {@code redirect_uri} and {@code logout} keys register to that same shape and canonical-form
- * review, judged on the path the registry derives from each key. The distinctness rule
+ * of the {@code redirect_uri} and {@code logout} keys to that same shape and canonical-form review: the
+ * path-valued {@code oidc.logout.path} and {@code oidc.logout.backchannel_path} on their declared value,
+ * so a declared blank or relative value is refused rather than booting with the endpoint silently
+ * unregistered, and the URI-valued keys on the path the registry derives from them — a declared
+ * {@code post_logout_redirect_uri} that derives no path is refused too. The distinctness rule
  * ({@link #validateReservedPathsDistinct}) refuses two reserved endpoints resolving to one path: the
  * registry keeps the first registration and would otherwise drop the later endpoint without a
  * diagnostic.
@@ -315,16 +318,28 @@ public class ReservedPathRules {
      * held to {@link #validateReservedPath} — the shape and canonical-form review the operator-declared
      * reserved paths are held to.
      * <p>
-     * Each is judged on the path the reserved-path registry registers for it
-     * ({@link ReservedPathRegistry#registeredPath}): the path component of a URI-valued key, the
-     * declared value of a path-valued one. That path is matched by exact equality with the canonical
-     * request path exactly like every other reserved path, so a path that is not canonical — a
-     * {@code //}, a dot segment, a matrix parameter, a percent-encoded character — names an endpoint
-     * no request that spells it as configured reaches: the callback would never complete a login, the
-     * logout would never end a session, and the canonical path such a request resolves to would fall
-     * through to the route table. A key that registers no path (omitted, blank, relative or
-     * unparseable) contributes nothing and is not judged here. Every refusal is reported on the key's
-     * own JSON pointer; the rule never fails fast (ADR-0009).
+     * A path-valued key — {@code oidc.logout.path} and {@code oidc.logout.backchannel_path} — is judged
+     * on its declared value whenever the key is present, exactly as {@code oidc.user_info.path},
+     * {@code oidc.login.path} and {@code oidc.step_up.path} are: a blank or relative value registers no
+     * path at the reserved-path registry, so it would boot with the endpoint silently absent, and it is
+     * refused instead. A URI-valued key — {@code oidc.redirect_uri} and
+     * {@code oidc.logout.post_logout_redirect_uri} — is judged on the path the registry derives from it
+     * ({@link ReservedPathRegistry#registeredPath}). A declared {@code post_logout_redirect_uri} that
+     * derives no path (blank, relative or unparseable) is refused on its own pointer in fixed text that
+     * echoes no configured value, since the logout return leg would otherwise never be registered. The
+     * callback path keeps its derived-path judgement; an {@code oidc.redirect_uri} without a path is
+     * a defect other rules report.
+     * <p>
+     * Every judged path is matched by exact equality with the canonical request path exactly like every
+     * other reserved path, so a path that is not canonical — a {@code //}, a dot segment, a matrix
+     * parameter, a percent-encoded character — names an endpoint no request that spells it as
+     * configured reaches: the callback would never complete a login, the logout would never end a
+     * session, and the canonical path such a request resolves to would fall through to the route table.
+     * An omitted key is not judged. Every refusal is reported on the key's own JSON pointer; the rule
+     * never fails fast (ADR-0009).
+     * <p>
+     * The rule iterates every {@link ReservedEndpoint} through an exhaustive switch, so a new reserved
+     * endpoint fails compilation until it is classified as judged here or owned by a dedicated rule.
      *
      * @param gateway the bound gateway document, whose {@code oidc} block is judged
      * @param errors  the shared violation list every refusal is appended to
@@ -334,11 +349,45 @@ public class ReservedPathRules {
         if (oidc == null) {
             return;
         }
-        for (ReservedEndpoint endpoint : List.of(ReservedEndpoint.CALLBACK, ReservedEndpoint.LOGOUT,
-                ReservedEndpoint.LOGOUT_RETURN, ReservedEndpoint.BACKCHANNEL_LOGOUT)) {
-            validateReservedPath(keyOf(endpoint), ReservedPathRegistry.registeredPath(oidc, endpoint).orElse(null),
-                    errors);
+        OidcConfig.Logout logout = oidc.logout();
+        for (ReservedEndpoint endpoint : ReservedEndpoint.values()) {
+            Optional<String> judgedHere = switch (endpoint) {
+                // URI-valued: the callback path the registry derives from oidc.redirect_uri.
+                case CALLBACK -> ReservedPathRegistry.registeredPath(oidc, endpoint);
+                // Path-valued: the declared value itself, so a blank or relative one is refused.
+                case LOGOUT -> Optional.ofNullable(logout == null ? null : logout.path());
+                case BACKCHANNEL_LOGOUT -> Optional.ofNullable(logout == null ? null : logout.backchannelPath());
+                // URI-valued: the derived path; a declared value deriving none is refused on its own.
+                case LOGOUT_RETURN -> logoutReturnPath(oidc, logout, errors);
+                // Owned by dedicated rules: USER_INFO by validateUserInfo, LOGIN by validateLoginPath,
+                // STEP_UP by validateStepUpPath, CLIENT_JWKS by validateClientJwksPath.
+                case USER_INFO, LOGIN, STEP_UP, CLIENT_JWKS -> Optional.empty();
+            };
+            judgedHere.ifPresent(path -> validateReservedPath(keyOf(endpoint), path, errors));
         }
+    }
+
+    /**
+     * The path {@code oidc.logout.post_logout_redirect_uri} registers, refusing a declared value that
+     * registers none — blank, relative or unparseable — on the key's own pointer, in fixed text that
+     * echoes no configured value.
+     *
+     * @return the derived path to hold to {@link #validateReservedPath}; empty when the key is omitted or
+     *         registers no path
+     */
+    private static Optional<String> logoutReturnPath(OidcConfig oidc, OidcConfig.@Nullable Logout logout,
+            List<ConfigError> errors) {
+        if (logout == null || logout.postLogoutRedirectUri() == null) {
+            return Optional.empty();
+        }
+        Optional<String> path = ReservedPathRegistry.registeredPath(oidc, ReservedEndpoint.LOGOUT_RETURN);
+        if (path.isEmpty()) {
+            errors.add(new ConfigError(GATEWAY_FILE, OIDC_LOGOUT_RETURN_POINTER,
+                    "oidc.logout.post_logout_redirect_uri must be an absolute URI or an absolute gateway path; a "
+                            + "blank, relative or unparseable value registers no logout return endpoint, so the "
+                            + "identity provider's redirect after logout would never be answered by the gateway"));
+        }
+        return path;
     }
 
     /**

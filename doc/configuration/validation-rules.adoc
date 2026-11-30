@@ -270,8 +270,13 @@ bare-reference check has read the document.
 * The four reserved paths the `redirect_uri` and `logout` keys register -- the callback (the path of
   `oidc.redirect_uri`), `oidc.logout.path`, the logout return leg (the path of
   `oidc.logout.post_logout_redirect_uri`) and `oidc.logout.backchannel_path` -- are held to the same
-  shape check and the same canonical form, judged on the path the gateway derives from each key; a
-  violation fails the boot at that key's pointer.
+  shape check and the same canonical form; a violation fails the boot at that key's pointer. The
+  path-valued `oidc.logout.path` and `oidc.logout.backchannel_path` are judged on their declared
+  value, so a declared blank or relative value fails the boot on its own pointer instead of booting
+  with the endpoint silently unregistered. The URI-valued keys are judged on the path the gateway
+  derives from them, and a declared `oidc.logout.post_logout_redirect_uri` that derives no path --
+  blank, relative or unparseable -- fails the boot on its own pointer, with a fixed text that echoes
+  no configured value. An omitted key is not judged.
 * No two reserved OIDC endpoints may resolve to the same path. The gateway would keep the first and
   drop the later endpoint without a diagnostic, so the boot fails instead, naming both keys.
 * `egress_tls.oidc_verify_hostname: false` together with a named `egress_tls.oidc_tls_profile`

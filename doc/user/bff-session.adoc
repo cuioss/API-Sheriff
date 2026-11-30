@@ -597,16 +597,22 @@ anything*:
 
 A request the gateway sends again must be one the upstream has not acted on, so answer the challenge
 before any side effect. Anything else the upstream sends -- another status, another `error`, a
-malformed parameter -- is relayed to the client unchanged.
+malformed or over-bound parameter (a `max_age` outside `0` to `999999999`, an `acr_values` over 1024
+characters, scope names outside the bounds above) -- is relayed to the client unchanged.
 
 ==== What the gateway does
 
 *Inside the session's grant, a `GET` or `HEAD` is refreshed and sent again.* When the named scopes
 lie inside what the identity provider already granted the session, and the request was a `GET` or
 `HEAD` sent without a body, the gateway refreshes the session once for its current scopes plus the
-named ones and sends the same request to the upstream a second time, with only `Authorization`
-changed. The client receives that second answer and the session's new cookie, and never sees the
-first. Nothing is buffered to make this possible, so only a request the gateway dispatched without a
+named ones. Only when the refreshed session carries the named scopes and every scope the route
+itself needs does it send the same request to the upstream a second time, with only `Authorization`
+changed; a refresh that obtains less is answered with the browser step-up below. The client never
+sees the first answer and always receives the session's new cookie. It receives the second answer
+when that answer carries no challenge; when the upstream challenges again, the gateway answers
+instead -- the terminal `403` described below for scopes the refreshed token already carries, the
+browser step-up for anything else -- and never refreshes or sends the request a third time.
+Nothing is buffered to make this possible, so only a request the gateway dispatched without a
 body can be sent twice, and the gateway dispatches only a `GET` or `HEAD` without a declared length
 that way. Every other method -- `POST`, `PUT`, `PATCH`, and `OPTIONS` or `DELETE` even without a
 body -- goes to the browser step-up below instead.
@@ -614,7 +620,8 @@ If the refresh fails, the client receives `401` `application/problem+json`, neve
 and the request is not sent again.
 
 *Everything else needs the browser.* A scope outside the grant, a request with a body or of another
-method, and an RFC 9470 challenge the session does not already meet are answered
+method, a refresh that did not obtain what the route needs, and an RFC 9470 challenge the session
+does not already meet are answered
 `403` `application/problem+json` with one extension member:
 
 [source,json]
@@ -635,8 +642,10 @@ member names configured scopes only, and these names came from the upstream.
 carries, or for an authentication the session already meets, the gateway answers the same `403`
 *without* `step_up_url` and logs `ApiSheriff-155` once per route and challenge kind: the upstream is
 refusing a token that holds what it asks for, and a refresh or step-up would obtain nothing new. Check
-that the upstream's requirement matches what the identity provider puts into the token. A request
-never causes more than one refresh, one second attempt and one `step_up_url`.
+that the upstream's requirement matches what the identity provider puts into the token. Answering
+the upstream's challenge adds at most one refresh, one second attempt and one `step_up_url` to a
+request -- beside the refresh the gateway may already have made before sending it, when the
+session's token was close to expiry or the route declares scopes the session lacked.
 
 ==== What the application does
 
@@ -645,7 +654,8 @@ provider. The page that made the call does it:
 
 . Open `step_up_url` in a *hidden iframe* or a *popup* on the gateway's origin. The URL is relative
   to the gateway.
-. Listen for a `message` event whose `origin` is the gateway's origin and whose data has
+. Listen for a `message` event whose `origin` is the gateway's origin, whose `source` is the window
+  you opened (the iframe's `contentWindow` or the popup) and whose data has
   `type: "api-sheriff-step-up"`. Ignore every other message.
 . On `outcome: "completed"`, retry the refused call. The session now carries what the upstream asked
   for.
@@ -667,7 +677,9 @@ function stepUp(stepUpUrl) {
       resolve(completed);
     }
     function onMessage(event) {
+      // event.source names the sending window: with two step-ups in flight, each settles on its own frame.
       if (event.origin !== window.location.origin
+          || event.source !== frame.contentWindow
           || !event.data || event.data.type !== 'api-sheriff-step-up') {
         return;
       }
@@ -695,12 +707,12 @@ refused -- at the start, at the identity provider, or at the callback -- the ses
 as it was. The page posts `refused` when the step-up itself is refused: at the start (including a
 push the identity provider refuses), by an identity-provider error, or at the callback once the
 step-up's record is found and its grant is judged (a subject mismatch, a missing session, a grant that
-lacks a scope). A failure that is not such a judgement answers its bare status and posts nothing. Five
-cases post nothing, so give the wait a timeout and treat it as a refusal: a saturated pending
-store answers `503`; a callback that carries no binding cookie, or whose record is unknown or
-expired, is a bare `400` or `403`; a session write that fails at the callback answers `500`; a push
-the identity provider refuses on the callback's interactive re-drive answers `502`; and a sign-in page
-the identity provider refuses to frame never loads in a hidden iframe.
+lacks a scope, a push the identity provider refuses on the callback's interactive re-drive). A failure
+that is not such a judgement answers its bare status and posts nothing. Four cases post nothing, so
+give the wait a timeout and treat it as a refusal: a saturated pending store answers `503`; a callback
+that carries no binding cookie, or whose record is unknown or expired, is a bare `400` or `403`; a
+session write that fails at the callback answers `500`; and a sign-in page the identity provider
+refuses to frame never loads in a hidden iframe.
 
 *The session stays the same session.* A granted step-up merges into the live session after checking
 that the same user answered: it keeps the session's identity, authentication time and absolute

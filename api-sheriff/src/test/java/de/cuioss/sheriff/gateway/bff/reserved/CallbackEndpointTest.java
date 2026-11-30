@@ -1255,6 +1255,72 @@ class CallbackEndpointTest {
                         () -> assertEquals(live, resolveServerSession(), "the live session is unchanged"));
             }
 
+            /**
+             * The opener counterpart of {@link #shouldPropagateARefusedRedrivePush}: a silent widening the
+             * step-up endpoint started for an upstream's challenge, whose interactive re-drive push the
+             * identity provider refuses, is answered the refused completion page — the same answer a push
+             * refused at the step-up start gets — so the popup learns of it instead of showing a bare
+             * {@code 502}. Nothing is stored and the live session is unchanged.
+             */
+            @Test
+            @DisplayName("Should answer an opener widening's refused re-drive push with the refused completion page")
+            void shouldAnswerRefusedRedrivePushOfOpenerWithRefusedPage() {
+                pendWidening(SUBJECT, PendingAuthorizationRecord.Widening.Attempt.SILENT,
+                        PendingAuthorizationRecord.Widening.Landing.OPENER, PendingAuthorizationRecord.Widening.Purpose.SCOPE);
+                SessionWidening refusingWidening = new SessionWidening((scopes, silent) -> {
+                    wideningCalls.add(new WideningCall(Set.copyOf(scopes), silent, FlowContext.create(CALLBACK_URI)));
+                    throw new GatewayException(EventType.UPSTREAM_ERROR, "Pushed authorization request refused (push-failed)");
+                }, pendingStore, bindingCodec, GATEWAY_ORIGIN, RETURN_URL, Clock.fixed(T0, ZoneOffset.UTC));
+                CallbackEndpoint refusing = new CallbackEndpoint(successfulExchange(), pendingStore, bindingCodec,
+                        sessionBinding, SESSION_TTL, refusingWidening, new StepUpCompletionPage(GATEWAY_ORIGIN));
+                int pendingBefore = pendingStore.size();
+
+                CallbackOutcome outcome = refusing.handle("error=login_required&state=" + wideningState,
+                        requestCookies(), CALLBACK_QUOTA_KEY, CALLBACK_AT);
+
+                assertOpenerRefused(outcome);
+                assertAll("a refused re-drive push of an opener widening",
+                        () -> assertEquals(1, wideningCalls.size(), "the interactive request was asked for once"),
+                        () -> assertFalse(wideningCalls.getFirst().silent(), "and it was the interactive one"),
+                        () -> assertEquals(pendingBefore - 1, pendingStore.size(),
+                                "the silent record was consumed and no re-drive record was stored"),
+                        () -> assertEquals(live, resolveServerSession(), "the live session is unchanged"));
+            }
+
+            /**
+             * A saturated pending store on the same re-drive is not a judgement of the step-up: it stays the
+             * bare {@code 503} for an opener widening too, exactly as {@link #shouldPropagateRedriveRefusal}
+             * pins it for the navigation landing.
+             */
+            @Test
+            @DisplayName("Should still propagate a saturated store's refusal of an opener widening's re-drive")
+            void shouldPropagateSaturatedRedriveOfOpener() {
+                pendWidening(SUBJECT, PendingAuthorizationRecord.Widening.Attempt.SILENT,
+                        PendingAuthorizationRecord.Widening.Landing.OPENER, PendingAuthorizationRecord.Widening.Purpose.SCOPE);
+                InMemoryPendingAuthorizationStore saturated = new InMemoryPendingAuthorizationStore(1, _ -> {
+                });
+                saturated.store(PendingAuthorizationRecord.create(FlowContext.create(CALLBACK_URI), RETURN_URL,
+                        REQUESTED_SCOPES, "203.0.113.99", T0), T0);
+                SessionWidening refusingWidening = new SessionWidening((scopes, silent) -> {
+                    FlowContext context = FlowContext.create(CALLBACK_URI);
+                    wideningCalls.add(new WideningCall(Set.copyOf(scopes), silent, context));
+                    return new AuthorizationCodeFlow.AuthorizationRedirect(WIDENING_AUTHORIZATION_URL, context);
+                }, saturated, bindingCodec, GATEWAY_ORIGIN, RETURN_URL, Clock.fixed(T0, ZoneOffset.UTC));
+                CallbackEndpoint refusing = new CallbackEndpoint(successfulExchange(), pendingStore, bindingCodec,
+                        sessionBinding, SESSION_TTL, refusingWidening, new StepUpCompletionPage(GATEWAY_ORIGIN));
+                String query = "error=login_required&state=" + wideningState;
+                String cookies = requestCookies();
+
+                GatewayException thrown = assertThrows(GatewayException.class,
+                        () -> refusing.handle(query, cookies, CALLBACK_QUOTA_KEY, CALLBACK_AT),
+                        "a saturated store is answered the bare 503, not the completion page");
+
+                assertEquals(EventType.PENDING_AUTHORIZATION_SATURATED, thrown.getEventType());
+                assertEquals(1, wideningCalls.size(), "the refusal follows the pushed interactive request");
+                assertEquals(1, saturated.size(), "the saturated store holds no re-drive record");
+                assertEquals(live, resolveServerSession(), "the live session is unchanged");
+            }
+
             @ParameterizedTest(name = "a second {0} is terminal")
             @ValueSource(strings = {"login_required", "interaction_required", "consent_required",
                     "account_selection_required"})

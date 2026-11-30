@@ -378,7 +378,8 @@ The leg answers an upstream's `WWW-Authenticate` challenge on a route whose effe
 declares `upstream_step_up: true`
 (link:../adr/0086-Upstream-signalled_step-up_refreshes_and_replays_a_bodyless_request_once_and_answers_every_other_challenge_with_a_browser_step-up_that_merges_into_the_live_session.adoc[ADR-0086]).
 It is separate from the gateway-declared scope enforcement of `SessionAuthenticationStage`
-(ADR-0057) and shares only `StepUpEndpoint` and `oidc.step_up.path` with it.
+(ADR-0057) and shares three seams with it: `StepUpEndpoint`, `oidc.step_up.path` and the session
+stage's `ScopeRefresh` seam (see *The refresh* below).
 
 * *Where it hooks in.* `TerminalDispatch.dispatchAndRelay` holds the upstream response before a byte
   is written and, on HTTP proxy routes only, asks `BffRuntime` for an `UpstreamDecision`.
@@ -389,9 +390,15 @@ It is separate from the gateway-declared scope enforcement of `SessionAuthentica
   request as streamed. `DispatchStage` is not changed for the leg and nothing is buffered, so the
   replay set is exactly `GET` and `HEAD`.
 * *Replay.* On `Replay` the challenged response is discarded and `DispatchStage.dispatch` runs once
-  more with the same method, URI and forwarded headers except `Authorization`; the refresh's
-  `Set-Cookie` lines are added and the second answer is relayed. That answer goes through
-  `UpstreamStepUp.decideReplayed`, never `decide`, so it is never refreshed or replayed again. The
+  more with the same method, URI and forwarded headers except `Authorization`, and the refresh's
+  `Set-Cookie` lines are added to whatever the client receives. `UpstreamStepUp` returns `Replay`
+  only when the refreshed active set carries the challenged scopes and every scope in
+  `Route.neededScopes()`; a refresh that obtains less is answered with the browser leg. The second
+  answer goes through `UpstreamStepUp.decideReplayed`, never `decide`, so it is never refreshed or
+  replayed again, and it has three outcomes: relayed when it carries no challenge; the terminal
+  `403` without `step_up_url` for a scope challenge the replayed token already carries
+  (`Replay.activeScopes()`); the browser leg for any other scope challenge and for every RFC 9470
+  challenge. The
   replay is sent with an already-ended body stream, and a client that disconnects while it waits for
   the upstream is noticed only when the guard times out.
 * *The refresh.* `UpstreamStepUp` calls the stage's own `ScopeRefresh` seam, the scope-driven leg of
@@ -405,7 +412,11 @@ It is separate from the gateway-declared scope enforcement of `SessionAuthentica
   `StepUpCoordinator` re-drive (`acr`) with the `OPENER` landing. `CallbackEndpoint` answers an
   `OPENER` widening with `StepUpCompletionPage` -- `completed` after the merge, `refused` with only the
   binding cookie cleared -- and `ReservedPathHandler` writes the page's own headers over the stage's
-  `security_headers`.
+  `security_headers`. A refused push is a refusal on both legs: `StepUpEndpoint.handleUpstream` and
+  `CallbackEndpoint.answerError` (the interactive re-drive of a silent `OPENER` widening) each catch the
+  `GatewayException` of `EventType.UPSTREAM_ERROR` the push raises and answer `refused`; any other
+  `GatewayException` -- `PENDING_AUTHORIZATION_SATURATED` above all -- propagates, and a `NAVIGATION`
+  widening's refused re-drive push still propagates as the `502`.
 * *The nonce generator.* `StepUpCompletionPage` holds its `SecureRandom` per instance and is built by
   the producer at run time, so `NativeRuntimeInitRegistrationArchTest` selects nothing new and
   `application.properties` needs no run-time initialisation entry. Keep it that way: a
