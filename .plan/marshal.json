@@ -164,7 +164,8 @@
         "default": "level-5",
         "verification-feedback": "level-6",
         "post-run-review": "level-4"
-      }
+      },
+      "max_wait_iterations": 3
     }
   },
   "orchestrator": {
@@ -387,7 +388,7 @@
       "no_plan_body_days": 7,
       "build_results_days": 5
     },
-    "provisioned_version": "0.1.2135",
-    "config_seed_fingerprint": "2bb2254b"
+    "provisioned_version": "0.1.2210",
+    "config_seed_fingerprint": "f0ec7e2d"
   }
 }
