@@ -155,13 +155,20 @@ class OneOffGatewayContainersTest {
 
     private static final String SHORT_PUBLISH = "-p";
     private static final String LONG_PUBLISH = "--publish";
+    private static final String SHORT_PUBLISH_ALL = "-P";
+    private static final String LONG_PUBLISH_ALL = "--publish-all";
+
+    /** What {@link #published} reports for a publish-all option, which names no port. */
+    private static final String ALL_EXPOSED_PORTS = "<every exposed port>";
 
     /**
      * The value of every publish option of a docker argument list, in order, in every spelling docker
      * accepts: a separate value ({@code -p X}, {@code --publish X}) and a value joined to the option
      * ({@code -pX}, {@code -p=X}, {@code --publish=X}). A publish option without a value publishes
      * nothing. Recognising every spelling is what lets a "publishes nothing" assertion hold for a
-     * joined option as well — the harness itself reads joined options.
+     * joined option as well — the harness itself reads joined options. {@code --publish-all} and
+     * {@code -P} publish every exposed port without naming one; each is reported as
+     * {@link #ALL_EXPOSED_PORTS}, so a "publishes nothing" assertion fails on them too.
      */
     private static List<String> published(List<String> arguments) {
         List<String> published = new ArrayList<>();
@@ -172,6 +179,8 @@ class OneOffGatewayContainersTest {
                 valueFollows = false;
             } else if (SHORT_PUBLISH.equals(argument) || LONG_PUBLISH.equals(argument)) {
                 valueFollows = true;
+            } else if (SHORT_PUBLISH_ALL.equals(argument) || LONG_PUBLISH_ALL.equals(argument)) {
+                published.add(ALL_EXPOSED_PORTS);
             } else if (argument.startsWith(LONG_PUBLISH + "=")) {
                 published.add(argument.substring(LONG_PUBLISH.length() + 1));
             } else if (argument.startsWith(SHORT_PUBLISH + "=")) {
@@ -441,6 +450,20 @@ class OneOffGatewayContainersTest {
                     : List.of("--network", "one", option, "10479:8080", "--privileged");
 
             assertEquals(List.of("10479:8080"), published(arguments));
+        }
+
+        /**
+         * A publish-all option names no port, yet it publishes every exposed one on a host port docker
+         * picks. The earlier check that no argument starts with {@code --publish} caught
+         * {@code --publish-all}; the reader must keep catching it, in both spellings.
+         */
+        @ParameterizedTest(name = "reads {0} as a publication")
+        @ValueSource(strings = {"--publish-all", "-P"})
+        @DisplayName("the publication reader of this test reports a publish-all option as a publication")
+        void shouldReadPublishAllAsAPublication(String option) {
+            List<String> arguments = List.of("--network", "one", option, "--privileged");
+
+            assertEquals(List.of(ALL_EXPOSED_PORTS), published(arguments));
         }
 
         @Test
