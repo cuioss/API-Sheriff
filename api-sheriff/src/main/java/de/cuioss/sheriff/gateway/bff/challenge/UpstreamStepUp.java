@@ -31,6 +31,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 
 import de.cuioss.sheriff.gateway.bff.BffLogMessages;
+import de.cuioss.sheriff.gateway.bff.refresh.StepUpCoordinator;
 import de.cuioss.sheriff.gateway.bff.runtime.SessionAuthenticationStage.RefreshResult;
 import de.cuioss.sheriff.gateway.bff.runtime.SessionAuthenticationStage.ScopeRefresh;
 import de.cuioss.sheriff.gateway.bff.session.SessionBinding;
@@ -38,6 +39,7 @@ import de.cuioss.sheriff.gateway.bff.session.SessionRecord;
 import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.events.GatewayException;
 import de.cuioss.sheriff.gateway.routing.Route;
+import de.cuioss.sheriff.token.client.flow.StepUpChallengeParser;
 import de.cuioss.sheriff.token.client.flow.StepUpChallengeParser.StepUpChallenge;
 import de.cuioss.tools.logging.CuiLogger;
 import org.jspecify.annotations.Nullable;
@@ -88,7 +90,8 @@ import org.jspecify.annotations.Nullable;
  * <p>
  * <strong>The browser leg.</strong> Every other challenge — a scope outside {@code S}, a body-bearing
  * request, a request relayed without a bearer, a stale {@code Cookie} header, a refresh that did not
- * obtain the scopes, and every RFC 9470 {@code insufficient_user_authentication} challenge — is answered
+ * obtain the scopes, and every RFC 9470 {@code insufficient_user_authentication} challenge the session the
+ * request was relayed with does not already satisfy — is answered
  * with the step-up problem instead of the upstream answer: {@code 403} {@code application/problem+json}
  * ({@link EventType#UPSTREAM_STEP_UP_REQUIRED}) whose one extension member, {@code step_up_url}, points
  * at the step-up endpoint on {@code oidc.step_up.path}:
@@ -114,6 +117,11 @@ import org.jspecify.annotations.Nullable;
  *       {@code step_up_url}, whether the request has a body or not: the upstream refuses a token that
  *       already holds what it asks for, so neither a refresh nor a widening can cure it, and a
  *       {@code step_up_url} would only send the application round the same loop;</li>
+ *   <li>an RFC 9470 challenge the session whose access token was relayed already satisfies — judged by
+ *       the {@link StepUpCoordinator.SilentSatisfaction} check the step-up coordinator uses: its
+ *       {@code acr} among the demanded {@code acr_values} and its {@code auth_time} within the demanded
+ *       {@code max_age} — is answered the same terminal {@code 403}: the upstream refused a token whose
+ *       authentication already meets what it asks for, so a browser step-up would obtain nothing new;</li>
  *   <li>the answer to the one replay is read by {@link #decideReplayed} and never refreshed or replayed
  *       again: it is relayed when it carries no challenge, answered with the terminal {@code 403} when it
  *       challenges scopes the replayed token carries, and answered with the browser leg otherwise.</li>
@@ -146,6 +154,7 @@ public final class UpstreamStepUp {
 
     private final SessionBinding sessionBinding;
     private final ScopeRefresh scopeRefresh;
+    private final StepUpCoordinator.SilentSatisfaction sessionSatisfaction;
     private final @Nullable String stepUpPath;
     private final Clock clock;
 
@@ -167,15 +176,20 @@ public final class UpstreamStepUp {
      * @param scopeRefresh   the scope-driven refresh seam the session stage uses — the refresh
      *                       coordinator's scope-driven leg, or the pass-through binding when transparent
      *                       refresh is off, which sends every scope challenge to the browser leg
+     * @param sessionSatisfaction the check whether a session already satisfies an RFC 9470 challenge — the
+     *                       one the step-up coordinator is bound to; a satisfied verdict is answered the
+     *                       terminal {@code 403}
      * @param stepUpPath     the configured {@code oidc.step_up.path} the {@code step_up_url} is built on;
      *                       {@code null} when none is configured, in which case the browser leg's problem
      *                       carries no {@code step_up_url}
-     * @param clock          the reference clock (TTL anchor for session resolution and refresh)
+     * @param clock          the reference clock (TTL anchor for session resolution and refresh, and the
+     *                       instant a session's {@code auth_time} is judged at)
      */
-    public UpstreamStepUp(SessionBinding sessionBinding, ScopeRefresh scopeRefresh, @Nullable String stepUpPath,
-            Clock clock) {
+    public UpstreamStepUp(SessionBinding sessionBinding, ScopeRefresh scopeRefresh,
+            StepUpCoordinator.SilentSatisfaction sessionSatisfaction, @Nullable String stepUpPath, Clock clock) {
         this.sessionBinding = Objects.requireNonNull(sessionBinding, "sessionBinding");
         this.scopeRefresh = Objects.requireNonNull(scopeRefresh, "scopeRefresh");
+        this.sessionSatisfaction = Objects.requireNonNull(sessionSatisfaction, "sessionSatisfaction");
         this.stepUpPath = stepUpPath;
         this.clock = Objects.requireNonNull(clock, "clock");
     }
@@ -202,7 +216,7 @@ public final class UpstreamStepUp {
             case UpstreamChallenge.InsufficientScope(Set<String> scopes) ->
                 decideScope(route, scopes, cookieHeader, relayedBearer, bodyless);
             case UpstreamChallenge.InsufficientUserAuthentication(StepUpChallenge stepUp) ->
-                browserStepUp(route, authenticationQuery(stepUp), List.of());
+                decideAuthentication(route, stepUp, cookieHeader, relayedBearer);
         };
     }
 
@@ -273,6 +287,26 @@ public final class UpstreamStepUp {
             return browserStepUp(route, scopeQuery(scopes), List.of());
         }
         return refreshAndReplay(route, relayedWith.get(), scopes, cookieHeader, now);
+    }
+
+    /**
+     * The RFC 9470 challenge: the terminal answer when the session whose access token was relayed already
+     * satisfies it, the browser leg otherwise. A request relayed without a bearer, or whose {@code Cookie}
+     * header no longer resolves the session it was relayed with, gets the browser leg.
+     */
+    private UpstreamDecision decideAuthentication(Route route, StepUpChallenge challenge,
+            @Nullable String cookieHeader, @Nullable String relayedBearer) {
+        if (relayedBearer != null) {
+            Instant now = clock.instant();
+            boolean satisfied = sessionBinding.resolve(cookieHeader, now)
+                    .filter(live -> relayedBearer.equals(live.accessToken()))
+                    .flatMap(relayedWith -> sessionSatisfaction.attempt(relayedWith, challenge, now))
+                    .isPresent();
+            if (satisfied) {
+                return alreadySatisfied(route, StepUpChallengeParser.INSUFFICIENT_USER_AUTHENTICATION);
+            }
+        }
+        return browserStepUp(route, authenticationQuery(challenge), List.of());
     }
 
     /**

@@ -18,6 +18,8 @@ package de.cuioss.sheriff.gateway.quarkus;
 import java.net.URI;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -93,6 +95,7 @@ import de.cuioss.sheriff.token.client.dpop.SenderConstraint;
 import de.cuioss.sheriff.token.client.flow.AuthorizationCodeFlow;
 import de.cuioss.sheriff.token.client.flow.IssValidator;
 import de.cuioss.sheriff.token.client.flow.RefreshFlow;
+import de.cuioss.sheriff.token.client.flow.StepUpChallengeParser.StepUpChallenge;
 import de.cuioss.sheriff.token.client.flow.TokenEndpointClient;
 import de.cuioss.sheriff.token.client.lifecycle.RevocationClient;
 import de.cuioss.sheriff.token.client.logout.EndSessionFlow;
@@ -803,8 +806,11 @@ public class BffRuntimeProducer {
         // oidc.scopes as its requested set (the PLAN-20 residual, ADR-0083). Like the login request it
         // is pushed — by ScopedEngineFlows, because the engine offers no pushed step-up entry point — so
         // the re-drive location carries client_id and request_uri only.
-        StepUpCoordinator stepUpCoordinator = new StepUpCoordinator(
-                (sessionRecord, challenge, now) -> Optional.empty(),
+        // A session that already satisfies the challenge is judged locally (acr against acr_values,
+        // auth_time against max_age): it needs no re-drive, and the same check lets the upstream-signalled
+        // leg answer such a challenge with its terminal 403 instead of a step_up_url.
+        StepUpCoordinator.SilentSatisfaction sessionSatisfaction = BffRuntimeProducer::sessionSatisfiesChallenge;
+        StepUpCoordinator stepUpCoordinator = new StepUpCoordinator(sessionSatisfaction,
                 challenge -> scopedFlows.stepUp(metadata.get(), challenge, oidc.scopes()),
                 pendingStore, bindingCookieCodec, defaultReturnUrl, oidc.scopes(), clock);
 
@@ -889,8 +895,9 @@ public class BffRuntimeProducer {
         // refresh that loses a race to a widening reports no session — or, with transparent refresh off,
         // through the pass-through that obtains nothing and sends every scope challenge to the browser leg.
         // The browser leg's step_up_url is built on oidc.step_up.path, which boot validation requires
-        // wherever upstream_step_up is declared.
-        UpstreamStepUp upstreamStepUp = new UpstreamStepUp(sessionBinding, scopeRefresh,
+        // wherever upstream_step_up is declared. An RFC 9470 challenge the relayed session already
+        // satisfies is judged by the step-up coordinator's own check and answered the terminal 403.
+        UpstreamStepUp upstreamStepUp = new UpstreamStepUp(sessionBinding, scopeRefresh, sessionSatisfaction,
                 stepUp == null ? null : stepUp.path(), clock);
         return new BffRuntime(sessionStage, csrfDefence, stepUpCoordinator, callbackEndpoint, logoutEndpoint,
                 backchannelLogoutEndpoint, userInfoEndpoint, loginInitiationEndpoint, stepUpEndpoint,
@@ -914,6 +921,50 @@ public class BffRuntimeProducer {
     private PendingQuotaKeys pendingQuotaKeys() {
         ForwardedTrust forwardedTrust = ForwardedTrust.of(gatewayConfig);
         return new PendingQuotaKeys(forwardedTrust.peerGate(), forwardedTrust.resolver(new SecurityEventCounter()));
+    }
+
+    /**
+     * The check the runtime binds {@link StepUpCoordinator.SilentSatisfaction} to: whether a session already
+     * satisfies an RFC 9470 {@code insufficient_user_authentication} challenge. Judged locally, nothing is
+     * sent to the identity provider. Both conditions must hold:
+     * <ul>
+     *   <li>{@code acr} — when the challenge names {@code acr_values}, the session's {@code acr} is one of
+     *       its space-separated values; a session without an {@code acr} satisfies no demanded value. A
+     *       challenge naming no value demands none;</li>
+     *   <li>{@code max_age} — when the challenge names one, the session's {@code auth_time} is known and no
+     *       more than {@code max_age} seconds before {@code now}. A session without an {@code auth_time}
+     *       satisfies no demanded {@code max_age}. A challenge naming none demands none.</li>
+     * </ul>
+     * A satisfied session holds the token the upstream just refused, so the answer is neither a replay nor
+     * a browser re-drive: the upstream-signalled leg answers its terminal {@code 403}, and the step-up
+     * coordinator stores no pending record and mints no cookie.
+     *
+     * @param session   the live session the challenge was raised against
+     * @param challenge the RFC 9470 challenge
+     * @param now       the instant the session's {@code auth_time} is judged at
+     * @return the session when it satisfies the challenge, empty when a browser re-drive is owed
+     */
+    static Optional<SessionRecord> sessionSatisfiesChallenge(SessionRecord session, StepUpChallenge challenge,
+            Instant now) {
+        Optional<String> acrValues = challenge.getAcrValues().filter(values -> !values.isBlank());
+        if (acrValues.isPresent() && !isDemandedAcr(session.acr(), acrValues.get())) {
+            return Optional.empty();
+        }
+        Optional<Integer> maxAge = challenge.getMaxAge();
+        if (maxAge.isPresent() && !isAuthenticatedWithin(session.authTime(), maxAge.get(), now)) {
+            return Optional.empty();
+        }
+        return Optional.of(session);
+    }
+
+    /** Whether {@code acr} is one of the space-separated {@code acrValues}; an absent {@code acr} never is. */
+    private static boolean isDemandedAcr(@Nullable String acr, String acrValues) {
+        return acr != null && Arrays.asList(acrValues.strip().split("\\s+")).contains(acr);
+    }
+
+    /** Whether {@code authTime} is known and no more than {@code maxAgeSeconds} before {@code now}. */
+    private static boolean isAuthenticatedWithin(@Nullable Instant authTime, int maxAgeSeconds, Instant now) {
+        return authTime != null && !authTime.plusSeconds(maxAgeSeconds).isBefore(now);
     }
 
     /**

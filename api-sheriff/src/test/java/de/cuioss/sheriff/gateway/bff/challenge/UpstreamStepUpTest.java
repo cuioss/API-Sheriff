@@ -28,6 +28,7 @@ import java.util.TreeSet;
 import java.util.logging.Level;
 
 import de.cuioss.sheriff.gateway.bff.BffLogMessages;
+import de.cuioss.sheriff.gateway.bff.refresh.StepUpCoordinator;
 import de.cuioss.sheriff.gateway.bff.runtime.SessionAuthenticationStage.RefreshResult;
 import de.cuioss.sheriff.gateway.bff.runtime.SessionAuthenticationStage.ScopeRefresh;
 import de.cuioss.sheriff.gateway.bff.session.InMemorySessionStore;
@@ -81,6 +82,10 @@ class UpstreamStepUpTest {
 
     /** The configured {@code oidc.step_up.path} every {@code step_up_url} is built on. */
     private static final String STEP_UP_PATH = "/auth/step-up";
+
+    /** A satisfaction check no session passes, so every RFC 9470 challenge takes the browser leg. */
+    private static final StepUpCoordinator.SilentSatisfaction NEVER_SATISFIED =
+            (live, challenge, now) -> Optional.empty();
 
     private final List<Set<String>> refreshCalls = new ArrayList<>();
 
@@ -241,6 +246,49 @@ class UpstreamStepUpTest {
         }
 
         @Test
+        @DisplayName("an insufficient_user_authentication challenge the relayed session satisfies: terminal 403, WARN once")
+        void shouldAnswerTheTerminalProblemForASatisfiedAuthenticationChallenge() {
+            List<SessionRecord> judged = new ArrayList<>();
+            UpstreamStepUp stepUp = stepUp(STEP_UP_PATH, (live, challenge, now) -> {
+                judged.add(live);
+                return Optional.of(live);
+            });
+
+            UpstreamDecision first = stepUp.decide(route, authenticationChallenge(), cookieHeader,
+                    session.accessToken(), true);
+            stepUp.decide(route, authenticationChallenge(), cookieHeader, session.accessToken(), true);
+
+            assertTerminal(assertInstanceOf(UpstreamDecision.Answer.class, first,
+                    "a challenge the session satisfies is answered, never sent to the browser leg"));
+            assertEquals(session.sessionId(), judged.getFirst().sessionId(),
+                    "the session judged is the one whose access token was relayed");
+            assertTrue(refreshCalls.isEmpty(), "an RFC 9470 challenge is never answered by a refresh");
+            LogAsserts.assertSingleLogMessagePresentContaining(TestLogLevel.WARN,
+                    BffLogMessages.WARN.UPSTREAM_CHALLENGE_ALREADY_SATISFIED.resolveIdentifierString());
+            LogAsserts.assertLogMessagePresentContaining(TestLogLevel.WARN, "route '" + route.id() + "' answered a "
+                    + StepUpChallengeParser.INSUFFICIENT_USER_AUTHENTICATION + " challenge");
+        }
+
+        @Test
+        @DisplayName("a request relayed without a bearer, or with another session's token, gets the browser leg")
+        void shouldAnswerTheBrowserLegWhenTheRelayedSessionIsUnknown() {
+            UpstreamStepUp stepUp = stepUp(STEP_UP_PATH, (live, challenge, now) -> Optional.of(live));
+
+            UpstreamDecision withoutBearer = stepUp.decide(route, authenticationChallenge(), cookieHeader, null, true);
+            UpstreamDecision foreignBearer = stepUp.decide(route, authenticationChallenge(), cookieHeader,
+                    Generators.letterStrings(16, 32).next(), true);
+
+            assertBrowserLeg(withoutBearer, List.of());
+            assertBrowserLeg(foreignBearer, List.of());
+        }
+
+        private UpstreamChallenge authenticationChallenge() {
+            return new UpstreamChallenge.InsufficientUserAuthentication(new StepUpChallengeParser()
+                    .parse("Bearer error=\"insufficient_user_authentication\", acr_values=\"urn:example:gold\"")
+                    .orElseThrow());
+        }
+
+        @Test
         @DisplayName("the terminal answer is recorded at WARN once per route and challenge kind, at DEBUG afterwards")
         void shouldRecordTheTerminalAnswerOncePerRoute() {
             UpstreamStepUp stepUp = stepUp();
@@ -361,8 +409,8 @@ class UpstreamStepUpTest {
         @DisplayName("transparent refresh off: the pass-through obtains nothing and the browser leg answers")
         void shouldAnswerTheBrowserLegWithTransparentRefreshOff() {
             UpstreamStepUp passThrough = new UpstreamStepUp(binding, (live, cookie, requested, now) ->
-                    RefreshResult.mediate(new SessionBinding.BoundSession(live, List.of())), STEP_UP_PATH,
-                    Clock.systemUTC());
+                    RefreshResult.mediate(new SessionBinding.BoundSession(live, List.of())), NEVER_SATISFIED,
+                    STEP_UP_PATH, Clock.systemUTC());
 
             UpstreamDecision decision = passThrough.decide(route, scopeChallenge(), cookieHeader,
                     session.accessToken(), true);
@@ -605,10 +653,14 @@ class UpstreamStepUpTest {
     }
 
     private UpstreamStepUp stepUp(@Nullable String stepUpPath) {
+        return stepUp(stepUpPath, NEVER_SATISFIED);
+    }
+
+    private UpstreamStepUp stepUp(@Nullable String stepUpPath, StepUpCoordinator.SilentSatisfaction satisfaction) {
         return new UpstreamStepUp(binding, (live, cookie, requested, now) -> {
             refreshCalls.add(Set.copyOf(requested));
             return scriptedRefresh;
-        }, stepUpPath, Clock.systemUTC());
+        }, satisfaction, stepUpPath, Clock.systemUTC());
     }
 
     /** A refresh keeping the session, re-bound with the refreshed token and carrying {@code activeScopes}. */

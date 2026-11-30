@@ -49,11 +49,16 @@ import org.jspecify.annotations.Nullable;
  * <p>
  * The two-step orchestration:
  * <ol>
- *   <li><strong>Silent satisfaction first.</strong> The {@link SilentSatisfaction} seam reports
- *       whether the challenge is already met without a user-interactive redirect. When it is, the
- *       outcome is {@linkplain StepUpOutcome#satisfied(SessionRecord) satisfied}: no browser re-drive
- *       is owed.</li>
- *   <li><strong>Re-drive otherwise.</strong> When silent satisfaction is not possible the engine
+ *   <li><strong>Already satisfied first.</strong> The {@link SilentSatisfaction} seam reports whether
+ *       the live session already meets the challenge — its {@code acr} among the demanded
+ *       {@code acr_values} and its {@code auth_time} within the demanded {@code max_age}. When it does,
+ *       the outcome is {@linkplain StepUpOutcome#satisfied(SessionRecord) satisfied}: no browser re-drive
+ *       is owed, no pending record is stored and no cookie is minted. Such a session holds the very token
+ *       the upstream refused, so neither a re-drive nor a replay of that token can cure the refusal: the
+ *       upstream-signalled step-up leg answers a challenge the session satisfies with its terminal
+ *       {@code 403} and issues no {@code step_up_url} for it, and the step-up endpoint answers a satisfied
+ *       outcome with the completion page instead of a redirect.</li>
+ *   <li><strong>Re-drive otherwise.</strong> When the session does not satisfy the challenge the engine
  *       builds a step-up authorization request carrying the challenge's elevated parameters; the
  *       coordinator persists its transaction as a single-use <em>widening</em>
  *       {@link PendingAuthorizationRecord} of purpose
@@ -118,7 +123,8 @@ public final class StepUpCoordinator {
      * to when the step-up access token carries no {@code scope} claim. Requesting the session's active
      * set on the step-up leg is PLAN-20's question (see ADR-0048's consequences).
      *
-     * @param silentSatisfaction the silent-step-up seam (bound to the engine's silent elevation; a
+     * @param silentSatisfaction the already-satisfied seam (bound to the runtime's local comparison of
+     *                           the session's {@code acr} and {@code auth_time} against the challenge; a
      *                           test binds a fixed present/absent result)
      * @param stepUpInitiation   the engine step-up authorization seam (bound to
      *                           {@code StepUpHandler#initiate} and the push of the request it builds;
@@ -163,19 +169,21 @@ public final class StepUpCoordinator {
     }
 
     /**
-     * Coordinates a detected step-up challenge: attempts silent satisfaction, else re-drives the
-     * auth-code flow with the challenge's elevated parameters for a merge into the live session.
+     * Coordinates a detected step-up challenge: answers satisfied when the live session already meets it,
+     * else re-drives the auth-code flow with the challenge's elevated parameters for a merge into the
+     * live session.
      *
      * @param session   the live session whose upstream call was challenged
      * @param challenge the parsed RFC 9470 challenge
      * @param quotaKey  the requester's canonical source, recorded on the re-drive pending record for the
      *                  store's per-source cap
      * @param now       the reference instant: the re-drive pending record's TTL anchor and the instant
-     *                  of the silent attempt. The store's purge uses the admission-time clock reading
-     *                  taken after the step-up push returned
-     * @return {@link StepUpOutcome#satisfied(SessionRecord) satisfied} when the challenge is already
-     *         met, otherwise {@link StepUpOutcome#reDrive(String, List) reDrive} carrying the redirect
-     *         and the browser-binding {@code Set-Cookie}
+     *                  the session's {@code auth_time} is judged against {@code max_age} at. The store's
+     *                  purge uses the admission-time clock reading taken after the step-up push returned
+     * @return {@link StepUpOutcome#satisfied(SessionRecord) satisfied}, with no pending record stored and
+     *         no cookie, when the session already meets the challenge; otherwise
+     *         {@link StepUpOutcome#reDrive(String, List) reDrive} carrying the redirect and the
+     *         browser-binding {@code Set-Cookie}
      * @throws de.cuioss.sheriff.gateway.events.GatewayException with
      *                                                           {@code PENDING_AUTHORIZATION_SATURATED}
      *                                                           when a re-drive finds the pending store
@@ -214,10 +222,16 @@ public final class StepUpCoordinator {
     }
 
     /**
-     * The silent-step-up seam. The session runtime binds it to the engine's attempt to elevate the
-     * authentication context without a user-interactive redirect (the current session may already
-     * satisfy the demanded {@code acr}, or the IdP may elevate silently); a test binds a fixed
-     * present/absent result. An empty result means a full user-interactive re-drive is required.
+     * The already-satisfied seam. The session runtime binds it to a local comparison: the session
+     * satisfies the challenge when its {@code acr} is one of the demanded {@code acr_values} (or none are
+     * demanded) and, when a {@code max_age} is demanded, its {@code auth_time} is known and no older than
+     * {@code max_age} at the reference instant. Nothing is sent to the identity provider. A test binds a
+     * fixed present/absent result.
+     * <p>
+     * A present result means no browser re-drive is owed. It never means the refused request may be
+     * replayed: the session already held the token the upstream refused, so the caller answers without
+     * one — the upstream-signalled leg with its terminal {@code 403}, the step-up endpoint with the
+     * completion page. An empty result means a user-interactive re-drive is required.
      *
      * @author API Sheriff Team
      * @since 1.0
@@ -226,12 +240,12 @@ public final class StepUpCoordinator {
     public interface SilentSatisfaction {
 
         /**
-         * Attempts to satisfy the step-up challenge without a browser redirect.
+         * Reports whether the session already satisfies the step-up challenge.
          *
-         * @param session   the live session being elevated
+         * @param session   the live session the challenge was raised against
          * @param challenge the RFC 9470 challenge demanding a stronger authentication context
-         * @param now       the reference instant
-         * @return the elevated session when satisfied silently, empty when a re-drive is required
+         * @param now       the reference instant the session's {@code auth_time} is judged at
+         * @return the session when it already satisfies the challenge, empty when a re-drive is required
          */
         Optional<SessionRecord> attempt(SessionRecord session, StepUpChallenge challenge, Instant now);
     }
@@ -285,7 +299,10 @@ public final class StepUpCoordinator {
          * @since 1.0
          */
         public enum Kind {
-            /** The challenge is already satisfied — no browser re-drive is owed. */
+            /**
+             * The session already satisfies the challenge — no browser re-drive is owed, and the token the
+             * upstream refused is not replayed: the caller answers without the upstream.
+             */
             SATISFIED,
             /** The browser is re-driven through the auth-code flow with the elevated parameters. */
             RE_DRIVE

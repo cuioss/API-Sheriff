@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -48,7 +49,7 @@ import org.junit.jupiter.api.Test;
  * already-satisfied answer, and the auth-code re-drive whose pending record is a widening record of the
  * live session, so its callback merges into that session and answers the completion page.
  * <p>
- * The engine step-up authorization and the silent-satisfaction check are driven through the
+ * The engine step-up authorization and the already-satisfied check are driven through the
  * {@link StepUpInitiation} and {@link SilentSatisfaction} seams, so every path is exercised with
  * hand-built engine objects and no test-double framework. The step-up challenge parsing is the
  * engine's own ({@code StepUpChallengeParser}) and is exercised through {@code detectChallenge}.
@@ -171,27 +172,52 @@ class StepUpCoordinatorTest {
         }
     }
 
+    /**
+     * A session that already satisfies the challenge holds the token the upstream refused: no re-drive is
+     * owed, so nothing is pushed, nothing is stored and no cookie is minted. The matched control that the
+     * store does count a re-drive's record is {@code FailingSeam#shouldStoreOneRecordWhenTheSeamYieldsARequest}.
+     */
     @Nested
     @DisplayName("Already satisfied")
     class Satisfied {
 
         @Test
-        @DisplayName("Should answer satisfied, without a re-drive, when the session already meets the challenge")
+        @DisplayName("Should answer satisfied with no push, no pending record and no cookie")
         void shouldAnswerSatisfiedWithoutReDrive() {
-            SessionRecord elevated = session(ACR);
-            StepUpCoordinator coordinator = coordinator((s, c, now) -> Optional.of(elevated),
+            SessionRecord satisfying = session(ACR);
+            StepUpCoordinator coordinator = coordinator((s, c, now) -> Optional.of(s),
                     c -> {
                         throw new IllegalStateException("re-drive must not be attempted when the challenge is met");
                     });
 
-            StepUpOutcome outcome = coordinator.coordinate(session("urn:example:silver"), challenge(), QUOTA_KEY,
-                    NOW);
+            StepUpOutcome outcome = coordinator.coordinate(satisfying, challenge(), QUOTA_KEY, NOW);
 
-            assertTrue(outcome.isSatisfied());
-            assertEquals(StepUpOutcome.Kind.SATISFIED, outcome.kind());
-            assertSame(elevated, outcome.session(), "the session that meets the challenge is reported");
-            assertTrue(outcome.setCookieHeaders().isEmpty(), "no browser-binding cookie without a re-drive");
-            assertEquals(0, pendingStore.size(), "no pending record without a re-drive");
+            assertAll("no browser re-drive is owed",
+                    () -> assertTrue(outcome.isSatisfied()),
+                    () -> assertEquals(StepUpOutcome.Kind.SATISFIED, outcome.kind()),
+                    () -> assertSame(satisfying, outcome.session(), "the session that meets the challenge is reported"),
+                    () -> assertNull(outcome.location(), "no identity-provider redirect"),
+                    () -> assertTrue(outcome.setCookieHeaders().isEmpty(), "no browser-binding cookie"),
+                    () -> assertEquals(0, pendingStore.size(), "no pending record"));
+        }
+
+        @Test
+        @DisplayName("Should judge the session and the challenge at the caller's instant")
+        void shouldJudgeAtTheCallersInstant() {
+            SessionRecord live = session(ACR);
+            StepUpChallenge challenge = challenge();
+            List<Object> judged = new ArrayList<>();
+            StepUpCoordinator coordinator = coordinator((s, c, now) -> {
+                judged.addAll(List.of(s, c, now));
+                return Optional.of(s);
+            }, c -> {
+                throw new IllegalStateException("never reached");
+            });
+
+            coordinator.coordinate(live, challenge, QUOTA_KEY, NOW);
+
+            assertEquals(List.of(live, challenge, NOW), judged,
+                    "the check sees the live session, the challenge and the caller's now, once");
         }
     }
 

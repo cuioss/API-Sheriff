@@ -191,6 +191,12 @@ public class GatewayEdgeRouteBffWiringTest {
     private static final SessionAuthenticationStage.ScopeRefresh UNCHANGED_SCOPE_REFRESH =
             (session, cookieHeader, requestedScopes, instant) -> SessionAuthenticationStage.RefreshResult.mediate(
                     new SessionBinding.BoundSession(session, List.of()));
+    /**
+     * The already-satisfied check of the engine-free upstream-signalled step-up leg: no session satisfies
+     * an RFC 9470 challenge, so every such challenge takes the browser leg.
+     */
+    private static final StepUpCoordinator.SilentSatisfaction NEVER_SATISFIED =
+            (session, challenge, instant) -> Optional.empty();
 
     /**
      * A fixture store: sixteen sessions, no per-subject bound a fixture reaches, and nobody told of
@@ -1149,7 +1155,7 @@ public class GatewayEdgeRouteBffWiringTest {
                     engineFreeStepUpEndpoint(widening, sessionBinding, stepUp), ClientJwksEndpoint.withheld(),
                     gatewayJson(), new SessionRelayRegistry(16, Clock.systemUTC()), sessionId -> true,
                     untrustingQuotaKeys(), new UpstreamStepUp(sessionBinding, UNCHANGED_SCOPE_REFRESH,
-                            STEP_UP_PATH, Clock.systemUTC()));
+                            NEVER_SATISFIED, STEP_UP_PATH, Clock.systemUTC()));
         }
     }
 
@@ -2683,7 +2689,7 @@ public class GatewayEdgeRouteBffWiringTest {
         return new BffRuntime(sessionStage, csrf, stepUp, callback, () -> logoutEndpoint(binding), backchannel,
                 userInfo, login, engineFreeStepUpEndpoint(widening, binding, stepUp), clientJwksEndpoint,
                 gatewayJson(), sessionRelays, sessionHeld, quotaKeys, new UpstreamStepUp(binding,
-                        upstreamScopeRefresh, STEP_UP_PATH, Clock.systemUTC()));
+                        upstreamScopeRefresh, NEVER_SATISFIED, STEP_UP_PATH, Clock.systemUTC()));
     }
 
     /**
