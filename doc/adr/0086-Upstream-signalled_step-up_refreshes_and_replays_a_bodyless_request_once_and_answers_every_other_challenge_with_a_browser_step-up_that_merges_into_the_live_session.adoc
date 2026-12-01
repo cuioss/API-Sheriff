@@ -134,8 +134,8 @@ record and no cookie.
 Both pending records are widening records of the live session, with a landing that selects the
 completion page instead of a redirect. The callback therefore *merges into the live session* in both
 cases: the subject is re-checked, the session keeps its identity, authentication time and absolute
-expiry, and takes the new tokens; the RFC 9470 merge also takes the new ID token's `acr` and
-`auth_time`. For the `acr` leg this replaces ADR-0057's statement that its re-drive lands as a new
+expiry, and takes the new tokens and the new ID token's `acr`, which the loop guard judges a
+challenge against; only the RFC 9470 merge also takes `auth_time`. For the `acr` leg this replaces ADR-0057's statement that its re-drive lands as a new
 session. Every terminal refusal -- an identity-provider error, a subject mismatch, a missing session,
 a grant still lacking a sought scope, a push the identity provider refused at the step-up start or on
 the callback's interactive re-drive -- answers the page with the `refused` outcome and leaves the

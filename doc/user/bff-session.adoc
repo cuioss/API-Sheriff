@@ -717,7 +717,8 @@ refuses to frame never loads in a hidden iframe.
 
 *The session stays the same session.* A granted step-up merges into the live session after checking
 that the same user answered: it keeps the session's identity, authentication time and absolute
-expiry, and takes the new tokens; an RFC 9470 step-up also takes the new `acr` and `auth_time`. An
+expiry, and takes the new tokens and the new ID token's `acr`; only an RFC 9470 step-up also takes
+`auth_time`. An
 RFC 9470 step-up requests `oidc.scopes` only, so scopes the session gained by a widening are gone
 after it, and are widened again by the next route that needs them.
 

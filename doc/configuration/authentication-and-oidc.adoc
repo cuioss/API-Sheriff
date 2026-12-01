@@ -1003,7 +1003,7 @@ Otherwise:
 
 Both merge into the live session, never replace it: the callback checks the subject as for a
 widening, keeps the session's identity, authentication time and absolute expiry, and takes the new
-tokens; the RFC 9470 step-up also takes the new ID token's `acr` and `auth_time`. Its request names
+tokens and the new ID token's `acr`; only the RFC 9470 step-up also takes `auth_time`. Its request names
 the static `oidc.scopes`, so a session widened beyond them is narrowed back to them by such a
 step-up.
 
