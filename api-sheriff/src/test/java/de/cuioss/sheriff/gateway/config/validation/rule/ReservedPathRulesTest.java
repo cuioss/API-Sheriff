@@ -979,7 +979,7 @@ class ReservedPathRulesTest {
             String declared = "logged-out-" + Generators.letterStrings(6, 12).next();
 
             List<ConfigError> errors = validator.validate(validGateway().oidc(OidcConfig.builder()
-                    .logout(OidcConfig.Logout.builder().postLogoutRedirectUri(declared).build()).build()).build(),
+                            .logout(OidcConfig.Logout.builder().postLogoutRedirectUri(declared).build()).build()).build(),
                     List.of(), topologyWith());
 
             ConfigError refusal = errors.stream()

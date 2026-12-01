@@ -98,7 +98,7 @@ class UpstreamStepUpConfigurationTest {
         List<String> carried = shared.keySet().stream()
                 .filter(key -> !BffUpstreamStepUpIT.REMOVED_BLOCKS.contains(key)).toList();
         assertAll("the derived descriptor",
-                () -> assertEquals(List.of("tls", "portal"), BffUpstreamStepUpIT.REMOVED_BLOCKS,
+                () -> assertEquals(BffUpstreamStepUpIT.REMOVED_BLOCKS, List.of("tls", "portal"),
                         "exactly the two blocks that change the instance are left out"),
                 () -> assertFalse(derived.containsKey("tls"), "no tls block: passthrough_sni would start the SNI front"),
                 () -> assertFalse(derived.containsKey("portal"), "no portal block: error_pages would answer with a page"),

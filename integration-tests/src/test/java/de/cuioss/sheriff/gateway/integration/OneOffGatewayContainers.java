@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -893,7 +894,7 @@ final class OneOffGatewayContainers {
         String origin = "https://localhost:" + applicationHostPort;
         Map<String, Object> document = loadDescriptor(source);
         for (String block : removedBlocks) {
-            assertFalse("oidc".equals(block), () -> "oidc of " + source
+            assertNotEquals("oidc", block, () -> "oidc of " + source
                     + " cannot be removed: the derivation retargets the gateway origin inside it");
             assertTrue(document.containsKey(block), () -> block + " of " + source
                     + " is not declared, so removing it would remove nothing; drop the removal or restore the block");
