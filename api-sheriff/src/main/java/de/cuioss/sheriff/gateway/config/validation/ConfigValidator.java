@@ -178,9 +178,11 @@ import de.cuioss.sheriff.gateway.config.validation.rule.ValidationRule;
  * must be a canonical reserved path that no other reserved OIDC endpoint claims;
  * {@code oidc.user_info.path}, {@code oidc.login.path} and {@code oidc.step_up.path} must each be an
  * absolute gateway path in canonical form, because a reserved path is matched by exact equality with
- * the canonical request path; the paths {@code oidc.redirect_uri}, {@code oidc.logout.path},
- * {@code oidc.logout.post_logout_redirect_uri} and {@code oidc.logout.backchannel_path} register are
- * held to the same form; and no two reserved OIDC endpoints may resolve to one path. The user-info
+ * the canonical request path; {@code oidc.logout.path} and {@code oidc.logout.backchannel_path} are
+ * held to the same form, and so are {@code oidc.redirect_uri} and
+ * {@code oidc.logout.post_logout_redirect_uri} on the raw path a browser sends for them, a declared
+ * value of either that registers no path being refused; and no two reserved OIDC endpoints may
+ * resolve to one path. The user-info
  * rule also holds every {@code default_view} claim to the {@code allowed_claims} allowlist.
  * <p>
  * The terminal-action rule (ADR-0014, owned by {@link TerminalActionRules})

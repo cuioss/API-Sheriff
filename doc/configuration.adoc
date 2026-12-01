@@ -338,10 +338,12 @@ anchors:                           # OPTIONAL namespace-scoped policy (see "Anch
       require: session
       upstream_step_up: true       # OPTIONAL, default false: answer an upstream's step-up challenge
                                    #   instead of relaying it. A 403 insufficient_scope inside the
-                                   #   session's grant on a bodyless GET/HEAD -> one refresh and
-                                   #   replay; any other actionable challenge (a 401
-                                   #   insufficient_user_authentication included) -> a 403 carrying
-                                   #   step_up_url; a challenge the session already satisfies -> the
+                                   #   session's grant on a bodyless GET/HEAD -> one refresh, then
+                                   #   one replay only when the refreshed active set carries the
+                                   #   challenged scopes and every scope the route needs (a 403
+                                   #   carrying step_up_url otherwise); any other actionable
+                                   #   challenge (a 401 insufficient_user_authentication included)
+                                   #   -> a 403 carrying step_up_url; a challenge the session already satisfies -> the
                                    #   terminal 403 without step_up_url. Session-bearing postures
                                    #   only, and oidc.step_up.path must be configured -- each refused
                                    #   at boot on its own. Replaced with the whole block

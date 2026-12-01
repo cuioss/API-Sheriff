@@ -500,4 +500,63 @@ class ReservedPathRegistryTest {
                     "the colliding path is then host-gated like any step-up path — no key set is served on it");
         }
     }
+
+    /**
+     * The raw path is the path a URI-valued key names as a browser sends it: the registered path is
+     * decoded, the raw one is not, and the two differ exactly when the URI's path carries a percent sign.
+     */
+    @Nested
+    @DisplayName("Raw path — the path a browser sends, undecoded")
+    class RawPath {
+
+        private static final String ENCODED_CALLBACK = "/auth%2Fcallback";
+
+        @Test
+        @DisplayName("Should keep the percent-encoding of a full URI's path that the registered path decodes")
+        void shouldKeepThePercentEncodingOfAFullUri() {
+            OidcConfig oidc = OidcConfig.builder()
+                    .redirectUri("https://" + OIDC_HOST + ENCODED_CALLBACK)
+                    .logout(OidcConfig.Logout.builder()
+                            .postLogoutRedirectUri("https://" + OIDC_HOST + ENCODED_CALLBACK + "-return").build())
+                    .build();
+
+            assertAll(
+                    () -> assertEquals(Optional.of(CALLBACK_PATH),
+                            ReservedPathRegistry.registeredPath(oidc, ReservedEndpoint.CALLBACK)),
+                    () -> assertEquals(Optional.of(ENCODED_CALLBACK),
+                            ReservedPathRegistry.rawPath(oidc, ReservedEndpoint.CALLBACK)),
+                    () -> assertEquals(Optional.of(CALLBACK_PATH + "-return"),
+                            ReservedPathRegistry.registeredPath(oidc, ReservedEndpoint.LOGOUT_RETURN)),
+                    () -> assertEquals(Optional.of(ENCODED_CALLBACK + "-return"),
+                            ReservedPathRegistry.rawPath(oidc, ReservedEndpoint.LOGOUT_RETURN)));
+        }
+
+        @Test
+        @DisplayName("Should equal the registered path for every kind of a fully configured block (matched control)")
+        void shouldEqualTheRegisteredPathWithoutAPercentSign() {
+            OidcConfig oidc = OidcConfig.builder()
+                    .redirectUri("https://" + OIDC_HOST + CALLBACK_PATH)
+                    .logout(OidcConfig.Logout.builder().path(LOGOUT_PATH)
+                            .postLogoutRedirectUri("https://" + OIDC_HOST + LOGOUT_RETURN_PATH)
+                            .backchannelPath(BACKCHANNEL_PATH).build())
+                    .stepUp(OidcConfig.StepUp.builder().path(STEP_UP_PATH).build())
+                    .build();
+
+            for (ReservedEndpoint endpoint : ReservedEndpoint.values()) {
+                assertEquals(ReservedPathRegistry.registeredPath(oidc, endpoint),
+                        ReservedPathRegistry.rawPath(oidc, endpoint), endpoint::name);
+            }
+        }
+
+        @Test
+        @DisplayName("Should be empty where the registered path is empty: a redirect_uri without a path")
+        void shouldBeEmptyWithoutAPath() {
+            OidcConfig oidc = OidcConfig.builder().redirectUri("https://" + OIDC_HOST).build();
+
+            assertAll(
+                    () -> assertEquals(Optional.empty(),
+                            ReservedPathRegistry.registeredPath(oidc, ReservedEndpoint.CALLBACK)),
+                    () -> assertEquals(Optional.empty(), ReservedPathRegistry.rawPath(oidc, ReservedEndpoint.CALLBACK)));
+        }
+    }
 }

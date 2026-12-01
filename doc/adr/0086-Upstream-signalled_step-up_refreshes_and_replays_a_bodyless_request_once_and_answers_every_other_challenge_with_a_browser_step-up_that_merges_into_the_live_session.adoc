@@ -196,10 +196,16 @@ reserved paths, and two reserved endpoints that resolve to the same path are ref
 of the later one being dropped silently. The path-valued `oidc.logout.path` and
 `oidc.logout.backchannel_path` are judged on their declared value, so a declared blank or relative
 value is refused at boot on its own pointer instead of booting with the endpoint silently
-unregistered. The URI-valued `oidc.redirect_uri` and `oidc.logout.post_logout_redirect_uri` are
-judged on the path the registry derives from them, and a declared `post_logout_redirect_uri` that
-derives no path -- blank, relative or unparseable -- is refused on its own pointer too. An omitted
-key is not judged.
+unregistered. A declared URI-valued `oidc.redirect_uri` or `oidc.logout.post_logout_redirect_uri`
+that registers no path -- blank, relative or unparseable, or an absolute URI without a path -- is
+refused on its own pointer too, in fixed text: the callback or the logout return leg would otherwise
+never be registered, and the identity provider's redirect after login or logout would never be
+answered. A value that does register a path is judged on the path as the browser sends it -- the raw,
+still percent-encoded path of a full URI, not the decoded one the registry registers -- because the
+canonical-path guard refuses a raw path carrying an encoded `/` or `\` before reserved dispatch, so a
+`redirect_uri` such as `https://gateway.example.com/bff%2Fcallback` would register `/bff/callback` and
+no login could ever complete; the canonical-form review refuses the percent-encoded character
+instead. An omitted key is not judged.
 
 === The two legs
 
