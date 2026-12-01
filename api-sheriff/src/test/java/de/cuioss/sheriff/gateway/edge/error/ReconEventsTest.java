@@ -107,6 +107,9 @@ class ReconEventsTest {
                 "an admitted login that displaced its own source's oldest pending record: not a rejection of a request");
         table.put(EventType.PRE_TRUST_INTERNAL_FAILURE,
                 "an operator-side failure is not caller behaviour and carries no detection weight");
+        table.put(EventType.UPSTREAM_STEP_UP_REQUIRED,
+                "raised after the trust boundary, only for a session-admitted request, on the upstream's "
+                        + "step-up challenge: not the caller's probing");
         return table;
     }
 

@@ -854,6 +854,12 @@ class OidcSessionRulesTest {
                             "__Host-a\\u000D\\u000ASet-Cookie: x"),
                     Arguments.of("the binding cookie name", BindingCookieCodec.COOKIE_NAME, COLLISION_FAILURE,
                             BindingCookieCodec.COOKIE_NAME),
+                    Arguments.of("the second binding slot name", BindingCookieCodec.COOKIE_NAMES.get(1),
+                            COLLISION_FAILURE, BindingCookieCodec.COOKIE_NAMES.get(1)),
+                    Arguments.of("the third binding slot name", BindingCookieCodec.COOKIE_NAMES.get(2),
+                            COLLISION_FAILURE, BindingCookieCodec.COOKIE_NAMES.get(2)),
+                    Arguments.of("the fourth binding slot name", BindingCookieCodec.COOKIE_NAMES.get(3),
+                            COLLISION_FAILURE, BindingCookieCodec.COOKIE_NAMES.get(3)),
                     Arguments.of("the logout-state cookie name", RpInitiatedLogout.LOGOUT_STATE_COOKIE_NAME,
                             COLLISION_FAILURE, RpInitiatedLogout.LOGOUT_STATE_COOKIE_NAME)));
         }

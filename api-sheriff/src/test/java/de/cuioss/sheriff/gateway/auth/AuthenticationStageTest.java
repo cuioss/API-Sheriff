@@ -693,9 +693,10 @@ class AuthenticationStageTest {
                         new SessionBinding.BoundSession(session, List.of())),
                 (session, cookieHeader, requestedScopes, now) -> SessionAuthenticationStage.RefreshResult.mediate(
                         new SessionBinding.BoundSession(session, List.of())),
-                (returnUrl, scopes, quotaKey, now) -> new LoginChallenge("https://idp.example/authorize", List.of()),
-                (live, returnUrl, neededScopes, quotaKey, now) -> new LoginChallenge("https://idp.example/widen",
+                (returnUrl, scopes, cookieHeader, quotaKey, now) -> new LoginChallenge("https://idp.example/authorize",
                         List.of()),
+                (live, returnUrl, neededScopes, cookieHeader, quotaKey, now) -> new LoginChallenge(
+                        "https://idp.example/widen", List.of()),
                 new PendingQuotaKeys(new TcpPeerGate(List.of()), new ForwardedHeaderResolver(
                         ForwardedResolverConfig.builder().trustedProxies(Set.of())
                                 .securityConfig(SecurityConfiguration.defaults()).build(),

@@ -22,6 +22,7 @@ import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 
 
 import de.cuioss.sheriff.gateway.config.model.OidcConfig;
@@ -184,38 +185,82 @@ public final class ReservedPathRegistry {
     }
 
     /**
+     * Resolves, <strong>host-independently</strong>, the path one reserved endpoint's key derives to —
+     * the path the registry registers that endpoint under, before a path another key already claimed
+     * is dropped. It is the one derivation {@link #from(OidcConfig)} registers every path with: the
+     * callback path is the path component of {@code oidc.redirect_uri}, the client JWKS path is
+     * {@link OidcConfig#effectiveClientJwksPath()}, and every other key contributes the absolute path
+     * component of its value.
+     * <p>
+     * The boot-time configuration validator uses it to hold every reserved path to the canonical form
+     * and to refuse two keys whose paths coincide, judging exactly what the runtime would register.
+     *
+     * @param config   the global OIDC configuration
+     * @param endpoint the reserved endpoint whose key is read
+     * @return the path the key derives to, empty when the key is omitted or its value is blank,
+     *         relative or unparseable and therefore registers nothing
+     */
+    public static Optional<String> registeredPath(OidcConfig config, ReservedEndpoint endpoint) {
+        return derivedPath(config, endpoint, URI::getPath);
+    }
+
+    /**
+     * Resolves, <strong>host-independently</strong>, the path one reserved endpoint's key names as a
+     * browser sends it — the <em>raw</em>, still percent-encoded path. It is the same derivation as
+     * {@link #registeredPath(OidcConfig, ReservedEndpoint)}, differing in one respect only: the path
+     * component of a full URI ({@code oidc.redirect_uri}, a full-URI
+     * {@code oidc.logout.post_logout_redirect_uri}) is taken undecoded ({@link URI#getRawPath()})
+     * instead of decoded ({@link URI#getPath()}). A bare absolute path is taken verbatim by both.
+     * <p>
+     * The two differ exactly when the URI's path carries a percent sign. The browser then sends the
+     * raw spelling, which the edge's canonical-path guard judges before the request reaches this
+     * registry, and which it refuses when it carries a percent-encoded {@code /} or {@code \}. The
+     * boot-time configuration validator therefore holds the raw path to the canonical form when it
+     * carries such a separator, and the decoded one the registry registers otherwise.
+     *
+     * @param config   the global OIDC configuration
+     * @param endpoint the reserved endpoint whose key is read
+     * @return the raw path the key names, empty exactly when
+     *         {@link #registeredPath(OidcConfig, ReservedEndpoint)} is empty
+     */
+    public static Optional<String> rawPath(OidcConfig config, ReservedEndpoint endpoint) {
+        return derivedPath(config, endpoint, URI::getRawPath);
+    }
+
+    /**
+     * The one derivation behind {@link #registeredPath} and {@link #rawPath}: every key's
+     * {@linkplain #toPath(String, Function) absolute path component}, the path of a full URI read
+     * through {@code component}.
+     */
+    private static Optional<String> derivedPath(OidcConfig config, ReservedEndpoint endpoint,
+            Function<URI, @Nullable String> component) {
+        return switch (endpoint) {
+            case CALLBACK -> redirectUri(config).map(component).filter(ReservedPathRegistry::isAbsolutePath);
+            case LOGOUT -> pathOf(config.logout(), OidcConfig.Logout::path, component);
+            case LOGOUT_RETURN -> pathOf(config.logout(), OidcConfig.Logout::postLogoutRedirectUri, component);
+            case BACKCHANNEL_LOGOUT -> pathOf(config.logout(), OidcConfig.Logout::backchannelPath, component);
+            case USER_INFO -> pathOf(config.userInfo(), OidcConfig.UserInfo::path, component);
+            case LOGIN -> pathOf(config.login(), OidcConfig.Login::path, component);
+            case STEP_UP -> pathOf(config.stepUp(), OidcConfig.StepUp::path, component);
+            case CLIENT_JWKS -> toPath(config.effectiveClientJwksPath(), component);
+        };
+    }
+
+    /**
      * The single derivation of the reserved path map shared by {@link #from(OidcConfig)},
-     * {@link #reservedPaths(OidcConfig)} and {@link #reservedKind(OidcConfig, String)}: the callback
-     * path of {@code redirect_uri} first, then the logout, logout-return, back-channel, user-info,
-     * login and step-up paths, and last the effective client JWKS path, keeping the first
-     * registration for a path.
+     * {@link #reservedPaths(OidcConfig)} and {@link #reservedKind(OidcConfig, String)}: every
+     * endpoint's {@linkplain #registeredPath(OidcConfig, ReservedEndpoint) registered path} in
+     * {@link ReservedEndpoint} declaration order — the callback path of {@code redirect_uri} first,
+     * then the logout, logout-return, back-channel, user-info, login and step-up paths, and last the
+     * effective client JWKS path — keeping the first registration for a path. The client JWKS path is
+     * registered last, so it resolves to {@link ReservedEndpoint#CLIENT_JWKS} exactly when no other
+     * key names the same path.
      */
     private static Map<String, ReservedEndpoint> pathsOf(OidcConfig config) {
         Map<String, ReservedEndpoint> paths = new LinkedHashMap<>();
-        redirectUri(config).map(URI::getPath).filter(ReservedPathRegistry::isAbsolutePath)
-                .ifPresent(path -> paths.put(path, ReservedEndpoint.CALLBACK));
-        OidcConfig.Logout logout = config.logout();
-        if (logout != null) {
-            reservePath(paths, logout.path(), ReservedEndpoint.LOGOUT);
-            reservePath(paths, logout.postLogoutRedirectUri(), ReservedEndpoint.LOGOUT_RETURN);
-            reservePath(paths, logout.backchannelPath(), ReservedEndpoint.BACKCHANNEL_LOGOUT);
+        for (ReservedEndpoint endpoint : ReservedEndpoint.values()) {
+            registeredPath(config, endpoint).ifPresent(path -> paths.putIfAbsent(path, endpoint));
         }
-        OidcConfig.UserInfo userInfo = config.userInfo();
-        if (userInfo != null) {
-            reservePath(paths, userInfo.path(), ReservedEndpoint.USER_INFO);
-        }
-        OidcConfig.Login login = config.login();
-        if (login != null) {
-            reservePath(paths, login.path(), ReservedEndpoint.LOGIN);
-        }
-        OidcConfig.StepUp stepUp = config.stepUp();
-        if (stepUp != null) {
-            reservePath(paths, stepUp.path(), ReservedEndpoint.STEP_UP);
-        }
-        // Registered last, so it resolves to CLIENT_JWKS exactly when no other key names the same
-        // path. Resolved through the one accessor boot validation reads too, so the default path
-        // cannot be reserved here and judged there as two different values.
-        reservePath(paths, config.effectiveClientJwksPath(), ReservedEndpoint.CLIENT_JWKS);
         return paths;
     }
 
@@ -225,16 +270,17 @@ public final class ReservedPathRegistry {
     }
 
     /**
-     * Registers {@code value}'s {@linkplain #toPath(String) absolute path component} under
-     * {@code endpoint}, keeping the first registration for a path. A {@code null}, blank, relative,
-     * or unparseable value contributes nothing.
+     * The {@linkplain #toPath(String, Function) absolute path component} of the value one key of a
+     * sub-block holds; an absent block, an omitted key and a blank, relative or unparseable value all
+     * contribute nothing.
      */
-    private static void reservePath(Map<String, ReservedEndpoint> paths, @Nullable String value,
-            ReservedEndpoint endpoint) {
-        if (value == null) {
-            return;
+    private static <T> Optional<String> pathOf(@Nullable T block, Function<T, @Nullable String> key,
+            Function<URI, @Nullable String> component) {
+        if (block == null) {
+            return Optional.empty();
         }
-        toPath(value).ifPresent(path -> paths.putIfAbsent(path, endpoint));
+        String value = key.apply(block);
+        return value == null ? Optional.empty() : toPath(value, component);
     }
 
     /**
@@ -317,15 +363,20 @@ public final class ReservedPathRegistry {
 
     /**
      * Normalizes a configured value to its absolute path component: a full URI ({@code https://…})
-     * contributes its path, a bare absolute path ({@code /bff/logout}) is taken verbatim. A blank,
-     * relative, or unparseable value contributes nothing.
+     * contributes the path {@code component} reads from it — decoded for the path the registry
+     * registers, raw for the path a browser sends — and a bare absolute path ({@code /bff/logout}) is
+     * taken verbatim. A blank, relative, or unparseable value contributes nothing.
+     * {@code oidc.logout.path} and {@code oidc.logout.backchannel_path} are held to the path form before
+     * they reach this method (see {@code ReservedPathRules#validateCallbackAndLogoutPaths}), so a full URI
+     * there is refused at startup and never normalized here; the URI-valued keys ({@code redirect_uri},
+     * {@code post_logout_redirect_uri}) are.
      */
-    private static Optional<String> toPath(String value) {
+    private static Optional<String> toPath(String value, Function<URI, @Nullable String> component) {
         if (value.isBlank()) {
             return Optional.empty();
         }
         if (value.contains("://")) {
-            return parseUri(value).map(URI::getPath).filter(ReservedPathRegistry::isAbsolutePath);
+            return parseUri(value).map(component).filter(ReservedPathRegistry::isAbsolutePath);
         }
         return isAbsolutePath(value) ? Optional.of(value) : Optional.empty();
     }

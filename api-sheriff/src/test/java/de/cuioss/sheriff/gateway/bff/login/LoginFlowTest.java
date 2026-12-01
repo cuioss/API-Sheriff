@@ -128,10 +128,15 @@ class LoginFlowTest {
     }
 
     private PendingAuthorizationRecord consumeBoundRecord(LoginRedirect result) {
+        return consumeBoundRecord(result, flowContext.state());
+    }
+
+    /** Consumes the record the login's binding cookie names, for the state its flow sent. */
+    private PendingAuthorizationRecord consumeBoundRecord(LoginRedirect result, String state) {
         String cookieHeader = result.setCookieHeaders().getFirst().split(";", 2)[0];
-        Optional<String> recordId = bindingCodec.readRecordId(cookieHeader);
-        assertTrue(recordId.isPresent(), "the login sets a binding cookie carrying the record id");
-        return pendingStore.consume(recordId.get(), T0).orElseThrow();
+        List<BindingCookieCodec.Binding> bindings = bindingCodec.readBindings(cookieHeader);
+        assertEquals(1, bindings.size(), "the login sets one binding cookie carrying the record id");
+        return pendingStore.consume(bindings.getFirst().recordId(), state, T0).orElseThrow();
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -179,14 +184,14 @@ class LoginFlowTest {
         LoginFlow composed = composedLoginFlow(uriBuilder);
 
         LoginRedirect result = composed.initiate("/dashboard", List.of("profile", "orders:read", "openid", "openid"),
-                QUOTA_KEY, T0);
+                null, QUOTA_KEY, T0);
 
         Map<String, String> location = pairs(result.authorizationUrl()
                 .substring(IDP_AUTHORIZATION_ENDPOINT.length() + 1));
         assertEquals(1, pushedBodies.size(), "the login pushed its request once");
         Map<String, String> pushed = pairs(pushedBodies.getFirst());
         String setCookie = result.setCookieHeaders().getFirst();
-        PendingAuthorizationRecord pending = consumeBoundRecord(result);
+        PendingAuthorizationRecord pending = consumeBoundRecord(result, pushed.get("state"));
         assertAll("what the browser receives from a pushed login",
                 () -> assertTrue(result.authorizationUrl().startsWith(IDP_AUTHORIZATION_ENDPOINT + "?"),
                         result.authorizationUrl()),
@@ -213,7 +218,7 @@ class LoginFlowTest {
         pushAnswers.add(json(500, "{\"error\":\"server_error\"}"));
 
         GatewayException refused = assertThrows(GatewayException.class,
-                () -> composed.initiate("/dashboard", SCOPES, QUOTA_KEY, T0));
+                () -> composed.initiate("/dashboard", SCOPES, null, QUOTA_KEY, T0));
 
         assertAll("a refused push leaves no login half-started",
                 () -> assertEquals(EventType.UPSTREAM_ERROR, refused.getEventType()),
@@ -272,7 +277,7 @@ class LoginFlowTest {
         @Test
         @DisplayName("Should redirect to the engine authorization URL and set the binding cookie")
         void shouldRedirectToAuthorizationUrl() {
-            LoginRedirect result = loginFlow.initiate("/dashboard", SCOPES, QUOTA_KEY, T0);
+            LoginRedirect result = loginFlow.initiate("/dashboard", SCOPES, null, QUOTA_KEY, T0);
 
             assertEquals(AUTHORIZATION_URL, result.authorizationUrl(), "the URL comes from the engine, unchanged");
             assertEquals(1, result.setCookieHeaders().size());
@@ -282,7 +287,7 @@ class LoginFlowTest {
         @Test
         @DisplayName("Should persist the engine FlowContext as a single-use pending record bound to the browser")
         void shouldPersistPendingRecord() {
-            LoginRedirect result = loginFlow.initiate("/dashboard", SCOPES, QUOTA_KEY, T0);
+            LoginRedirect result = loginFlow.initiate("/dashboard", SCOPES, null, QUOTA_KEY, T0);
 
             PendingAuthorizationRecord pending = consumeBoundRecord(result);
             assertSame(flowContext, pending.flowContext(), "the record wraps the engine context, never re-invents it");
@@ -291,9 +296,21 @@ class LoginFlowTest {
         }
 
         @Test
+        @DisplayName("Should bind the login in a slot the request's cookies do not hold, so a flow in flight keeps its proof")
+        void shouldBindInAFreeSlot() {
+            String flowInFlight = BindingCookieCodec.COOKIE_NAME + "=step-up-in-flight";
+
+            LoginRedirect result = loginFlow.initiate("/dashboard", SCOPES, "theme=dark; " + flowInFlight, QUOTA_KEY,
+                    T0);
+
+            String setCookie = result.setCookieHeaders().getFirst();
+            assertTrue(setCookie.startsWith(BindingCookieCodec.COOKIE_NAMES.get(1) + "="), setCookie);
+        }
+
+        @Test
         @DisplayName("Should record the requester's quota key on the stored pending record")
         void shouldRecordQuotaKey() {
-            LoginRedirect result = loginFlow.initiate("/dashboard", SCOPES, QUOTA_KEY, T0);
+            LoginRedirect result = loginFlow.initiate("/dashboard", SCOPES, null, QUOTA_KEY, T0);
 
             assertEquals(QUOTA_KEY, consumeBoundRecord(result).quotaKey(),
                     "the store counts the record under the source that started the login");
@@ -302,7 +319,7 @@ class LoginFlowTest {
         @Test
         @DisplayName("Should forward the requested scope set to the authorization seam unchanged")
         void shouldForwardScopesToSeam() {
-            loginFlow.initiate("/dashboard", SCOPES, QUOTA_KEY, T0);
+            loginFlow.initiate("/dashboard", SCOPES, null, QUOTA_KEY, T0);
 
             assertEquals(SCOPES, requestedScopes.get(), "the seam receives exactly the scope set the caller named");
         }
@@ -327,7 +344,7 @@ class LoginFlowTest {
             }, pendingStore, bindingCodec, GATEWAY_ORIGIN, CONFIGURED_DEFAULT, CLOCK);
 
             GatewayException thrown =
-                    assertThrows(GatewayException.class, () -> failing.initiate("/dashboard", SCOPES, QUOTA_KEY, T0));
+                    assertThrows(GatewayException.class, () -> failing.initiate("/dashboard", SCOPES, null, QUOTA_KEY, T0));
 
             assertSame(refusal, thrown, "the refusal reaches the caller as it was raised — no redirect, so no Set-Cookie");
             assertEquals(0, pendingStore.size(), "nothing is stored for a request that was never pushed");
@@ -336,7 +353,7 @@ class LoginFlowTest {
         @Test
         @DisplayName("Should store exactly one pending record when the seam yields a redirect (matched control)")
         void shouldStoreOneRecordWhenTheSeamYieldsARedirect() {
-            LoginRedirect result = loginFlow.initiate("/dashboard", SCOPES, QUOTA_KEY, T0);
+            LoginRedirect result = loginFlow.initiate("/dashboard", SCOPES, null, QUOTA_KEY, T0);
 
             assertEquals(1, pendingStore.size(), "the store does count a record, so the zero above is observed");
             assertEquals(1, result.setCookieHeaders().size(), "and the redirect carries the binding cookie");
@@ -359,13 +376,14 @@ class LoginFlowTest {
                     CLOCK);
 
             GatewayException thrown =
-                    assertThrows(GatewayException.class, () -> flow.initiate("/dashboard", SCOPES, QUOTA_KEY, T0));
+                    assertThrows(GatewayException.class, () -> flow.initiate("/dashboard", SCOPES, null, QUOTA_KEY, T0));
 
             assertEquals(EventType.PENDING_AUTHORIZATION_SATURATED, thrown.getEventType(),
                     "the refusal reaches the caller instead of a redirect, so no Set-Cookie is returned");
             assertEquals(SCOPES, requestedScopes.get(), "the refusal follows the push, like the 502 path");
             assertEquals(1, saturated.size(), "no record was added");
-            assertTrue(saturated.consume(held.id(), T0).isPresent(), "the other source's live record was not evicted");
+            assertTrue(saturated.consume(held.id(), held.flowContext().state(), T0).isPresent(),
+                    "the other source's live record was not evicted");
         }
 
         /**
@@ -390,11 +408,11 @@ class LoginFlowTest {
                 return redirect;
             }, full, bindingCodec, GATEWAY_ORIGIN, CONFIGURED_DEFAULT, clock);
 
-            LoginRedirect result = flow.initiate("/dashboard", SCOPES, QUOTA_KEY, T0);
+            LoginRedirect result = flow.initiate("/dashboard", SCOPES, null, QUOTA_KEY, T0);
 
-            String recordId = bindingCodec.readRecordId(result.setCookieHeaders().getFirst().split(";", 2)[0])
-                    .orElseThrow();
-            PendingAuthorizationRecord stored = full.consume(recordId, T0).orElseThrow();
+            String recordId = bindingCodec.readBindings(result.setCookieHeaders().getFirst().split(";", 2)[0])
+                    .getFirst().recordId();
+            PendingAuthorizationRecord stored = full.consume(recordId, flowContext.state(), T0).orElseThrow();
             assertAll("admitted at the post-push reading, anchored at the caller's now",
                     () -> assertEquals(T0, stored.createdAt(), "the push latency does not move the TTL anchor"),
                     () -> assertEquals(T0.plus(PendingAuthorizationRecord.FIXED_TTL), stored.expiresAt()));
@@ -410,7 +428,7 @@ class LoginFlowTest {
                 "https://gw.example.com/app"})
         @DisplayName("Should record a same-origin return URL verbatim, query included")
         void shouldRecordSameOriginReturnUrl(String returnUrl) {
-            LoginRedirect result = loginFlow.initiate(returnUrl, SCOPES, QUOTA_KEY, T0);
+            LoginRedirect result = loginFlow.initiate(returnUrl, SCOPES, null, QUOTA_KEY, T0);
 
             assertEquals(returnUrl, consumeBoundRecord(result).returnUrl());
         }
@@ -419,7 +437,7 @@ class LoginFlowTest {
         @ValueSource(strings = {"https://evil.example.com/app", "//evil.example.com", "javascript:alert(1)"})
         @DisplayName("Should fall back to the configured default for a cross-origin or unparseable return URL")
         void shouldFallBackForOffOrigin(String returnUrl) {
-            LoginRedirect result = loginFlow.initiate(returnUrl, SCOPES, QUOTA_KEY, T0);
+            LoginRedirect result = loginFlow.initiate(returnUrl, SCOPES, null, QUOTA_KEY, T0);
 
             assertEquals(CONFIGURED_DEFAULT, consumeBoundRecord(result).returnUrl());
         }
@@ -427,7 +445,7 @@ class LoginFlowTest {
         @Test
         @DisplayName("Should fall back to the configured default when no return URL is supplied")
         void shouldFallBackForNull() {
-            LoginRedirect result = loginFlow.initiate(null, SCOPES, QUOTA_KEY, T0);
+            LoginRedirect result = loginFlow.initiate(null, SCOPES, null, QUOTA_KEY, T0);
 
             assertEquals(CONFIGURED_DEFAULT, consumeBoundRecord(result).returnUrl());
         }
@@ -437,8 +455,8 @@ class LoginFlowTest {
         void shouldFallBackToRootDefault() {
             LoginFlow rootDefault = new LoginFlow(authorization, pendingStore, bindingCodec, GATEWAY_ORIGIN, "/", CLOCK);
 
-            LoginRedirect absent = rootDefault.initiate(null, SCOPES, QUOTA_KEY, T0);
-            LoginRedirect offOrigin = rootDefault.initiate("https://evil.example.com/app", SCOPES, QUOTA_KEY, T0);
+            LoginRedirect absent = rootDefault.initiate(null, SCOPES, null, QUOTA_KEY, T0);
+            LoginRedirect offOrigin = rootDefault.initiate("https://evil.example.com/app", SCOPES, null, QUOTA_KEY, T0);
 
             assertEquals("/", consumeBoundRecord(absent).returnUrl(), "an absent target lands on '/'");
             assertEquals("/", consumeBoundRecord(offOrigin).returnUrl(), "an off-origin target lands on '/'");
@@ -458,20 +476,20 @@ class LoginFlowTest {
         @Test
         @DisplayName("Should reject a null reference instant")
         void shouldRejectNullNow() {
-            assertThrows(NullPointerException.class, () -> loginFlow.initiate("/dashboard", SCOPES, QUOTA_KEY, null));
+            assertThrows(NullPointerException.class, () -> loginFlow.initiate("/dashboard", SCOPES, null, QUOTA_KEY, null));
         }
 
         @Test
         @DisplayName("Should reject a null scope set before reaching the seam")
         void shouldRejectNullScopes() {
-            assertThrows(NullPointerException.class, () -> loginFlow.initiate("/dashboard", null, QUOTA_KEY, T0));
+            assertThrows(NullPointerException.class, () -> loginFlow.initiate("/dashboard", null, null, QUOTA_KEY, T0));
             assertNull(requestedScopes.get(), "the seam is never reached without a scope set");
         }
 
         @Test
         @DisplayName("Should reject a null quota key before reaching the seam")
         void shouldRejectNullQuotaKey() {
-            assertThrows(NullPointerException.class, () -> loginFlow.initiate("/dashboard", SCOPES, null, T0));
+            assertThrows(NullPointerException.class, () -> loginFlow.initiate("/dashboard", SCOPES, null, null, T0));
             assertNull(requestedScopes.get(), "the seam is never reached without a quota key");
         }
 

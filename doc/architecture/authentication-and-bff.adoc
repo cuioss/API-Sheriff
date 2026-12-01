@@ -76,6 +76,47 @@ cookie mode, CSRF, proxying, logout receivers, client signing keys and the clien
 token-binding check of <<_bff_client_controls>>, and RFC 9457 rendering for gateway-raised errors.
 ====
 
+[[_upstream_signalled_step_up]]
+=== Upstream-Signalled Step-Up
+
+*The scope check above acts on what the gateway's configuration declares; an upstream can ask for
+more after the fact.* On HTTP proxy routes whose effective `auth` block declares
+`upstream_step_up: true` (refused at boot on a posture without a session, or without
+`oidc.step_up.path` -- each refusal on its own), a request let through on a session has its upstream
+answer read before any byte reaches the client
+(link:../adr/0086-Upstream-signalled_step-up_refreshes_and_replays_a_bodyless_request_once_and_answers_every_other_challenge_with_a_browser_step-up_that_merges_into_the_live_session.adoc[ADR-0086]):
+
+* *No challenge* -- the answer is relayed, as on every other route. A challenge with a malformed or
+  over-bound parameter (`max_age` outside `0..999999999`, `acr_values` over 1024 characters, scope
+  tokens outside the RFC 6749 grammar or beyond 8 tokens of 128 characters) counts as no challenge
+  and is relayed unchanged.
+
+* *`403 insufficient_scope` inside `S`, on a bodyless `GET` or `HEAD`* -- one scope-driven refresh
+  requesting `A ∪ scope` through the same leg the session check uses. Only when the refreshed active
+  set carries the named scopes and every scope the route needs is the request replayed, exactly
+  once, with only `Authorization` changed and the refresh's `Set-Cookie`; a refresh that obtains less
+  is answered with the browser leg below. The replay's answer is relayed only when it carries no
+  challenge: a scope challenge the replayed token already carries gets the terminal `403` without
+  `step_up_url`, any other challenge -- every RFC 9470 challenge included -- the browser leg, and it
+  is never refreshed or replayed again. A failed refresh, or one that lost to a concurrent widening,
+  is `401` with no replay.
+
+* *Every other actionable challenge* -- an in-bound challenge naming a scope outside `S`, a request
+  with a body or another method, a refresh that obtained less, a
+  `401 insufficient_user_authentication` (RFC 9470) -- is answered `403 UPSTREAM_STEP_UP_REQUIRED`
+  with `step_up_url` on `oidc.step_up.path` (`?scope=` or `?acr_values=&max_age=`). The step-up path's
+  upstream-signalled trigger requires a same-origin navigation proof and a live session, widens
+  (`prompt=none` first) or steps up the session, merges into it, and answers a nonce-CSP completion
+  page that posts `completed` or `refused` to the opener or parent window.
+
+* *A challenge the session already satisfies* -- the terminal `403` without `step_up_url`
+  (`ApiSheriff-155`). The leg adds at most one refresh, one replay and one step-up answer to a
+  request, beside any refresh the session check made for it before dispatch.
+
+The two mechanisms share the step-up path and the refresh leg, nothing else: the session check runs
+before dispatch on the configured `neededScopes`, the upstream-signalled leg after dispatch on what
+the upstream names.
+
 [[_bff_session_runtime]]
 == BFF Runtime (Edge Wiring)
 
@@ -107,6 +148,19 @@ image::../resources/diagrams/bff-runtime-wiring.svg[BFF runtime wiring: edge dis
 * *Engine boundary.* Login initiation, callback code exchange, session widening, RP-initiated and
   back-channel logout, and transparent refresh drive `token-sheriff-client` and add only
   browser-facing concerns. Token material never lives outside the active `SessionBinding`.
+
+* *Per-flow browser binding.* Every login, widening and step-up binds its pending record to the browser
+  through its own `__Host-` binding cookie, in one of four slots the start request's cookies do not hold
+  (`BindingCookieCodec`). The callback consumes only the record whose `state` it returns among the
+  records its binding cookies prove, in one atomic store step, so a callback never consumes or clears
+  another flow's proof and a mismatched callback consumes nothing. Callbacks that do not overlap
+  complete in either order. In server mode overlapping ones do not: a completed step-up or widening
+  re-issues the session cookie value and the earlier value stops resolving, and a callback consumes
+  its record before it looks up the live session, so a step-up callback still carrying the earlier
+  value is refused (the completion page posts `refused`, a navigation widening gets a bare `403`) and
+  starting it again completes. A login in another tab ends the session a pending step-up was started
+  for, and that step-up's callback is refused the same way while it carries the earlier value
+  (link:../adr/0086-Upstream-signalled_step-up_refreshes_and_replays_a_bodyless_request_once_and_answers_every_other_challenge_with_a_browser_step-up_that_merges_into_the_live_session.adoc[ADR-0086]).
 
 * *Lazy IdP discovery.* When a global `oidc` block with `redirect_uri` and `session.mode` is
   configured, the BFF runtime is assembled at boot and resolves IdP metadata lazily on first engine
@@ -190,7 +244,7 @@ via a top-level `302 GET` navigation rather than a cross-site `form_post`
 
 image::../resources/diagrams/oidc-callback-response-mode.svg[Why the callback uses response_mode=query: form_post drops the SameSite=Lax binding cookie, query keeps it, and three controls bound the code in the URL, align=center]
 
-The short-lived browser-binding cookie (`__Host-sheriff-binding`) is `SameSite=Lax`, which browsers
+The short-lived browser-binding cookies (`__Host-sheriff-binding` and its three further slots) are `SameSite=Lax`, which browsers
 withhold on cross-site `POST` requests (`form_post`) but send on top-level `GET` navigations
 (`query`). Keeping `SameSite=Lax` preserves cross-site request forgery protection on the binding
 cookie, while mandatory PKCE (`S256`), single-use short-lived authorization codes, and the

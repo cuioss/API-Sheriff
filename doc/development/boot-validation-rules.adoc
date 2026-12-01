@@ -93,6 +93,11 @@ rule that `DEFAULT_RULES` does not register through that row's class.
 | `auth.*`, `endpoint.scopes`
 | extracted
 
+| `UpstreamStepUpRules`
+| `validateUpstreamStepUp`
+| `auth.upstream_step_up`, resolved per route, against the effective posture and `oidc.step_up.path`
+| extracted
+
 | `LimitRules`
 | `validateSecurityProfileMinimal`, `validateEdgeHardening`, `validateEnumerationDetection`,
   `validateThreatClassification`, `validateAuthorizationHeaderValueLength`,
@@ -136,8 +141,18 @@ rule that `DEFAULT_RULES` does not register through that row's class.
 | extracted
 
 | `ReservedPathRules`
-| `validateClientJwksPath`, `validateUserInfo`, `validateLoginPath`, `validateStepUpPath`
-| the reserved OIDC endpoint paths
+| `validateClientJwksPath`, `validateUserInfo`, `validateLoginPath`, `validateStepUpPath`,
+  `validateCallbackAndLogoutPaths`, `validateReservedPathsDistinct`
+| the reserved OIDC endpoint paths: their shape, canonical form and distinctness. The
+  callback-and-logout rule judges `oidc.logout.path` and `oidc.logout.backchannel_path` on their
+  declared value and the URI-valued `redirect_uri` and `post_logout_redirect_uri` on the registered
+  path, or on the raw path as the browser sends it (`ReservedPathRegistry.rawPath`) when that carries
+  an encoded separator, so a declared blank or relative
+  `logout.path`, `logout.backchannel_path`, `redirect_uri` or `post_logout_redirect_uri` -- or a
+  URI-valued key that registers no path -- is refused at boot on its own pointer, and so is a
+  percent-encoded `/` or `\` in the raw path of a URI-valued key; an omitted key is not judged. A
+  `redirect_uri` that is an absolute path without a host registers a path, so this rule admits it;
+  it fails later, at startup, when the gateway derives its own origin from it
 | extracted
 
 | `ProtocolRules`

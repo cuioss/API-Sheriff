@@ -88,6 +88,9 @@ import de.cuioss.sheriff.gateway.auth.JwksTrustProfileResolver;
 import de.cuioss.sheriff.gateway.auth.SanMismatchedJwksServer;
 import de.cuioss.sheriff.gateway.auth.TestTlsConfigurationRegistry;
 import de.cuioss.sheriff.gateway.bff.BffLogMessages;
+import de.cuioss.sheriff.gateway.bff.challenge.UpstreamChallenge;
+import de.cuioss.sheriff.gateway.bff.challenge.UpstreamDecision;
+import de.cuioss.sheriff.gateway.bff.challenge.UpstreamStepUp;
 import de.cuioss.sheriff.gateway.bff.client.TestSigningKeys;
 import de.cuioss.sheriff.gateway.bff.cookie.CookieSessionBinding;
 import de.cuioss.sheriff.gateway.bff.cookie.SealedSessionCookieCodec;
@@ -139,6 +142,7 @@ import de.cuioss.sheriff.gateway.pipeline.PipelineRequest;
 import de.cuioss.sheriff.gateway.routing.Route;
 import de.cuioss.sheriff.gateway.routing.RouteTable;
 import de.cuioss.sheriff.gateway.testsupport.Awaits;
+import de.cuioss.sheriff.gateway.testsupport.ConfigFixtures;
 import de.cuioss.sheriff.gateway.testsupport.LoopbackHost;
 import de.cuioss.sheriff.gateway.testsupport.SheriffDebugCapture;
 import de.cuioss.sheriff.gateway.testsupport.StubDiscovery;
@@ -323,7 +327,7 @@ class BffRuntimeProducerTest {
             assertTrue(assembled.isActive(),
                     "an unreachable issuer still yields an active runtime, because discovery is deferred");
             assertEquals(401, assembled.dispatch(ReservedEndpoint.USER_INFO,
-                            new BffRuntime.ReservedHttpRequest("", null, null, null, null, null, null, null, "GET", QUOTA_KEY),
+                            new BffRuntime.ReservedHttpRequest("", null, null, null, null, null, null, null, null, "GET", QUOTA_KEY),
                             Instant.parse("2026-07-25T10:00:00Z")).status(),
                     "the reserved endpoints are wired although no discovery ever ran");
         }
@@ -332,7 +336,8 @@ class BffRuntimeProducerTest {
         @DisplayName("Should keep the back-channel path un-gated — an absent logout_token yields the 400 contract")
         void shouldNotGateBackchannelInServerMode() {
             BffRuntime.ReservedHttpResponse response = runtime.dispatch(ReservedEndpoint.BACKCHANNEL_LOGOUT,
-                    new BffRuntime.ReservedHttpRequest("", null, null, null, null, null, null, "other=value", "POST", QUOTA_KEY),
+                    new BffRuntime.ReservedHttpRequest("", null, null, null, null, null, null, null, "other=value", "POST",
+                            QUOTA_KEY),
                     Instant.parse("2026-07-25T10:00:00Z"));
 
             assertEquals(400, response.status(),
@@ -343,7 +348,7 @@ class BffRuntimeProducerTest {
         @DisplayName("Should wire the user-info fold reachably — no session yields 401")
         void shouldWireUserInfo() {
             BffRuntime.ReservedHttpResponse response = runtime.dispatch(ReservedEndpoint.USER_INFO,
-                    new BffRuntime.ReservedHttpRequest("", null, null, null, null, null, null, null, "GET", QUOTA_KEY),
+                    new BffRuntime.ReservedHttpRequest("", null, null, null, null, null, null, null, null, "GET", QUOTA_KEY),
                     Instant.parse("2026-07-25T10:00:00Z"));
             assertEquals(401, response.status());
         }
@@ -767,7 +772,7 @@ class BffRuntimeProducerTest {
         @DisplayName("Should wire the same reserved endpoints — no session yields 401 from the user-info fold")
         void shouldWireTheSameReservedEndpoints() {
             BffRuntime.ReservedHttpResponse response = runtime.dispatch(ReservedEndpoint.USER_INFO,
-                    new BffRuntime.ReservedHttpRequest("", null, null, null, null, null, null, null, "GET", QUOTA_KEY),
+                    new BffRuntime.ReservedHttpRequest("", null, null, null, null, null, null, null, null, "GET", QUOTA_KEY),
                     Instant.parse("2026-07-25T10:00:00Z"));
             assertEquals(401, response.status(), "both modes drive identical wiring above the session binding");
         }
@@ -776,7 +781,7 @@ class BffRuntimeProducerTest {
         @DisplayName("Should still register the back-channel path, answering a deliberate uncacheable 404")
         void shouldRegisterBackchannelPathGatedTo404() {
             BffRuntime.ReservedHttpResponse response = runtime.dispatch(ReservedEndpoint.BACKCHANNEL_LOGOUT,
-                    new BffRuntime.ReservedHttpRequest("", null, null, null, null, null, null,
+                    new BffRuntime.ReservedHttpRequest("", null, null, null, null, null, null, null,
                             "logout_token=abc.def.ghi", "POST", QUOTA_KEY),
                     Instant.parse("2026-07-25T10:00:00Z"));
 
@@ -1062,7 +1067,8 @@ class BffRuntimeProducerTest {
                                 "the configured key reserves the step-up path on the OIDC host");
                         BffRuntime runtime = producer(oidc).bffRuntime();
                         BffRuntime.ReservedHttpResponse response = runtime.dispatch(ReservedEndpoint.STEP_UP,
-                                new BffRuntime.ReservedHttpRequest("", null, null, null, null, "/orders", null, null, "GET", QUOTA_KEY), NOW);
+                                new BffRuntime.ReservedHttpRequest("", null, null, null, null, "/orders", null, null,
+                                        null, "GET", QUOTA_KEY), NOW);
                         assertEquals(401, response.status(),
                                 "a wired step-up endpoint answers a request without a session 401");
                         assertEquals("application/problem+json", response.headers().get("Content-Type"));
@@ -2040,7 +2046,7 @@ class BffRuntimeProducerTest {
         void shouldRejectUseOfInert() {
             BffRuntime runtime = BffRuntime.inert();
             BffRuntime.ReservedHttpRequest request =
-                    new BffRuntime.ReservedHttpRequest("", null, null, null, null, null, null, null, "GET", QUOTA_KEY);
+                    new BffRuntime.ReservedHttpRequest("", null, null, null, null, null, null, null, null, "GET", QUOTA_KEY);
             Instant now = Instant.now();
             assertThrows(IllegalStateException.class, runtime::sessionStage);
             assertThrows(IllegalStateException.class,
@@ -2252,7 +2258,7 @@ class BffRuntimeProducerTest {
                     .build();
             BffRuntime runtime = producer(oidc, oidcHostname(false), TestTlsConfigurationRegistry.empty()).bffRuntime();
             BffRuntime.ReservedHttpRequest login =
-                    new BffRuntime.ReservedHttpRequest("", null, null, null, null, "/", null, null, "GET", QUOTA_KEY);
+                    new BffRuntime.ReservedHttpRequest("", null, null, null, null, "/", null, null, null, "GET", QUOTA_KEY);
             Instant now = Instant.parse("2026-07-25T10:00:00Z");
 
             GatewayException refused = assertThrows(GatewayException.class,
@@ -2912,7 +2918,7 @@ class BffRuntimeProducerTest {
 
             StubIdentityProvider.ReceivedRequest pushed = receivedBy(
                     StubIdentityProvider.Endpoint.PUSHED_AUTHORIZATION_REQUEST,
-                    () -> coordinated.set(runtime.stepUpCoordinator().coordinate(session, challenge, "/orders/42", QUOTA_KEY, NOW)));
+                    () -> coordinated.set(runtime.stepUpCoordinator().coordinate(session, challenge, null, QUOTA_KEY, NOW)));
 
             StepUpCoordinator.StepUpOutcome outcome = coordinated.get();
             Map<String, String> form = pushed.form();
@@ -3977,7 +3983,7 @@ class BffRuntimeProducerTest {
                     () -> redirected.set(login(runtime, "/")));
             StubIdentityProvider.ReceivedRequest stepUpPush = receivedBy(
                     StubIdentityProvider.Endpoint.PUSHED_AUTHORIZATION_REQUEST,
-                    () -> coordinated.set(runtime.stepUpCoordinator().coordinate(session, challenge, "/orders/42", QUOTA_KEY, NOW)));
+                    () -> coordinated.set(runtime.stepUpCoordinator().coordinate(session, challenge, null, QUOTA_KEY, NOW)));
 
             assertPresentsTheBasicCredentialOnly(fixture, loginPush, "the pushed request of the login");
             assertPresentsTheBasicCredentialOnly(fixture, stepUpPush, "the pushed request of the step-up");
@@ -4356,7 +4362,7 @@ class BffRuntimeProducerTest {
             return runtime.dispatch(ReservedEndpoint.LOGOUT,
                     new BffRuntime.ReservedHttpRequest("", sessionCookie, null,
                             new CsrfDefence.FetchMetadata("same-origin", "navigate", "document", null), null, null,
-                            null, null, "POST", QUOTA_KEY),
+                            null, null, null, "POST", QUOTA_KEY),
                     NOW);
         }
 
@@ -4494,7 +4500,8 @@ class BffRuntimeProducerTest {
 
         private static BffRuntime.ReservedHttpResponse clientJwks(BffRuntime runtime, String method) {
             return runtime.dispatch(ReservedEndpoint.CLIENT_JWKS,
-                    new BffRuntime.ReservedHttpRequest("", null, null, null, null, null, null, null, method, QUOTA_KEY), NOW);
+                    new BffRuntime.ReservedHttpRequest("", null, null, null, null, null, null, null, null, method,
+                            QUOTA_KEY), NOW);
         }
 
         /** The one key a {@code GET} on the client JWKS path publishes, asserting that there is exactly one. */
@@ -4584,21 +4591,24 @@ class BffRuntimeProducerTest {
         /** Dispatches the reserved login path for {@code returnUrl} on a browser that holds no session. */
         private static BffRuntime.ReservedHttpResponse login(BffRuntime runtime, String returnUrl) {
             return runtime.dispatch(ReservedEndpoint.LOGIN,
-                    new BffRuntime.ReservedHttpRequest("", null, null, null, null, returnUrl, null, null, "GET", QUOTA_KEY), NOW);
+                    new BffRuntime.ReservedHttpRequest("", null, null, null, null, returnUrl, null, null, null, "GET",
+                            QUOTA_KEY), NOW);
         }
 
         /** Dispatches the reserved step-up path for {@code returnUrl} on a browser presenting {@code sessionCookie}. */
         private static BffRuntime.ReservedHttpResponse stepUp(BffRuntime runtime, String sessionCookie,
                 String returnUrl) {
             return runtime.dispatch(ReservedEndpoint.STEP_UP,
-                    new BffRuntime.ReservedHttpRequest("", sessionCookie, null, null, null, returnUrl, null, null, "GET", QUOTA_KEY), NOW);
+                    new BffRuntime.ReservedHttpRequest("", sessionCookie, null, null, null, returnUrl, null, null, null,
+                            "GET", QUOTA_KEY), NOW);
         }
 
         /** Dispatches the reserved callback path with the raw query and the {@code Cookie} header given. */
         private static BffRuntime.ReservedHttpResponse callback(BffRuntime runtime, String rawQuery,
                 String cookieHeader) {
             return runtime.dispatch(ReservedEndpoint.CALLBACK,
-                    new BffRuntime.ReservedHttpRequest(rawQuery, cookieHeader, null, null, null, null, null, null, "GET", QUOTA_KEY), NOW);
+                    new BffRuntime.ReservedHttpRequest(rawQuery, cookieHeader, null, null, null, null, null, null, null,
+                            "GET", QUOTA_KEY), NOW);
         }
 
         /** The {@code name=value} pair of the browser-binding cookie a redirect set. */
@@ -4701,7 +4711,7 @@ class BffRuntimeProducerTest {
             return runtime.dispatch(ReservedEndpoint.CALLBACK,
                     new BffRuntime.ReservedHttpRequest(
                             "code=" + code + "&state=" + URLEncoder.encode(state, StandardCharsets.UTF_8),
-                            bindingCookie, null, null, null, null, null, null, "GET", QUOTA_KEY),
+                            bindingCookie, null, null, null, null, null, null, null, "GET", QUOTA_KEY),
                     NOW);
         }
 
@@ -5768,6 +5778,153 @@ class BffRuntimeProducerTest {
                     () -> assertEquals(1, reachableInstancesOf(serverMode, InMemorySessionStore.class).size(),
                             "control: the walk does see the server-mode runtime's store, so the absence above "
                                     + "is the wiring's and not the walk's"));
+        }
+    }
+
+    /**
+     * The check whether a session already satisfies an RFC 9470 challenge: its {@code acr} against the
+     * demanded {@code acr_values}, its {@code auth_time} against the demanded {@code max_age}. The table
+     * drives the check directly; the wiring cases drive the assembled runtime, so they fail if the producer
+     * binds the step-up coordinator or the upstream-signalled leg to anything but this check.
+     */
+    @Nested
+    @DisplayName("Session satisfaction of an RFC 9470 challenge — acr and max_age")
+    class SessionSatisfaction {
+
+        private static final Instant NOW = Instant.parse("2026-07-25T10:00:00Z");
+        private static final String GOLD = "urn:example:gold";
+        private static final String SILVER = "urn:example:silver";
+        private static final int MAX_AGE = 300;
+        private static final String STEP_UP_PATH = "/auth/step-up";
+
+        /**
+         * The rows: label, demanded {@code acr_values} and {@code max_age} (absent when {@code null}), the
+         * session's {@code acr}, how many seconds before {@code NOW} it authenticated (no {@code auth_time}
+         * when {@code null}), and whether the session satisfies the challenge.
+         */
+        static Stream<Arguments> challenges() {
+            return Stream.of(
+                    Arguments.of("acr is the one demanded value", GOLD, null, GOLD, null, true),
+                    Arguments.of("acr is one of several demanded values", SILVER + " " + GOLD, null, GOLD, null, true),
+                    Arguments.of("acr is none of the demanded values", GOLD, null, SILVER, null, false),
+                    Arguments.of("acr is only a substring of a demanded value", GOLD, null, "gold", null, false),
+                    Arguments.of("a session without acr meets no demanded value", GOLD, null, null, null, false),
+                    Arguments.of("neither acr_values nor max_age is demanded", null, null, null, null, true),
+                    Arguments.of("max_age met", null, MAX_AGE, null, 120, true),
+                    Arguments.of("max_age met exactly at its boundary", null, MAX_AGE, null, MAX_AGE, true),
+                    Arguments.of("max_age exceeded by one second", null, MAX_AGE, null, MAX_AGE + 1, false),
+                    Arguments.of("a session without auth_time meets no demanded max_age", null, MAX_AGE, GOLD, null,
+                            false),
+                    Arguments.of("acr met but max_age exceeded", GOLD, MAX_AGE, GOLD, MAX_AGE + 1, false),
+                    Arguments.of("max_age met but acr not", GOLD, MAX_AGE, SILVER, 60, false),
+                    Arguments.of("acr and max_age both met", GOLD, MAX_AGE, GOLD, 60, true));
+        }
+
+        @ParameterizedTest(name = "{0}: satisfied={5}")
+        @MethodSource("challenges")
+        @DisplayName("Should judge the session's acr and auth_time against the challenge")
+        void shouldJudgeTheSessionAgainstTheChallenge(String label, @Nullable String acrValues,
+                @Nullable Integer maxAge, @Nullable String sessionAcr, @Nullable Integer authenticatedSecondsAgo,
+                boolean satisfied) {
+            SessionRecord session = session(sessionAcr,
+                    authenticatedSecondsAgo == null ? null : NOW.minusSeconds(authenticatedSecondsAgo),
+                    NOW.plus(Duration.ofHours(1)));
+
+            Optional<SessionRecord> verdict = BffRuntimeProducer.sessionSatisfiesChallenge(session,
+                    new StepUpChallenge(acrValues, maxAge), NOW);
+
+            if (satisfied) {
+                assertSame(session, verdict.orElseThrow(() -> new AssertionError(label + ": expected satisfied")),
+                        label + ": the satisfying session itself is reported");
+            } else {
+                assertTrue(verdict.isEmpty(), label + ": a browser re-drive is owed");
+            }
+        }
+
+        @Test
+        @DisplayName("Should bind the step-up coordinator to the check: a satisfied challenge stores and sets nothing")
+        void shouldBindTheCoordinatorToTheCheck() {
+            BffRuntime runtime = producer(serverModeOidc()).bffRuntime();
+            InMemoryPendingAuthorizationStore pendingStore = single(
+                    reachableInstancesOf(runtime, InMemoryPendingAuthorizationStore.class), "pending store");
+            SessionRecord session = session(GOLD, NOW.minusSeconds(60), NOW.plus(Duration.ofHours(1)));
+
+            StepUpCoordinator.StepUpOutcome outcome = runtime.stepUpCoordinator().coordinate(session,
+                    new StepUpChallenge(GOLD, MAX_AGE), null, QUOTA_KEY, NOW);
+
+            assertAll("no browser re-drive is owed for a session that already satisfies the challenge",
+                    () -> assertTrue(outcome.isSatisfied(), "the runtime's coordinator judges the session itself"),
+                    () -> assertSame(session, outcome.session()),
+                    () -> assertNull(outcome.location(), "no identity-provider redirect"),
+                    () -> assertEquals(List.of(), outcome.setCookieHeaders(), "no binding cookie"),
+                    () -> assertEquals(0, pendingStore.size(), "no pending record"));
+        }
+
+        /**
+         * The upstream-signalled leg of the assembled runtime answers a challenge the relayed session satisfies
+         * with the terminal {@code 403} that names no {@code step_up_url}; the matched control, a session that
+         * does not satisfy it, gets the browser leg whose {@code step_up_url} names the demanded context.
+         */
+        @Test
+        @DisplayName("Should wire the check into the upstream-signalled leg: satisfied is the terminal 403")
+        void shouldWireTheCheckIntoTheUpstreamSignalledLeg() {
+            BffRuntime runtime = producer(serverModeOidcWithStepUp()).bffRuntime();
+            ServerSessionBinding binding = single(reachableInstancesOf(runtime, ServerSessionBinding.class),
+                    "session binding");
+            UpstreamStepUp upstreamStepUp = single(reachableInstancesOf(runtime, UpstreamStepUp.class),
+                    "upstream-signalled step-up leg");
+            Route route = ConfigFixtures.route("orders", "/orders")
+                    .upstream(new ResolvedUpstream("https", "orders.example", 443, "")).build();
+            UpstreamChallenge challenge = new UpstreamChallenge.InsufficientUserAuthentication(
+                    new StepUpChallenge(GOLD, MAX_AGE));
+            Instant wallClock = Instant.now();
+            SessionRecord satisfying = session(GOLD, wallClock.minusSeconds(60), wallClock.plus(Duration.ofHours(1)));
+            SessionRecord shortOfAcr = session(SILVER, wallClock.minusSeconds(60), wallClock.plus(Duration.ofHours(1)));
+
+            UpstreamDecision.Answer terminal = assertInstanceOf(UpstreamDecision.Answer.class, upstreamStepUp.decide(
+                    route, challenge, cookieOf(binding, satisfying, wallClock), satisfying.accessToken(), true));
+            UpstreamDecision.Answer browserLeg = assertInstanceOf(UpstreamDecision.Answer.class, upstreamStepUp.decide(
+                    route, challenge, cookieOf(binding, shortOfAcr, wallClock), shortOfAcr.accessToken(), true));
+
+            assertAll("the satisfied session gets the terminal answer, the other one the browser leg",
+                    () -> assertEquals(EventType.UPSTREAM_STEP_UP_REQUIRED, terminal.problem().getEventType()),
+                    () -> assertTrue(terminal.problem().getProblemExtensions().isEmpty(),
+                            "no step_up_url: a step-up cannot improve on a session that already satisfies the challenge"),
+                    () -> assertEquals(List.of(), terminal.setCookieHeaders(), "no Set-Cookie line"),
+                    () -> assertEquals(EventType.UPSTREAM_STEP_UP_REQUIRED, browserLeg.problem().getEventType()),
+                    () -> assertEquals(STEP_UP_PATH + "?acr_values=urn%3Aexample%3Agold&max_age=" + MAX_AGE,
+                            browserLeg.problem().getProblemExtensions().get(UpstreamStepUp.STEP_UP_URL_MEMBER),
+                            "control: a session short of the demanded acr is sent to the step-up endpoint"));
+        }
+
+        private static SessionRecord session(@Nullable String acr, @Nullable Instant authTime, Instant expiresAt) {
+            return SessionRecord.builder()
+                    .sessionId(SessionRecord.newSessionId())
+                    .accessToken(token())
+                    .idToken(token())
+                    .sub(SUBJECT)
+                    .expiresAt(expiresAt)
+                    .acr(acr)
+                    .authTime(authTime)
+                    .build();
+        }
+
+        /** Binds {@code session} and returns the request {@code Cookie} header value that resolves it. */
+        private static String cookieOf(ServerSessionBinding binding, SessionRecord session, Instant now) {
+            String setCookie = binding.bind(session, now).setCookieHeaders().getFirst();
+            return setCookie.substring(0, setCookie.indexOf(';'));
+        }
+
+        private static OidcConfig serverModeOidcWithStepUp() {
+            return OidcConfig.builder()
+                    .issuer(ISSUER)
+                    .clientId("gateway-client")
+                    .clientSecret("secret")
+                    .scopes(List.of("openid"))
+                    .redirectUri(REDIRECT_URI)
+                    .session(OidcConfig.Session.builder().mode("server").ttlSeconds(3600).build())
+                    .stepUp(OidcConfig.StepUp.builder().path(STEP_UP_PATH).build())
+                    .build();
         }
     }
 

@@ -68,7 +68,6 @@ class GatewayCookieContractTest {
     private static final String ORIGIN = "https://gw.example.com";
     private static final String SESSION_COOKIE_NAME = SessionCookieCodec.DEFAULT_COOKIE_NAME;
     private static final String ACTIVITY_COOKIE_NAME = SESSION_COOKIE_NAME + "-activity";
-    private static final String BINDING_COOKIE_NAME = "__Host-sheriff-binding";
 
     private final InMemorySessionStore store = new InMemorySessionStore(16, IDLE_TIMEOUT, Integer.MAX_VALUE,
             sessionId -> {
@@ -152,7 +151,9 @@ class GatewayCookieContractTest {
             lines.add(sealedCookie);
             SessionRecord resolved = cookieBinding.resolve(pair(sealedCookie), LOGIN).orElseThrow();
             lines.addAll(cookieBinding.recordAccess(resolved, pair(sealedCookie), LOGIN.plusSeconds(600)));
-            lines.add(bindingCodec.toSetCookieHeader(Generators.letterStrings(16, 32).next()));
+            for (int slot = 0; slot < BindingCookieCodec.SLOT_COUNT; slot++) {
+                lines.add(bindingCodec.toSetCookieHeader(slot, Generators.letterStrings(16, 32).next()));
+            }
             lines.addAll(logoutEndpoint(serverBinding).logout(pair(serverCookie), ORIGIN, CsrfDefence.FetchMetadata.ABSENT,
                     LOGIN).setCookieHeaders().stream()
                     .filter(line -> !valueOf(line).isEmpty()).toList());
@@ -160,11 +161,13 @@ class GatewayCookieContractTest {
         }
 
         @Test
-        @DisplayName("the five cookies are all collected: session (both modes), activity, login-binding, logout-state")
-        void collectsAllFiveCookies() {
-            assertEquals(List.of(SESSION_COOKIE_NAME, SESSION_COOKIE_NAME, ACTIVITY_COOKIE_NAME, BINDING_COOKIE_NAME,
-                            RpInitiatedLogout.LOGOUT_STATE_COOKIE_NAME),
-                    settingLines().stream().map(GatewayCookieContractTest::nameOf).toList());
+        @DisplayName("the cookies are all collected: session (both modes), activity, every login-binding slot, logout-state")
+        void collectsEveryCookie() {
+            List<String> expected = new ArrayList<>(List.of(SESSION_COOKIE_NAME, SESSION_COOKIE_NAME,
+                    ACTIVITY_COOKIE_NAME));
+            expected.addAll(BindingCookieCodec.COOKIE_NAMES);
+            expected.add(RpInitiatedLogout.LOGOUT_STATE_COOKIE_NAME);
+            assertEquals(expected, settingLines().stream().map(GatewayCookieContractTest::nameOf).toList());
         }
 
         @Test
@@ -188,15 +191,19 @@ class GatewayCookieContractTest {
             List<String> lines = new ArrayList<>();
             lines.addAll(serverBinding.clearingSetCookieHeaders());
             lines.addAll(cookieBinding.clearingSetCookieHeaders());
-            lines.add(bindingCodec.toClearingSetCookieHeader());
+            for (int slot = 0; slot < BindingCookieCodec.SLOT_COUNT; slot++) {
+                lines.add(bindingCodec.toClearingSetCookieHeader(slot));
+            }
             return lines;
         }
 
         @Test
-        @DisplayName("the clearing lines of both bindings and of the login-binding cookie are collected")
+        @DisplayName("the clearing lines of both bindings and of every login-binding slot are collected")
         void collectsTheClearingLines() {
-            assertEquals(List.of(SESSION_COOKIE_NAME, SESSION_COOKIE_NAME, ACTIVITY_COOKIE_NAME, BINDING_COOKIE_NAME),
-                    clearingLines().stream().map(GatewayCookieContractTest::nameOf).toList());
+            List<String> expected = new ArrayList<>(List.of(SESSION_COOKIE_NAME, SESSION_COOKIE_NAME,
+                    ACTIVITY_COOKIE_NAME));
+            expected.addAll(BindingCookieCodec.COOKIE_NAMES);
+            assertEquals(expected, clearingLines().stream().map(GatewayCookieContractTest::nameOf).toList());
         }
 
         @Test

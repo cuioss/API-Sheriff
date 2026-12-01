@@ -118,6 +118,9 @@ class UniformNotFoundTest {
                 "a reserved path has no selected route, and the session branch already discloses the route by its "
                         + "302 into the identity provider");
         table.put(EventType.PENDING_AUTHORIZATION_OWN_OLDEST_EVICTED, informational);
+        table.put(EventType.UPSTREAM_STEP_UP_REQUIRED,
+                "raised after stage 4 on the upstream's answer, only for a session-admitted request: "
+                        + "an authenticated 403 problem that must carry step_up_url");
         return table;
     }
 

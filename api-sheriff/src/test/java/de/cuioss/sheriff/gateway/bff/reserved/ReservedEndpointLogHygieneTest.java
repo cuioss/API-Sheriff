@@ -69,9 +69,9 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 /**
- * No log line of the login callback or of the logout carries a credential: not a session cookie value,
- * a session identity, a token, an authorization code, a {@code state} value or the login-binding
- * record id. The logger is captured from {@code DEBUG} upwards, and each case first proves that a
+ * No log line of the login callback, of a widening callback answered with the completion page or of the
+ * logout carries a credential: not a session cookie value, a session identity, a token, an authorization
+ * code, a {@code state} value, the login-binding record id or the completion page's nonce. The logger is captured from {@code DEBUG} upwards, and each case first proves that a
  * {@code DEBUG} line of the code under test is captured, so an empty log cannot pass for a clean one.
  */
 @EnableTestLogger(rootLevel = TestLogLevel.DEBUG)
@@ -120,14 +120,15 @@ class ReservedEndpointLogHygieneTest {
                 QUOTA_KEY, NOW);
         pendingStore.store(pending, NOW);
         recordId = pending.id();
-        bindingCookie = pair(bindingCodec.toSetCookieHeader(recordId));
+        bindingCookie = pair(bindingCodec.toSetCookieHeader(recordId, null));
     }
 
     private CallbackEndpoint callback(CodeExchange exchange) {
         SessionWidening widening = new SessionWidening((scopes, silent) -> {
             throw new AssertionError("no widening is driven here");
         }, pendingStore, bindingCodec, ORIGIN, "/dashboard", Clock.fixed(NOW, ZoneOffset.UTC));
-        return new CallbackEndpoint(exchange, pendingStore, bindingCodec, sessionBinding, SESSION_TTL, widening);
+        return new CallbackEndpoint(exchange, pendingStore, bindingCodec, sessionBinding, SESSION_TTL, widening,
+                new StepUpCompletionPage(ORIGIN));
     }
 
     private CodeExchange successfulExchange() {
@@ -198,6 +199,43 @@ class ReservedEndpointLogHygieneTest {
                 "access token", accessToken,
                 "ID token", idToken,
                 "refresh token", refreshToken));
+    }
+
+    @Test
+    @DisplayName("an opener widening answered with the completion page logs no token, code, state, cookie value or nonce")
+    void completionPageLogsNoCredential() {
+        SessionRecord live = SessionRecord.builder().sessionId(SessionRecord.newSessionId())
+                .accessToken(secret()).idToken(secret()).sub(SUBJECT)
+                .expiresAt(NOW.plus(SESSION_TTL)).activeScopes(Set.of("openid")).grantedScopes(Set.of("openid"))
+                .build();
+        String sessionCookie = pair(sessionBinding.bind(live, NOW).setCookieHeaders().getFirst());
+        FlowContext flow = FlowContext.create(CALLBACK_URI);
+        PendingAuthorizationRecord opener = PendingAuthorizationRecord.createWidening(flow, "/dashboard",
+                List.of("openid"), new PendingAuthorizationRecord.Widening(SUBJECT,
+                        PendingAuthorizationRecord.Widening.Attempt.SILENT,
+                        PendingAuthorizationRecord.Widening.Landing.OPENER,
+                        PendingAuthorizationRecord.Widening.Purpose.SCOPE),
+                QUOTA_KEY, NOW);
+        pendingStore.store(opener, NOW);
+        String openerBinding = pair(bindingCodec.toSetCookieHeader(opener.id(), null));
+
+        CallbackOutcome outcome = callback(successfulExchange()).handle("code=" + code + "&state=" + flow.state(),
+                openerBinding + "; " + sessionCookie, QUOTA_KEY, NOW);
+
+        assertEquals(200, outcome.status(), "precondition: the widening landed on the completion page");
+        String policy = outcome.headers().get("Content-Security-Policy");
+        int nonceStart = policy.indexOf("'nonce-") + "'nonce-".length();
+        String nonce = policy.substring(nonceStart, policy.indexOf('\'', nonceStart));
+        assertNowhereInTheLog(CallbackEndpoint.class, Map.of(
+                "authorization code", code,
+                "state", flow.state(),
+                "login-binding record id", opener.id(),
+                "session cookie value", valueOf(sessionCookie),
+                "session identity", live.sessionId(),
+                "access token", accessToken,
+                "ID token", idToken,
+                "refresh token", refreshToken,
+                "completion-page nonce", nonce));
     }
 
     static Stream<Arguments> refusedCallbacks() {

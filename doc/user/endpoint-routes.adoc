@@ -109,6 +109,14 @@ endpoint:
                                    #   request WITHOUT Authorization takes the SESSION branch
                                    #   (login, CSRF, mediated token), one WITH it the BEARER
                                    #   branch. See "auth" in ../configuration.adoc
+        # upstream_step_up: false  # default false; acts on the SESSION branch only (a require:
+                                   #   session route, or the session branch of a
+                                   #   session_fallback route) and is refused at boot on any
+                                   #   other posture and without oidc.step_up.path. true answers
+                                   #   an upstream's step-up challenge instead of relaying it:
+                                   #   one refresh and replay of a bodyless GET/HEAD, else a 403
+                                   #   carrying step_up_url. See "auth.upstream_step_up" in
+                                   #   ../configuration/authentication-and-oidc.adoc
       security_filter:             # "basic filtering -- NOT a WAF"; the field-level contract is
                                    #   "security_filter" in ../configuration.adoc. REPLACES the
                                    #   endpoint block above wholesale for this route: a limit

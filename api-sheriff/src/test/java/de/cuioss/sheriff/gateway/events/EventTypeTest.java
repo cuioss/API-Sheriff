@@ -118,6 +118,7 @@ class EventTypeTest {
             arguments(EventType.LOGOUT_TOKEN_INVALID, 400, EventCategory.AUTHENTICATION),
             arguments(EventType.SCOPE_MISSING, 403, EventCategory.AUTHORIZATION),
             arguments(EventType.CSRF_REJECTED, 403, EventCategory.AUTHORIZATION),
+            arguments(EventType.UPSTREAM_STEP_UP_REQUIRED, 403, EventCategory.AUTHORIZATION),
             arguments(EventType.WEBSOCKET_ORIGIN_REJECTED, 403, EventCategory.AUTHORIZATION),
             arguments(EventType.UPSTREAM_ERROR, 502, EventCategory.UPSTREAM),
             arguments(EventType.UPSTREAM_CIRCUIT_OPEN, 503, EventCategory.UPSTREAM),

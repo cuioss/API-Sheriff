@@ -544,4 +544,101 @@ class CsrfDefenceTest {
             assertRejected(defence, request, "none never admits an unsafe method under enforce");
         }
     }
+
+    /**
+     * The step-up navigation proof: the document-navigation proof with one difference — the destination
+     * may also be the {@code iframe} a single-page application hosts the step-up in.
+     */
+    @Nested
+    @DisplayName("the step-up navigation proof")
+    class StepUpNavigationProof {
+
+        private static final String NAVIGATE = "navigate";
+        private static final String GATEWAY_ORIGIN = "https://gw.example.com";
+
+        private final CsrfDefence defence = new CsrfDefence(Set.of(TRUSTED_ORIGIN)).withGatewayOrigin(GATEWAY_ORIGIN);
+
+        @ParameterizedTest(name = "Sec-Fetch-Dest={0}")
+        @ValueSource(strings = {"document", "iframe", "IFRAME"})
+        @DisplayName("a same-origin document or iframe navigation admits, case-insensitively")
+        void documentOrIframeNavigationAdmits(String dest) {
+            CsrfDefence.FetchMetadata metadata = new CsrfDefence.FetchMetadata(SAME_ORIGIN, NAVIGATE, dest, null);
+
+            assertAll(
+                    () -> assertTrue(defence.provesTrustedStepUpNavigation(null, metadata), "Origin absent"),
+                    () -> assertTrue(defence.provesTrustedStepUpNavigation(GATEWAY_ORIGIN, metadata),
+                            "the gateway's own origin is trusted"),
+                    () -> assertTrue(defence.provesTrustedStepUpNavigation(TRUSTED_ORIGIN, metadata),
+                            "a configured origin is trusted"));
+        }
+
+        @Test
+        @DisplayName("matched control: the document proof still refuses the iframe the step-up proof admits")
+        void documentProofStillRefusesTheIframe() {
+            CsrfDefence.FetchMetadata iframe = new CsrfDefence.FetchMetadata(SAME_ORIGIN, NAVIGATE, "iframe", null);
+
+            assertFalse(defence.provesTrustedDocumentNavigation(null, iframe),
+                    "the logout proof is unchanged: a frame cannot end a session");
+            assertTrue(defence.provesTrustedStepUpNavigation(null, iframe));
+        }
+
+        @ParameterizedTest(name = "Sec-Fetch-Site={0}")
+        @ValueSource(strings = {"cross-site", "same-site", "none", ""})
+        @DisplayName("with Origin absent, a cross-site, same-site or user-initiated iframe navigation refuses")
+        void crossSiteRefuses(String fetchSite) {
+            assertFalse(defence.provesTrustedStepUpNavigation(null,
+                    new CsrfDefence.FetchMetadata(fetchSite, NAVIGATE, "iframe", null)));
+        }
+
+        @ParameterizedTest(name = "Sec-Fetch-Site={0}")
+        @ValueSource(strings = {SAME_ORIGIN, "cross-site"})
+        @DisplayName("an untrusted Origin refuses whatever Sec-Fetch-Site says")
+        void untrustedOriginRefuses(String fetchSite) {
+            assertFalse(defence.provesTrustedStepUpNavigation(UNTRUSTED_ORIGIN,
+                    new CsrfDefence.FetchMetadata(fetchSite, NAVIGATE, "iframe", null)));
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"prefetch", "prerender", "PREFETCH"})
+        @DisplayName("a speculative load refuses even as a same-origin iframe navigation with a trusted Origin")
+        void speculativeLoadRefuses(String purpose) {
+            CsrfDefence.FetchMetadata metadata = new CsrfDefence.FetchMetadata(SAME_ORIGIN, NAVIGATE, "iframe", purpose);
+
+            assertAll(
+                    () -> assertFalse(defence.provesTrustedStepUpNavigation(null, metadata), "Origin absent"),
+                    () -> assertFalse(defence.provesTrustedStepUpNavigation(GATEWAY_ORIGIN, metadata),
+                            "a trusted Origin does not lift the speculation refusal"));
+        }
+
+        @ParameterizedTest(name = "Sec-Fetch-Mode={0}, Sec-Fetch-Dest={1}")
+        @CsvSource({
+                "no-cors,  image",
+                "no-cors,  script",
+                "cors,     empty",
+                "navigate, frame",
+                "navigate, object",
+                "navigate, embed"
+        })
+        @DisplayName("a same-origin subresource, fetch or non-iframe frame refuses")
+        void otherDestinationsRefuse(String mode, String dest) {
+            CsrfDefence.FetchMetadata metadata = new CsrfDefence.FetchMetadata(SAME_ORIGIN, mode, dest, null);
+
+            assertAll(
+                    () -> assertFalse(defence.provesTrustedStepUpNavigation(null, metadata), "Origin absent"),
+                    () -> assertFalse(defence.provesTrustedStepUpNavigation(GATEWAY_ORIGIN, metadata),
+                            "a trusted Origin does not lift the navigation requirement"));
+        }
+
+        @Test
+        @DisplayName("Origin and Fetch Metadata both absent refuse")
+        void bothAbsentRefuse() {
+            assertFalse(defence.provesTrustedStepUpNavigation(null, CsrfDefence.FetchMetadata.ABSENT));
+        }
+
+        @Test
+        @DisplayName("an absent Fetch Metadata argument is rejected")
+        void rejectsAbsentFetchMetadata() {
+            assertThrows(NullPointerException.class, () -> defence.provesTrustedStepUpNavigation(null, null));
+        }
+    }
 }

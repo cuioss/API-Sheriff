@@ -25,6 +25,9 @@ import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 
+import de.cuioss.sheriff.gateway.bff.challenge.UpstreamChallenge;
+import de.cuioss.sheriff.gateway.bff.challenge.UpstreamDecision;
+import de.cuioss.sheriff.gateway.bff.challenge.UpstreamStepUp;
 import de.cuioss.sheriff.gateway.bff.csrf.CsrfDefence;
 import de.cuioss.sheriff.gateway.bff.refresh.StepUpCoordinator;
 import de.cuioss.sheriff.gateway.bff.reserved.BackchannelLogoutEndpoint;
@@ -37,6 +40,7 @@ import de.cuioss.sheriff.gateway.bff.reserved.StepUpEndpoint;
 import de.cuioss.sheriff.gateway.bff.reserved.UserInfoEndpoint;
 import de.cuioss.sheriff.gateway.bff.session.SessionRelayRegistry;
 import de.cuioss.sheriff.gateway.pipeline.PipelineRequest;
+import de.cuioss.sheriff.gateway.routing.Route;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -73,6 +77,11 @@ import org.jspecify.annotations.Nullable;
  *       {@link ReservedHttpRequest}, so a pending record the login, step-up or callback re-drive arm
  *       stores is counted under the requester's source, exactly as the session stage counts its
  *       own.</li>
+ *   <li>{@link #decideUpstreamAnswer} — the upstream-signalled step-up leg: the edge hands it the
+ *       head of an upstream answer it has not relayed a byte of yet, and is told whether to relay the
+ *       answer, to discard it and replay the bodyless request once with a refreshed token, or to discard
+ *       it and answer a problem instead; {@link #decideReplayedAnswer} reads the answer to that one replay
+ *       for the loop guard, which never refreshes or replays again.</li>
  * </ol>
  * The runtime is framework-agnostic (raw request pieces in, a {@link ReservedHttpResponse} out — no
  * JAX-RS / Vert.x coupling), so it is unit-testable without a container. The engine-dependent
@@ -107,6 +116,7 @@ public final class BffRuntime {
     private final @Nullable SessionRelayRegistry sessionRelays;
     private final @Nullable Predicate<String> sessionHeld;
     private final @Nullable PendingQuotaKeys pendingQuotaKeys;
+    private final @Nullable UpstreamStepUp upstreamStepUp;
 
     @SuppressWarnings("java:S107") // wiring holder assembled once by BffRuntimeProducer
     private BffRuntime(boolean active, @Nullable SessionAuthenticationStage sessionStage,
@@ -117,10 +127,12 @@ public final class BffRuntime {
             @Nullable UserInfoEndpoint userInfoEndpoint, @Nullable LoginInitiationEndpoint loginInitiationEndpoint,
             @Nullable StepUpEndpoint stepUpEndpoint, @Nullable ClientJwksEndpoint clientJwksEndpoint,
             @Nullable GatewayJson gatewayJson, @Nullable SessionRelayRegistry sessionRelays,
-            @Nullable Predicate<String> sessionHeld, @Nullable PendingQuotaKeys pendingQuotaKeys) {
+            @Nullable Predicate<String> sessionHeld, @Nullable PendingQuotaKeys pendingQuotaKeys,
+            @Nullable UpstreamStepUp upstreamStepUp) {
         this.sessionRelays = sessionRelays;
         this.sessionHeld = sessionHeld;
         this.pendingQuotaKeys = pendingQuotaKeys;
+        this.upstreamStepUp = upstreamStepUp;
         this.active = active;
         this.sessionStage = sessionStage;
         this.csrfDefence = csrfDefence;
@@ -162,6 +174,8 @@ public final class BffRuntime {
      *                                  holds none and so cannot observe an end
      * @param pendingQuotaKeys          the derivation of the quota key a reserved path's pending record
      *                                  is counted under (the same instance the session stage uses)
+     * @param upstreamStepUp            the upstream-signalled step-up leg's per-request decision, over the
+     *                                  session stage's own binding and scope-driven refresh seam
      */
     @SuppressWarnings("java:S107") // wiring holder assembled once by BffRuntimeProducer
     public BffRuntime(SessionAuthenticationStage sessionStage, CsrfDefence csrfDefence,
@@ -169,7 +183,8 @@ public final class BffRuntime {
             Supplier<LogoutEndpoint> logoutEndpoint, BackchannelLogoutEndpoint backchannelLogoutEndpoint,
             UserInfoEndpoint userInfoEndpoint, LoginInitiationEndpoint loginInitiationEndpoint,
             StepUpEndpoint stepUpEndpoint, ClientJwksEndpoint clientJwksEndpoint, GatewayJson gatewayJson,
-            SessionRelayRegistry sessionRelays, Predicate<String> sessionHeld, PendingQuotaKeys pendingQuotaKeys) {
+            SessionRelayRegistry sessionRelays, Predicate<String> sessionHeld, PendingQuotaKeys pendingQuotaKeys,
+            UpstreamStepUp upstreamStepUp) {
         this(true,
                 Objects.requireNonNull(sessionStage, "sessionStage"),
                 Objects.requireNonNull(csrfDefence, "csrfDefence"),
@@ -184,7 +199,8 @@ public final class BffRuntime {
                 Objects.requireNonNull(gatewayJson, "gatewayJson"),
                 Objects.requireNonNull(sessionRelays, "sessionRelays"),
                 Objects.requireNonNull(sessionHeld, "sessionHeld"),
-                Objects.requireNonNull(pendingQuotaKeys, "pendingQuotaKeys"));
+                Objects.requireNonNull(pendingQuotaKeys, "pendingQuotaKeys"),
+                Objects.requireNonNull(upstreamStepUp, "upstreamStepUp"));
     }
 
     /**
@@ -231,12 +247,87 @@ public final class BffRuntime {
     }
 
     /**
+     * Reads the head of an upstream answer for a step-up challenge, before the edge has relayed a byte
+     * of it, and decides whether the answer is relayed or replaced — the upstream-signalled step-up leg.
+     * <p>
+     * The leg runs only when all three hold; otherwise the decision is {@link UpstreamDecision#relay()
+     * relay}, and the answer reaches the client exactly as without the leg:
+     * <ul>
+     *   <li>this runtime is active (a BFF variant is configured);</li>
+     *   <li>the route's effective {@code auth} block declares {@code upstream_step_up: true}
+     *       ({@link de.cuioss.sheriff.gateway.config.model.AuthConfig#effectiveUpstreamStepUp()});</li>
+     *   <li>the request was let through on a session — a {@code require: session} route, or the session
+     *       branch of a {@code session_fallback} route. A request let through on a bearer it brought
+     *       itself is never answered for its upstream's challenge.</li>
+     * </ul>
+     * When the leg runs, the upstream status and its {@code WWW-Authenticate} lines are classified by
+     * {@link UpstreamChallenge#parse}. An answer carrying no challenge the leg recognises is relayed; a
+     * challenge is decided by {@link UpstreamStepUp#decide}: a bodyless request challenged for a scope
+     * inside the session's granted set is refreshed once and replayed once, every other challenge is
+     * answered with the step-up problem, and the challenged upstream response is discarded either way.
+     * The decision logs no upstream header text.
+     *
+     * @param route            the selected route
+     * @param admittingSession the session the request was let through with, {@code null} when it was let
+     *                         through without one
+     * @param cookieHeader     the raw request {@code Cookie} header value, may be absent — the session
+     *                         the scope leg refreshes is re-resolved from it
+     * @param relayedBearer    the access token relayed to the upstream as {@code Authorization: Bearer},
+     *                         {@code null} when none was relayed ({@code auth.token_relay: false}) — such
+     *                         a request is never replayed
+     * @param upstreamStatus   the upstream response status
+     * @param wwwAuthenticate  every {@code WWW-Authenticate} value of the upstream response, one entry
+     *                         per header line; empty when the header is absent
+     * @param bodyless         whether the request was dispatched without a body — only such a request
+     *                         can be sent to the upstream a second time
+     * @return the decision the edge acts on
+     */
+    public UpstreamDecision decideUpstreamAnswer(Route route,
+            PipelineRequest.@Nullable AdmittingSession admittingSession, @Nullable String cookieHeader,
+            @Nullable String relayedBearer, int upstreamStatus, List<String> wwwAuthenticate, boolean bodyless) {
+        Objects.requireNonNull(route, "route");
+        Objects.requireNonNull(wwwAuthenticate, "wwwAuthenticate");
+        if (!active || admittingSession == null || !route.effectiveAuth().effectiveUpstreamStepUp()) {
+            return UpstreamDecision.relay();
+        }
+        return requireNonNull(upstreamStepUp).decide(route, UpstreamChallenge.parse(upstreamStatus, wwwAuthenticate),
+                cookieHeader, relayedBearer, bodyless);
+    }
+
+    /**
+     * Reads the head of the answer to the one replay a {@link #decideUpstreamAnswer} decision made, before
+     * the edge has relayed a byte of it — the loop guard of the upstream-signalled step-up leg. The answer
+     * is never refreshed or replayed a second time: an answer carrying no challenge
+     * {@link UpstreamChallenge#parse} recognises is relayed, and a challenge is decided by
+     * {@link UpstreamStepUp#decideReplayed} — the terminal {@code 403} without a {@code step_up_url} for a
+     * scope challenge the replayed token already satisfies, the browser leg otherwise. The decision logs
+     * no upstream header text.
+     *
+     * @param route           the selected route
+     * @param replay          the replay the earlier decision made
+     * @param upstreamStatus  the status of the replay's upstream answer
+     * @param wwwAuthenticate every {@code WWW-Authenticate} value of the replay's upstream answer, one entry
+     *                        per header line; empty when the header is absent
+     * @return the answer the client receives instead of the replay's answer; empty when the replay's
+     *         answer is relayed
+     * @throws IllegalStateException when this runtime is inert (an inert runtime decides no replay)
+     */
+    public Optional<UpstreamDecision.Answer> decideReplayedAnswer(Route route, UpstreamDecision.Replay replay,
+            int upstreamStatus, List<String> wwwAuthenticate) {
+        Objects.requireNonNull(route, "route");
+        Objects.requireNonNull(replay, "replay");
+        Objects.requireNonNull(wwwAuthenticate, "wwwAuthenticate");
+        return requireNonNull(upstreamStepUp).decideReplayed(route,
+                UpstreamChallenge.parse(upstreamStatus, wwwAuthenticate), replay);
+    }
+
+    /**
      * @return the inert runtime — a gateway serving no BFF variant in either session mode. It reports
      *         {@link #isActive()} {@code false}, exposes no session stage, and dispatches nothing.
      */
     public static BffRuntime inert() {
         return new BffRuntime(false, null, null, null, null, null, null, null, null, null, null, null, null, null,
-                null);
+                null, null);
     }
 
     /**
@@ -358,10 +449,24 @@ public final class BffRuntime {
             case USER_INFO -> render(requireNonNull(userInfoEndpoint).handle(req.cookieHeader(), req.claimsParam(), now));
             case LOGIN -> render(requireNonNull(loginInitiationEndpoint).initiate(req.returnUrlParam(),
                     req.cookieHeader(), req.quotaKey(), now));
-            case STEP_UP -> render(requireNonNull(stepUpEndpoint).handle(req.returnUrlParam(), req.cookieHeader(),
-                    req.quotaKey(), now));
+            case STEP_UP -> render(stepUp(req, now));
             case CLIENT_JWKS -> render(requireNonNull(clientJwksEndpoint).handle(req.httpMethod()));
         };
+    }
+
+    /**
+     * Routes the step-up reserved path to one of its two triggers: a request carrying a {@code scope},
+     * {@code acr_values} or {@code max_age} parameter is the upstream-signalled trigger, which is judged
+     * by its navigation provenance and lands on the completion page; every other request is the route
+     * trigger, which reads {@code returnUrl}.
+     */
+    private StepUpEndpoint.StepUpOutcome stepUp(ReservedHttpRequest req, Instant now) {
+        StepUpEndpoint endpoint = requireNonNull(stepUpEndpoint);
+        if (req.upstreamTrigger().isPresent()) {
+            return endpoint.handleUpstream(req.upstreamTrigger(), req.origin(), req.fetchMetadata(),
+                    req.cookieHeader(), req.quotaKey(), now);
+        }
+        return endpoint.handle(req.returnUrlParam(), req.cookieHeader(), req.quotaKey(), now);
     }
 
     /**
@@ -387,7 +492,9 @@ public final class BffRuntime {
     }
 
     private static ReservedHttpResponse render(CallbackEndpoint.CallbackOutcome outcome) {
-        return new ReservedHttpResponse(outcome.status(), outcome.location(), null, Map.of(),
+        // A redirect and an error carry no body and no headers; the completion page of an OPENER widening
+        // carries its HTML body and its fixed headers.
+        return new ReservedHttpResponse(outcome.status(), outcome.location(), outcome.body(), outcome.headers(),
                 outcome.setCookieHeaders());
     }
 
@@ -422,8 +529,17 @@ public final class BffRuntime {
     }
 
     private ReservedHttpResponse render(StepUpEndpoint.StepUpOutcome outcome) {
-        // A redirect carries no body; the 401 no-session answer carries the fixed problem body.
-        String body = outcome.body().isEmpty() ? null : requireNonNull(gatewayJson).toJson(outcome.body());
+        // A redirect carries no body; the 401 no-session answer carries the fixed problem body; the
+        // completion page of the upstream-signalled trigger carries its rendered HTML.
+        String html = outcome.html();
+        String body;
+        if (html != null) {
+            body = html;
+        } else if (outcome.body().isEmpty()) {
+            body = null;
+        } else {
+            body = requireNonNull(gatewayJson).toJson(outcome.body());
+        }
         return new ReservedHttpResponse(outcome.status(), outcome.location(), body, outcome.headers(),
                 outcome.setCookieHeaders());
     }
@@ -452,7 +568,8 @@ public final class BffRuntime {
      *                       duplicated {@code code}/{@code state} (BFF-13)
      * @param cookieHeader   the raw request {@code Cookie} header value, may be absent
      * @param origin         the request's first {@code Origin} header value, may be absent — part of
-     *                       the provenance the logout leg demands before it ends a session
+     *                       the provenance the logout leg demands before it ends a session, and the
+     *                       step-up endpoint's upstream-signalled trigger before it starts a step-up
      * @param fetchMetadata  the request's Fetch Metadata headers ({@code Sec-Fetch-Site},
      *                       {@code Sec-Fetch-Mode}, {@code Sec-Fetch-Dest}) and its speculative-load
      *                       marker ({@code Sec-Purpose}, or, when that header is absent, a {@code prefetch}
@@ -460,8 +577,11 @@ public final class BffRuntime {
      *                       rest of that provenance; {@code null} normalizes to
      *                       {@link CsrfDefence.FetchMetadata#ABSENT}
      * @param claimsParam    the raw {@code claims} selector for the user-info fold, may be absent
-     * @param returnUrlParam the raw {@code returnUrl} target for the login fold and the step-up endpoint,
-     *                       may be absent
+     * @param returnUrlParam the raw {@code returnUrl} target for the login fold and the step-up endpoint's
+     *                       route trigger, may be absent
+     * @param upstreamTrigger the decoded {@code scope}, {@code acr_values} and {@code max_age} parameters of
+     *                       the step-up endpoint's upstream-signalled trigger; {@code null} normalizes to
+     *                       {@link StepUpEndpoint.UpstreamTrigger#ABSENT}
      * @param stateParam     the {@code state} the IdP returned on a logout-return leg, may be absent
      * @param rawFormBody    the raw {@code application/x-www-form-urlencoded} body — carried for
      *                       back-channel logout, the one reserved path that still consumes a body. The
@@ -491,6 +611,7 @@ public final class BffRuntime {
     CsrfDefence.FetchMetadata fetchMetadata,
     @Nullable String claimsParam,
     @Nullable String returnUrlParam,
+    StepUpEndpoint.UpstreamTrigger upstreamTrigger,
     @Nullable String stateParam,
     @Nullable String rawFormBody,
     String httpMethod,
@@ -498,14 +619,16 @@ public final class BffRuntime {
 
         /**
          * Canonical constructor normalizing an absent raw query to the empty string, absent Fetch
-         * Metadata to {@link CsrfDefence.FetchMetadata#ABSENT} and an absent HTTP method to {@code GET}
-         * (the CSRF-safe default), and rejecting an absent quota key.
+         * Metadata to {@link CsrfDefence.FetchMetadata#ABSENT}, an absent upstream trigger to
+         * {@link StepUpEndpoint.UpstreamTrigger#ABSENT} and an absent HTTP method to {@code GET} (the
+         * CSRF-safe default), and rejecting an absent quota key.
          *
          * @throws NullPointerException when {@code quotaKey} is {@code null}
          */
         public ReservedHttpRequest {
             rawQuery = Objects.requireNonNullElse(rawQuery, "");
             fetchMetadata = Objects.requireNonNullElse(fetchMetadata, CsrfDefence.FetchMetadata.ABSENT);
+            upstreamTrigger = Objects.requireNonNullElse(upstreamTrigger, StepUpEndpoint.UpstreamTrigger.ABSENT);
             httpMethod = Objects.requireNonNullElse(httpMethod, "GET");
             Objects.requireNonNull(quotaKey, "quotaKey");
         }
@@ -524,8 +647,9 @@ public final class BffRuntime {
      * The normalized response the edge renders for a dispatched reserved path: the HTTP status, an
      * optional redirect {@code Location}, an optional already-rendered body (the JSON of the user-info
      * fold, the step-up endpoint's no-session problem and the published client key set, and the HTML
-     * of the logout confirmation page), the fixed response headers — which name the body's media type
-     * — and the {@code Set-Cookie} header values to emit.
+     * of the logout confirmation page and of the step-up completion page), the fixed response headers —
+     * which name the body's media type, and which the edge writes over a gateway security header of the
+     * same name — and the {@code Set-Cookie} header values to emit.
      * <p>
      * One location carries token material: the end-session redirect of an RP-initiated logout,
      * whose query holds the {@code id_token_hint} for the identity provider. Access and refresh
@@ -537,8 +661,8 @@ public final class BffRuntime {
      * @param location         the redirect target, present only for a redirect outcome
      * @param body             the already-rendered body, present only for the user-info fold, the
      *                         step-up endpoint's {@code 401} problem, the client key set a {@code GET}
-     *                         on the client JWKS path publishes (all JSON), and the logout
-     *                         confirmation page (HTML)
+     *                         on the client JWKS path publishes (all JSON), the logout
+     *                         confirmation page and the step-up completion page (HTML)
      * @param headers          the fixed response headers the edge emits verbatim
      * @param setCookieHeaders the {@code Set-Cookie} header values to emit
      * @author API Sheriff Team

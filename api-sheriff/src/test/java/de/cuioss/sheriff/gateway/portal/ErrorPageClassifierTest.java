@@ -71,6 +71,8 @@ class ErrorPageClassifierTest {
         table.put(EventType.TOKEN_INVALID, KEEP_SHAPE);
         table.put(EventType.SCOPE_MISSING, HTML_ELIGIBLE);
         table.put(EventType.CSRF_REJECTED, HTML_ELIGIBLE);
+        // Its step_up_url extension member is the answer the client acts on; an HTML page would drop it.
+        table.put(EventType.UPSTREAM_STEP_UP_REQUIRED, KEEP_SHAPE);
         table.put(EventType.UPSTREAM_ERROR, HTML_ELIGIBLE);
         table.put(EventType.UPSTREAM_CIRCUIT_OPEN, HTML_ELIGIBLE);
         table.put(EventType.UPSTREAM_POOL_SATURATED, HTML_ELIGIBLE);

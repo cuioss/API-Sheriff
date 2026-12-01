@@ -407,5 +407,26 @@ public final class BffLogMessages {
                 .identifier(153)
                 .template("Token refresh result refused — the refreshed identity is not the session's (OIDC Core 12.2); nothing was stored and the session is ended")
                 .build();
+
+        /**
+         * The upstream of a route with {@code auth.upstream_step_up: true} answered a step-up challenge the
+         * session already satisfies: an RFC 6750 {@code insufficient_scope} challenge for scopes the access
+         * token the gateway relayed already carries, or an RFC 9470 {@code insufficient_user_authentication}
+         * challenge the session's authentication already meets. Neither a refresh nor a browser step-up can
+         * cure it — the upstream refuses a token that already holds what it asks for — so the request is
+         * answered the terminal {@code 403} without a {@code step_up_url}, the loop guard of the upstream
+         * step-up leg.
+         * <p>
+         * The arguments are the route id and the challenge kind ({@code insufficient_scope} /
+         * {@code insufficient_user_authentication}) only — never the challenged scope text, a token or a
+         * session id. Latched per route and challenge kind, ADR-0051 style: the first occurrence of a
+         * kind on a route is recorded here and every repeat drops to {@code DEBUG}; see
+         * {@code de.cuioss.sheriff.gateway.bff.challenge.UpstreamStepUp}.
+         */
+        public static final LogRecord UPSTREAM_CHALLENGE_ALREADY_SATISFIED = LogRecordModel.builder()
+                .prefix(PREFIX)
+                .identifier(155)
+                .template("Upstream of route '%s' answered a %s challenge the session already satisfies — answered 403 without a step-up URL, since neither a refresh nor a browser step-up can cure it; further occurrences for this route and challenge kind stay at DEBUG")
+                .build();
     }
 }

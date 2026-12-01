@@ -359,8 +359,9 @@ when a request names it; `endpoints/bff-scoped.yaml` declares it. `sheriff_it_un
 the realm and is assigned to no client, so no client may request it; `endpoints/bff-unassigned-scope.yaml`
 declares it, and `BffSessionScopeParityIT` drives the refusal. Both endpoint files sit in the shared
 `endpoints/` directory, so every gateway instance loads their routes. `oidc.step_up.path` is declared
-by the base document and its `passthrough-empty` mirror only; under every other overlay a session
-route's `403` names the missing scopes and no `step_up_url`.
+by the base document, its `passthrough-empty` mirror and the one-off upstream step-up descriptor,
+which is derived from the base document (<<upstream-step-up-gateway>>), only; under every other
+overlay a session route's `403` names the missing scopes and no `step_up_url`.
 
 *Which instance publishes the key.* The two key-authenticated clients of the compose instances name
 the same JWKS URL, `https://api-sheriff:8443/bff/jwks` -- the primary instance, under the name
@@ -655,6 +656,12 @@ repeat them.
 | `ExtensionIssuerNamespaceRefusalIT`, over `sheriff-config-threat/gateway.yaml`, started with
   `SHERIFF_TOKEN_ISSUERS_ROGUE_ENABLED=true`: the one gateway of the run that refuses its own start, so
   it never answers on either port and exits instead
+
+| `10479`
+| `19479`
+| `sheriff-upstream-step-up`
+| `BffUpstreamStepUpIT`, over a descriptor derived from `sheriff-config/gateway.yaml` without its
+  `tls` and `portal` blocks -- see <<upstream-step-up-gateway>>
 |===
 // end::test-started-host-ports[]
 
@@ -685,7 +692,7 @@ own. Docker hands out assigned ports from the host's ephemeral range in sequence
 containers of the same run had already published, and left, numbers of that range. Which property of
 the assigned number refused the connection was not established; what is established is that it was
 a number docker chose and not one the harness controls. The fixed management ports lie in `19459` to
-`19478`, above the Compose stack's own management ports (`19000` to `19011`) and well below the
+`19479`, above the Compose stack's own management ports (`19000` to `19011`) and well below the
 default Linux ephemeral range (`32768` to `60999`) docker assigns from, and no earlier container of a
 run publishes them.
 
@@ -715,7 +722,9 @@ loopback publication while it is attached to two networks:
 * the two containers that are attached to a second network -- the identity-provider proxy of
   `BffTlsRelaxationIT` and the late provider of `JwksLateIdpReadinessIT` -- publish no port at all;
 * the echo container of `BffTlsRelaxationIT` joins the rig's network and no other, and publishes no
-  port.
+  port;
+* the challenging upstream of `BffUpstreamStepUpIT` joins its gateway's one network, the Compose
+  network, and publishes no port.
 
 `OneOffGatewayContainers.assertLeavesNoDeadHostPort` refuses both shapes in every argument builder of
 the harness, before any docker call. `OneOffGatewayContainersTest` holds the rule without a docker
@@ -820,7 +829,10 @@ suites observes differs between a compose instance and its one-off stand-in.
 `BffSessionIdleTimeoutIT` derives its two gateways through the same helper, adding
 `oidc.session.idle_timeout_seconds` as a session addition. The helper refuses an addition the source
 already declares and counts each addition among the keys the derived document may change, so there
-is one derivation rule and not two copies of it.
+is one derivation rule and not two copies of it. `BffUpstreamStepUpIT` derives its gateway from the base
+document through the same helper, leaving out two top-level blocks (<<upstream-step-up-gateway>>); a
+removed block is likewise refused unless the source declares it and counted among the keys that may
+change. The helper compares before it writes, so a refused derivation leaves no descriptor behind.
 
 *Why the first two do not share a gateway.* Both derive from the same descriptor, but
 `BffTokenRefreshIT`'s refreshing legs log the very record whose rise `BffClientSecretModeIT` counts
@@ -1129,6 +1141,79 @@ existing `gateway.yaml` overlay is unaffected, because that name exists in the m
 harness refuses an extra mount at or below a path it mounts itself, and the suite asserts, before it
 starts and after it has finished, that the committed `sheriff-config/endpoints/` directory holds no
 file of the fixture's name.
+
+[#upstream-step-up-gateway]
+=== The upstream step-up gateway and the challenging upstream
+
+`BffUpstreamStepUpIT` proves the upstream-signalled step-up leg end to end: an upstream that answers
+with a step-up challenge, and a session route whose `auth.upstream_step_up: true` makes the gateway
+answer that challenge instead of relaying it. The key turns the leg on for the routes that declare
+it, and no committed shared endpoint may declare it, because every gateway of the stack loads the
+shared `endpoints/` directory. So the suite starts a gateway over a configuration of its own, beside
+an upstream of its own.
+
+[cols="1,3"]
+|===
+| What | Value
+
+| Container name and network alias
+| `sheriff-upstream-step-up`, on the Compose network, against the real Keycloak.
+
+| Configuration directory
+| Assembled below `target/` by `BffUpstreamStepUpIT.assembleConfiguration`, through
+  `OneOffGatewayContainers.assembleConfigurationDirectory`: a copy of the shared `sheriff-config` tree,
+  a `gateway.yaml` derived from the shared one (see below), and
+  `sheriff-config-upstream-step-up/endpoints/bff-upstream-step-up.yaml` as one further file of its
+  `endpoints/`. The directory is mounted whole at `/app/sheriff-config`, read-only. No Compose service
+  loads the derived document or the endpoint file.
+
+| Descriptor
+| Not committed. `OneOffGatewayContainers.writeDerivedDescriptor` derives it from
+  `sheriff-config/gateway.yaml`, which already declares everything the leg needs -- `oidc.step_up.path`,
+  server session mode with refresh enabled, `integration-client` and its two key files. The derivation
+  moves the gateway-origin triple from `10443` to `10479` and leaves out the `tls` block, whose
+  `passthrough_sni` would start the SNI front listener on `8443`, and the `portal` block, whose
+  `error_pages: true` would answer an HTML-accepting error with a page. It refuses to remove a block the
+  shared document does not declare, and it checks the result differs from the shared document in
+  exactly those keys, so the anchors, issuers and every other block are the shared document's and a
+  shared endpoint that names a new anchor resolves here as on a Compose instance.
+
+| Realm client
+| `integration-client`, whose 900-second access token keeps a near-expiry refresh out of the suite's
+  reach, so every refresh grant the suite observes is one the leg made. It authenticates with
+  `private_key_jwt` and the committed `client-auth-rsa.pem`, which Keycloak verifies against the key
+  the primary instance publishes, and binds its access tokens to the `dpop-ec.pem` proof key named
+  through `OIDC_DPOP_KEY_FILE`.
+
+| Upstream
+| `ChallengingUpstreamRig`, through the `UPSTREAM` alias of the shared `topology.properties`, which
+  the suite repoints at the rig with `TOPOLOGY_UPSTREAM` on the gateway.
+
+| Mounts
+| The certificates, the assembled configuration, the assets, the demo directory and the signing-key
+  directory.
+
+|===
+
+*The challenging upstream.* `ChallengingUpstreamRig` is an auxiliary container on the gateway's one
+network, the Compose network, joined through the harness, and it publishes no host port. It answers
+`403` with `WWW-Authenticate: Bearer error="insufficient_scope", scope="{s}"` unless the bearer it is
+sent carries the scope `s`, answers `401` with an `insufficient_user_authentication` challenge on a
+configured path, and records each request it receives -- the method, the path, whether an
+`Authorization` header came with it and the scope of the bearer -- for the suite's assertions.
+
+*The matched control on the same gateway.* Because `TOPOLOGY_UPSTREAM` repoints the alias for the
+whole gateway, the shared session route `/app` reaches the same upstream as the step-up route
+`/app/challenged`. It does not declare `upstream_step_up`, so it relays the upstream's challenge
+unchanged: the same request answered two ways on one gateway, differing in the key alone.
+
+*One derivation for the suite and the offline check.* `.github/workflows/config-validation.yml`
+validates this configuration under the label `upstream-step-up`, and it does not assemble it in shell.
+It runs the Surefire test `UpstreamStepUpConfigurationTest`, which assembles the set into
+`integration-tests/target/upstream-step-up/config-validation` through the same
+`BffUpstreamStepUpIT.assembleConfiguration` the suite mounts, and validates that output. A drift of the
+shared document therefore reaches both alike: it cannot pass the offline check and fail the suite, or
+the other way round.
 
 === The fault proxy in front of the echo backend
 

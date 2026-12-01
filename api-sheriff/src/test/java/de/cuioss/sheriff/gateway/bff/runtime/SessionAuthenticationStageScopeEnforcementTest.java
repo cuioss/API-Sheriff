@@ -377,7 +377,8 @@ class SessionAuthenticationStageScopeEnforcementTest {
         @DisplayName("propagates a saturated pending store's refusal of the widening: no 302, no binding cookie")
         void propagatesSaturatedWideningRefusal() {
             SessionRecord live = session(SESSION_TOKEN, Set.of(OPENID), Set.of(OPENID));
-            SessionAuthenticationStage.WideningInitiation refusing = (session, returnUrl, needed, quotaKey, now) -> {
+            SessionAuthenticationStage.WideningInitiation refusing = (session, returnUrl, needed, cookieHeader,
+                    quotaKey, now) -> {
                 throw new GatewayException(EventType.PENDING_AUTHORIZATION_SATURATED);
             };
             SessionAuthenticationStage stage = stage(bindingWith(live), unreachableScopeRefresh(), refusing);
@@ -448,18 +449,23 @@ class SessionAuthenticationStageScopeEnforcementTest {
         }
 
         @Test
-        @DisplayName("percent-encodes the refused path and query into the step-up URL")
-        void stepUpUrlPercentEncodesReturnUrl() {
+        @DisplayName("names the refused path without its query in the step-up URL")
+        void stepUpUrlCarriesPathWithoutQuery() {
             SessionBinding binding = bindingWith(session(SESSION_TOKEN, Set.of(OPENID), Set.of(OPENID)));
             SessionAuthenticationStage stage = stage(binding, unreachableScopeRefresh(), unreachableWidening());
             PipelineRequest request = sessionRequest(NEEDED, xhrHeaders(), null,
-                    List.of(new QueryParameter("tab", "a"), new QueryParameter("b", null)));
+                    List.of(new QueryParameter("api_key", "client-secret"), new QueryParameter("b", null)));
 
             GatewayException thrown = assertThrows(GatewayException.class, () -> stage.process(request));
 
-            assertEquals("/auth/step-up?returnUrl=%2Fapp%2Forders%3Ftab%3Da%26b",
-                    thrown.getProblemExtensions().get(SessionAuthenticationStage.STEP_UP_URL_MEMBER),
-                    "the whole return target travels as one query parameter value");
+            Object stepUpUrl = thrown.getProblemExtensions().get(SessionAuthenticationStage.STEP_UP_URL_MEMBER);
+            assertAll("a problem body member never echoes the request query (ADR-0081)",
+                    () -> assertEquals("/auth/step-up?returnUrl=%2Fapp%2Forders", stepUpUrl,
+                            "the return target is the percent-encoded canonical path alone"),
+                    () -> assertFalse(String.valueOf(stepUpUrl).contains("client-secret"),
+                            "a value the client put in its query does not return to it"),
+                    () -> assertFalse(String.valueOf(stepUpUrl).contains("%3F"),
+                            "no encoded query separator follows the path"));
         }
 
         @Test
@@ -663,8 +669,8 @@ class SessionAuthenticationStageScopeEnforcementTest {
         private final List<String> quotaKeys = new ArrayList<>();
 
         @Override
-        public LoginChallenge initiate(SessionRecord live, String returnUrl, Set<String> needed, String quotaKey,
-                Instant now) {
+        public LoginChallenge initiate(SessionRecord live, String returnUrl, Set<String> needed,
+                @Nullable String cookieHeader, String quotaKey, Instant now) {
             liveSessions.add(live);
             returnUrls.add(returnUrl);
             neededScopes.add(Set.copyOf(needed));

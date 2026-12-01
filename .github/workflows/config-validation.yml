@@ -22,6 +22,13 @@
 #   * the tls-relaxation variant: no compose service runs it. BffTlsRelaxationIT mounts the shared
 #     sheriff-config directory of a one-off gateway and overlays ONLY gateway.yaml, exactly as a
 #     compose-mounted variant is mounted, so it is assembled the same way.
+#   * the upstream-step-up set: no compose service runs it, and its gateway.yaml is not committed.
+#     BffUpstreamStepUpIT derives it from the shared sheriff-config/gateway.yaml at assembly (the
+#     origin moved to 10479, the tls and portal blocks left out) and assembles it with the shared tree
+#     and the endpoint file of sheriff-config-upstream-step-up. This workflow does not re-implement
+#     that derivation in shell: it runs UpstreamStepUpConfigurationTest, which assembles the set
+#     through the suite's own method below integration-tests/target/, and validates that output, so
+#     the offline check and the suite cannot assemble two different configurations.
 #   * the four standalone sets (late-idp, jwks-egress-mismatch, enumeration, threat): no compose
 #     service runs them. OneOffGatewayContainers.startGateway mounts the set's own gateway.yaml plus ONLY
 #     sheriff-config/endpoints/assets-secure.yaml, with no topology.properties and none of the other
@@ -60,6 +67,10 @@ on:
       - 'deployment/compose-sample/docker/sheriff-config/**'
       - 'deployment/compose-sample/docker/sheriff-config-auth-fronted/**'
       - 'integration-tests/src/main/docker/sheriff-config*/**'
+      # The derivation of the upstream-step-up set lives in these sources, not in a committed file.
+      - 'integration-tests/src/test/java/de/cuioss/sheriff/gateway/integration/OneOffGatewayContainers.java'
+      - 'integration-tests/src/test/java/de/cuioss/sheriff/gateway/integration/BffUpstreamStepUpIT.java'
+      - 'integration-tests/src/test/java/de/cuioss/sheriff/gateway/integration/UpstreamStepUpConfigurationTest.java'
       - '.github/workflows/config-validation.yml'
   push:
     branches: [main]
@@ -68,6 +79,9 @@ on:
       - 'deployment/compose-sample/docker/sheriff-config/**'
       - 'deployment/compose-sample/docker/sheriff-config-auth-fronted/**'
       - 'integration-tests/src/main/docker/sheriff-config*/**'
+      - 'integration-tests/src/test/java/de/cuioss/sheriff/gateway/integration/OneOffGatewayContainers.java'
+      - 'integration-tests/src/test/java/de/cuioss/sheriff/gateway/integration/BffUpstreamStepUpIT.java'
+      - 'integration-tests/src/test/java/de/cuioss/sheriff/gateway/integration/UpstreamStepUpConfigurationTest.java'
       - '.github/workflows/config-validation.yml'
 
 permissions:
@@ -101,6 +115,13 @@ jobs:
 
       - name: Build the JVM runner
         run: ./mvnw -B -ntp package -pl api-sheriff -am -DskipTests
+
+      # The upstream-step-up set is derived, not committed: this runs the one Surefire test that
+      # assembles it through BffUpstreamStepUpIT's own method, into
+      # integration-tests/target/upstream-step-up/config-validation. -am resolves api-sheriff from the
+      # reactor; the -Dtest filter matches no api-sheriff test, hence failIfNoSpecifiedTests=false.
+      - name: Derive the upstream-step-up configuration set
+        run: ./mvnw -B -ntp test -pl integration-tests -am -Dtest=UpstreamStepUpConfigurationTest -Dsurefire.failIfNoSpecifiedTests=false
 
       # Writes the per-set helper and assembles the composite sets under $RUNNER_TEMP. Nothing is
       # written into the checkout, so the committed sets stay exactly as they are.
@@ -159,6 +180,23 @@ jobs:
             cp -R "$base" "$sets/$variant"
             cp "$docker_dir/sheriff-config-$variant/gateway.yaml" "$sets/$variant/gateway.yaml"
           done
+          # BffUpstreamStepUpIT's one-off gateway: the set the previous step derived through the suite's
+          # own method (the shared tree, the derived gateway.yaml, the suite's endpoint file), plus every
+          # endpoint file of its fixture directory beside the shared ones. The files are derived from the
+          # directory, so an endpoint file the suite adds is validated too; a glob that matches nothing
+          # fails the step rather than copying the pattern as a literal.
+          upstream_step_up_set=integration-tests/target/upstream-step-up/config-validation
+          if [ ! -f "$upstream_step_up_set/gateway.yaml" ]; then
+            echo "::error::the derivation step left no upstream-step-up set at ${upstream_step_up_set}"
+            exit 1
+          fi
+          cp -R "$upstream_step_up_set" "$sets/upstream-step-up"
+          upstream_step_up_endpoints=("$docker_dir"/sheriff-config-upstream-step-up/endpoints/*.yaml)
+          if [ ! -f "${upstream_step_up_endpoints[0]}" ]; then
+            echo "::error::the upstream-step-up fixture directory holds no endpoint file to validate"
+            exit 1
+          fi
+          cp "${upstream_step_up_endpoints[@]}" "$sets/upstream-step-up/endpoints/"
           for standalone in late-idp jwks-egress-mismatch enumeration threat; do
             mkdir -p "$sets/$standalone/endpoints"
             cp "$docker_dir/sheriff-config-$standalone/gateway.yaml" "$sets/$standalone/gateway.yaml"
@@ -248,6 +286,14 @@ jobs:
           OIDC_CLIENT_SECRET: refresh-secret
           OIDC_DPOP_KEY_FILE: /app/signing-keys/dpop-rsa.pem
         run: '"$RUNNER_TEMP/validate-set.sh" tls-relaxation "$RUNNER_TEMP/config-sets/tls-relaxation"'
+
+      # BffUpstreamStepUpIT's one-off gateway, which the test starts with the challenging upstream's
+      # address as TOPOLOGY_UPSTREAM and the shared proof key.
+      - name: Validate the upstream-step-up variant
+        env:
+          TOPOLOGY_UPSTREAM: http://challenging-upstream:8080
+          OIDC_DPOP_KEY_FILE: /app/signing-keys/dpop-ec.pem
+        run: '"$RUNNER_TEMP/validate-set.sh" upstream-step-up "$RUNNER_TEMP/config-sets/upstream-step-up"'
 
       # Service api-sheriff-ws-admission.
       - name: Validate the ws-admission variant

@@ -191,6 +191,13 @@ class RefusalEchoEscapingTest {
                                 .build()),
                         topologyWith("ORDERS"), "/endpoint/routes",
                         "route '" + escapedRouteId + "' resolves auth.token_relay: false"),
+                refusal("UpstreamStepUpRules", validGateway().build(),
+                        openOrders(routeWithId(forgedRouteId)
+                                .auth(AuthConfig.builder().require(Require.NONE).upstreamStepUp(true).build())
+                                .build()),
+                        topologyWith("ORDERS"), "/endpoint/routes",
+                        "route '" + escapedRouteId
+                                + "' declares auth.upstream_step_up: true on a posture that bears no session"),
                 refusal("ReservedPathRules", validGateway().oidc(OidcConfig.builder()
                                 .userInfo(OidcConfig.UserInfo.builder().path("/session/userinfo")
                                         .allowedClaims(List.of("sub"))

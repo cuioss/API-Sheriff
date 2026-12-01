@@ -17,8 +17,10 @@ package de.cuioss.sheriff.gateway.bff.refresh;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -27,6 +29,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -50,6 +53,9 @@ import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
 
 import de.cuioss.sheriff.gateway.bff.BffLogMessages;
+import de.cuioss.sheriff.gateway.bff.challenge.UpstreamChallenge;
+import de.cuioss.sheriff.gateway.bff.challenge.UpstreamDecision;
+import de.cuioss.sheriff.gateway.bff.challenge.UpstreamStepUp;
 import de.cuioss.sheriff.gateway.bff.cookie.CookieSessionBinding;
 import de.cuioss.sheriff.gateway.bff.cookie.SealedSessionCookieCodec;
 import de.cuioss.sheriff.gateway.bff.cookie.SessionActivityCookieCodec;
@@ -57,12 +63,16 @@ import de.cuioss.sheriff.gateway.bff.refresh.TokenRefreshCoordinator.AccessToken
 import de.cuioss.sheriff.gateway.bff.refresh.TokenRefreshCoordinator.RefreshExchange;
 import de.cuioss.sheriff.gateway.bff.refresh.TokenRefreshCoordinator.RefreshOutcome;
 import de.cuioss.sheriff.gateway.bff.refresh.TokenRefreshCoordinator.RefreshTokenRevocation;
+import de.cuioss.sheriff.gateway.bff.runtime.SessionAuthenticationStage;
 import de.cuioss.sheriff.gateway.bff.session.InMemorySessionStore;
 import de.cuioss.sheriff.gateway.bff.session.ServerSessionBinding;
 import de.cuioss.sheriff.gateway.bff.session.SessionBinding;
 import de.cuioss.sheriff.gateway.bff.session.SessionCookieCodec;
 import de.cuioss.sheriff.gateway.bff.session.SessionRecord;
+import de.cuioss.sheriff.gateway.config.model.ResolvedUpstream;
+import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.testsupport.Awaits;
+import de.cuioss.sheriff.gateway.testsupport.ConfigFixtures;
 import de.cuioss.sheriff.gateway.testsupport.SheriffDebugCapture;
 import de.cuioss.sheriff.token.client.flow.CredentialRejectedException;
 import de.cuioss.sheriff.token.client.flow.InvalidScopeException;
@@ -1883,6 +1893,49 @@ class TokenRefreshCoordinatorTest {
             RefreshOutcome outcome = coordinator.refreshForScopes(live, COOKIE_HEADER, REQUESTED, NOW);
 
             assertSuperseded("scope-driven leg", outcome, calls.get(), live);
+        }
+
+        /**
+         * The upstream-signalled step-up leg refreshes through this same scope-driven leg, requesting A
+         * united with the scope the upstream challenged. A widening landing while that refresh is in flight
+         * supersedes it exactly as above, and the leg answers the refresh failure instead of replaying.
+         */
+        @Test
+        @DisplayName("Should answer NO_SESSION, abandon the rotated token unrevoked and not replay when a widening supersedes the upstream-signalled refresh")
+        void shouldSupersedeUpstreamSignalledRefresh() {
+            SessionRecord live = storedSession();
+            AtomicInteger calls = new AtomicInteger();
+            TokenRefreshCoordinator coordinator = coordinator(NOT_NEAR, exchangeWith(live, this::widen,
+                    rotation(REQUESTED_SCOPE, RotationResult.ScopeDelta.EQUAL), calls));
+            String challenged = "orders:write";
+            List<Set<String>> requested = new ArrayList<>();
+            List<RefreshOutcome> outcomes = new ArrayList<>();
+            UpstreamStepUp upstreamLeg = new UpstreamStepUp(binding, (session, cookie, scopes, now) -> {
+                requested.add(Set.copyOf(scopes));
+                RefreshOutcome raced = coordinator.refreshForScopes(session, cookie, scopes, now);
+                outcomes.add(raced);
+                return raced.kind() == RefreshOutcome.Kind.NO_SESSION
+                        ? SessionAuthenticationStage.RefreshResult.noSession()
+                        : SessionAuthenticationStage.RefreshResult.mediate(new SessionBinding.BoundSession(
+                        Objects.requireNonNullElse(raced.session(), session), raced.setCookieHeaders()));
+            }, (session, challenge, now) -> Optional.empty(), "/auth/step-up", Clock.fixed(NOW, ZoneOffset.UTC));
+
+            UpstreamDecision decision = upstreamLeg.decide(ConfigFixtures.route("orders", "/orders")
+                            .upstream(new ResolvedUpstream("https", "orders.example", 443, "")).build(),
+                    new UpstreamChallenge.InsufficientScope(Set.of(challenged)), COOKIE_HEADER, live.accessToken(),
+                    true);
+
+            Set<String> expectedRequest = new TreeSet<>(ACTIVE_SCOPES);
+            expectedRequest.add(challenged);
+            assertEquals(List.of(expectedRequest), requested,
+                    "precondition: one refresh for A united with the challenged scope");
+            assertSuperseded("upstream-signalled scope", outcomes.getFirst(), calls.get(), live);
+            UpstreamDecision.Answer answer = assertInstanceOf(UpstreamDecision.Answer.class, decision,
+                    "a superseded refresh is never replayed");
+            assertAll("the refresh-failure answer without a clearing cookie",
+                    () -> assertEquals(EventType.TOKEN_MISSING, answer.problem().getEventType(), "the 401 answer"),
+                    () -> assertEquals(List.of(), answer.setCookieHeaders(),
+                            "no clearing cookie could delete the cookie the widening just re-issued"));
         }
 
         private void assertSuperseded(String label, RefreshOutcome outcome, int engineCalls, SessionRecord live) {

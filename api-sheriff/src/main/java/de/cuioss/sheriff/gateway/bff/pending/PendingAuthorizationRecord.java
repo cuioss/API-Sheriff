@@ -54,9 +54,11 @@ import org.jspecify.annotations.Nullable;
  * <p>
  * <strong>Login versus widening.</strong> A record created by {@link #create} is a plain login: its
  * {@link #widening()} is {@code null} and its callback mints a new session. A record created by
- * {@link #createWidening} belongs to a live session widening its scopes: it carries the live
- * session's {@code sub} and the {@linkplain Widening.Attempt attempt} it was issued for, and its
- * callback merges into that live session instead of minting one.
+ * {@link #createWidening} belongs to a live session: it carries the live session's {@code sub}, the
+ * {@linkplain Widening.Attempt attempt} it was issued for, the {@linkplain Widening.Landing landing}
+ * its callback answers with and the {@linkplain Widening.Purpose purpose} it was started for — a scope
+ * widening or an RFC 9470 step-up — and its callback merges into that live session instead of minting
+ * one.
  * <p>
  * <strong>Quota key.</strong> Every record carries the canonical source of the request that created
  * it ({@link #quotaKey()}): the client address a trusted forwarder resolved, else the TCP peer, else
@@ -139,21 +141,23 @@ String quotaKey,
      * {@link #FIXED_TTL}.
      *
      * @param flowContext     the engine transaction DTO
-     * @param returnUrl       the already same-origin-validated redirect target after the widening
+     * @param returnUrl       the already same-origin-validated redirect target after the widening. A
+     *                        record whose landing is {@link Widening.Landing#OPENER} is never redirected
+     *                        to it; the callers record the configured default return URL there
      * @param requestedScopes the scope set the widening authorization request carried; duplicates
      *                        collapse
-     * @param sub             the live session's subject, the identity the callback must land on
-     * @param attempt         the attempt this authorization request was issued for
+     * @param widening        the marker naming the live session's subject, the attempt, the landing and
+     *                        the purpose
      * @param quotaKey        the canonical source of the requester (see {@link #quotaKey()})
      * @param createdAt       the creation instant (TTL anchor)
      * @return a new widening pending-authorization record
      */
     public static PendingAuthorizationRecord createWidening(FlowContext flowContext, String returnUrl,
-            Collection<String> requestedScopes, String sub, Widening.Attempt attempt, String quotaKey,
-            Instant createdAt) {
+            Collection<String> requestedScopes, Widening widening, String quotaKey, Instant createdAt) {
+        Objects.requireNonNull(widening, "widening");
         Set<String> scopes = immutableScopes(requestedScopes);
         return new PendingAuthorizationRecord(newId(), flowContext, returnUrl, scopes, createdAt, FIXED_TTL,
-                quotaKey, new Widening(sub, attempt));
+                quotaKey, widening);
     }
 
     /** Rejects a {@code null} scope collection by argument name and copies it into an immutable set. */
@@ -337,14 +341,17 @@ String quotaKey,
 
     /**
      * The marker that turns a pending record into a live-session widening: the identity the callback
-     * must merge into and the attempt the authorization request was issued for.
+     * must merge into, the attempt the authorization request was issued for, the landing the callback
+     * answers with, and the purpose the request was started for.
      *
      * @param sub     the live session's subject; the callback refuses a grant for any other subject
      * @param attempt the attempt this authorization request was issued for
+     * @param landing what the callback answers once the grant is merged or refused
+     * @param purpose why the live session is sent to the identity provider
      * @author API Sheriff Team
      * @since 1.0
      */
-    public record Widening(String sub, Attempt attempt) {
+    public record Widening(String sub, Attempt attempt, Landing landing, Purpose purpose) {
 
         /**
          * Canonical constructor rejecting an absent component.
@@ -354,6 +361,48 @@ String quotaKey,
         public Widening {
             Objects.requireNonNull(sub, "sub");
             Objects.requireNonNull(attempt, "attempt");
+            Objects.requireNonNull(landing, "landing");
+            Objects.requireNonNull(purpose, "purpose");
+        }
+
+        /**
+         * What the callback of a widening answers the browser with.
+         *
+         * @author API Sheriff Team
+         * @since 1.0
+         */
+        public enum Landing {
+
+            /**
+             * A {@code 302} to the record's return URL — the navigation that was widened is re-driven to
+             * the URL it asked for.
+             */
+            NAVIGATION,
+
+            /**
+             * The gateway-authored completion page, which reports the outcome to the window that opened
+             * the step-up (a popup's opener or a hidden iframe's parent) and never redirects. The return
+             * URL is not used.
+             */
+            OPENER
+        }
+
+        /**
+         * Why a live session is sent to the identity provider.
+         *
+         * @author API Sheriff Team
+         * @since 1.0
+         */
+        public enum Purpose {
+
+            /** A scope widening: the session's granted set united with the scopes a route or upstream needs. */
+            SCOPE,
+
+            /**
+             * An RFC 9470 step-up: a stronger or fresher authentication of the same subject. The merge
+             * additionally takes the new ID token's {@code auth_time}.
+             */
+            AUTHENTICATION
         }
 
         /**

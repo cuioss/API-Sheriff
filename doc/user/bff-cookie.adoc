@@ -294,9 +294,10 @@ and *refuses to start* unless the name meets all three of these rules:
 . *It is a valid cookie token.* The name is written verbatim into the `Set-Cookie` header, so it must
   be a non-empty RFC 9110 token: no spaces, no control characters, no separators such as `;` or `=`.
   Any of those would let the configured name rewrite the header the gateway emits.
-. *It is not one of the gateway's own cookies.* The login leg sets `+__Host-sheriff-binding+` and
-  logout sets `+__Host-sheriff-logout+`. A session cookie with either name would silently overwrite
-  that cookie in the browser, so both names are refused.
+. *It is not one of the gateway's own cookies.* The login leg sets `+__Host-sheriff-binding+`, and
+  `+__Host-sheriff-binding-1+` to `+__Host-sheriff-binding-3+` when several flows are in flight; logout
+  sets `+__Host-sheriff-logout+`. A session cookie with any of these names would silently overwrite
+  that cookie in the browser, so all five names are refused.
 
 A refused name fails the boot with one error at `/oidc/session/cookie_name` listing every rule the
 name broke, with the value escaped before it is printed. Nothing later in the gateway re-checks the
@@ -360,17 +361,18 @@ session *is* the cookie. An access + ID + refresh session is therefore the large
 carries; the question is only how much room is left over.
 
 Measured in the project's integration suite, against the pinned Keycloak image and its `integration`
-realm, with refresh enabled and DPoP-bound access tokens that carry their `cnf` claim: the
-`ApiSheriff-15` records of the cookie-refresh stack show sealed cookie values of *2572 to 2580
-bytes* for a three-token session. Against the 4019-byte budget the largest leaves *1439 bytes*
-unused, *35.8 %* of the budget.
+realm, with refresh enabled and DPoP-bound access tokens that carry their `cnf` claim, at the current
+sealed layout of eleven fields (format version `2`, both scope sets included): the `ApiSheriff-15`
+records of the cookie-refresh stack show four login seals of *2566 to 2576 bytes* for a three-token
+session. Against the 4019-byte budget the largest leaves *1443 bytes* unused, *35.9 %* of the
+budget.
 
 *Read that margin as a budget for growth, not as spare capacity.* It is one realm's claim set, and
 two independent things spend it:
 
 * *A larger claim set.* Every mapper the IdP adds -- realm roles, group membership, audiences, user
   properties -- travels inside the seal. A deployment whose IdP mints fatter tokens spends the
-  35.8 % first, and the gateway cannot trim what the IdP put there.
+  35.9 % first, and the gateway cannot trim what the IdP put there.
 * *A longer `session.cookie_name`, or a `ttl_seconds` past 9999.* These do not grow the payload;
   they lower the bar. Both widen the per-header overhead, so the browser-safe value budget falls
   below 4019 and the margin closes from the other side.
@@ -467,8 +469,10 @@ value. In this variant that includes the session-route response that carries the
 cookie. All other responses keep the upstream's cache policy.
 
 *It shares the `Cookie` header headroom.* The inbound `Cookie` header cap is unchanged:
-`max_cookie_size` plus 512 bytes. The activity cookie takes 88 of those 512 bytes under the default
-name. The application cookies a route forwards travel in the same header, and the upstream receives
+`max_cookie_size` plus 722 bytes of headroom -- 512, and 70 for each login-binding slot beyond the
+first -- or the gateway's resolved `max_header_value_length` baseline when that is larger, since the
+cap only ever admits more length than every other header gets. The activity cookie takes 88 of the
+722 bytes under the default name. The application cookies a route forwards travel in the same header, and the upstream receives
 only those pairs -- but they may still be larger than the upstream's own header limits accept (see
 link:../configuration/routing-and-forwarding.adoc#_cookies_size[Forwarded cookies and the cookie-size cap]).
 
@@ -598,7 +602,7 @@ session continues.
   `ApiSheriff-135` logged once (see link:bff-session.adoc#logout[Logout]).
 * *Replace a provided sealing key on schedule.* See <<key-rotation>>.
 * *The gateway's cookies stay at the gateway.* The session cookie and the activity cookie are
-  gateway cookies, as are `+__Host-sheriff-binding+` and `+__Host-sheriff-logout+`: none of them
+  gateway cookies, as are the four `+__Host-sheriff-binding+` slots and `+__Host-sheriff-logout+`: none of them
   reaches an upstream under any `cookies` policy, and an upstream `Set-Cookie` naming one is dropped.
   The application's own cookies cross only as the route's `cookies` block admits them (see
   link:bff-session.adoc#gateway-cookies[The gateway's cookies and your application] and

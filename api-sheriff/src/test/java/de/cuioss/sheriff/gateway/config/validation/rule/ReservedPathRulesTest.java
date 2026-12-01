@@ -30,6 +30,7 @@ import de.cuioss.sheriff.gateway.config.load.ConfigError;
 import de.cuioss.sheriff.gateway.config.model.GatewayConfig;
 import de.cuioss.sheriff.gateway.config.model.OidcConfig;
 import de.cuioss.sheriff.gateway.config.validation.ConfigValidator;
+import de.cuioss.test.generator.Generators;
 import de.cuioss.test.generator.junit.EnableGeneratorController;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -644,7 +645,7 @@ class ReservedPathRulesTest {
         @DisplayName("Should not refuse an omitted step-up path or step_up block")
         void shouldAcceptOmittedPath() {
             OidcConfig withoutPath = OidcConfig.builder().redirectUri(REDIRECT_URI)
-                    .stepUp(new OidcConfig.StepUp(true, true, null)).build();
+                    .stepUp(new OidcConfig.StepUp(null)).build();
             OidcConfig withoutBlock = OidcConfig.builder().redirectUri(REDIRECT_URI).build();
 
             assertAll(
@@ -699,7 +700,7 @@ class ReservedPathRulesTest {
                 switch (this) {
                     case LOGIN -> oidc.login(new OidcConfig.Login(path, null));
                     case USER_INFO -> oidc.userInfo(new OidcConfig.UserInfo(path, List.of(), List.of()));
-                    case STEP_UP -> oidc.stepUp(new OidcConfig.StepUp(null, null, path));
+                    case STEP_UP -> oidc.stepUp(new OidcConfig.StepUp(path));
                 }
                 return validGateway().oidc(oidc.build()).build();
             }
@@ -805,6 +806,416 @@ class ReservedPathRulesTest {
 
             assertEquals(1, refusals.size(), () -> "one defect is reported once, got: " + refusals);
             assertTrue(refusals.getFirst().message().contains(SHAPE_REFUSAL), () -> refusals.getFirst().message());
+        }
+    }
+
+    /**
+     * The canonical-form and shape review the four reserved paths of the {@code redirect_uri} and
+     * {@code logout} keys are held to: the callback path of {@code oidc.redirect_uri},
+     * {@code oidc.logout.path}, the path of {@code oidc.logout.post_logout_redirect_uri} and
+     * {@code oidc.logout.backchannel_path}. A path-valued key is judged on its declared value, a
+     * URI-valued key on its path as the browser sends it — the raw, still percent-encoded path — each at
+     * the key's own pointer; a declared value that registers no path is refused, an omitted key is not.
+     * <p>
+     * The refused spellings are literals: each is one shape the rule exists to refuse. The per-key
+     * percent cases below pin the percent-encoded spelling separately for the path-valued keys and for
+     * the URI-valued ones, whose registered path is decoded while the browser sends the raw one.
+     */
+    @Nested
+    @DisplayName("The callback and logout paths must be canonical")
+    class CallbackAndLogoutPathCanonicalForm {
+
+        private static final String ORIGIN = "https://gateway.example.com";
+        private static final String CANONICAL_REFUSAL = "must be a canonical gateway path";
+        private static final String SHAPE_REFUSAL = "must be an absolute gateway path starting with a single '/'";
+        private static final String LOGOUT_RETURN_REFUSAL = "registers no logout return endpoint";
+        private static final String CALLBACK_REFUSAL = "registers no callback endpoint";
+
+        /** The four keys, each placing a path where it registers one, with its pointer. */
+        enum CallbackOrLogoutKey {
+
+            REDIRECT_URI("oidc.redirect_uri", "/oidc/redirect_uri") {
+            @Override
+            OidcConfig declaring(String path) {
+                return OidcConfig.builder().redirectUri(ORIGIN + path).build();
+            }
+        },
+
+            LOGOUT_PATH("oidc.logout.path", "/oidc/logout/path") {
+                @Override
+                OidcConfig declaring(String path) {
+                    return OidcConfig.builder().logout(OidcConfig.Logout.builder().path(path).build()).build();
+                }
+            },
+
+            POST_LOGOUT_REDIRECT_URI("oidc.logout.post_logout_redirect_uri", "/oidc/logout/post_logout_redirect_uri") {
+                @Override
+                OidcConfig declaring(String path) {
+                    return OidcConfig.builder()
+                            .logout(OidcConfig.Logout.builder().postLogoutRedirectUri(ORIGIN + path).build()).build();
+                }
+            },
+
+            BACKCHANNEL_PATH("oidc.logout.backchannel_path", "/oidc/logout/backchannel_path") {
+                @Override
+                OidcConfig declaring(String path) {
+                    return OidcConfig.builder().logout(OidcConfig.Logout.builder().backchannelPath(path).build())
+                            .build();
+                }
+            };
+
+            private final String key;
+            private final String pointer;
+
+            CallbackOrLogoutKey(String key, String pointer) {
+                this.key = key;
+                this.pointer = pointer;
+            }
+
+            abstract OidcConfig declaring(String path);
+        }
+
+        static Stream<Arguments> nonCanonicalPaths() {
+            return Stream.of(CallbackOrLogoutKey.values()).flatMap(key -> Stream
+                    .of("/bff/./logout", "/bff/../logout", "/bff//logout", "/bff/logout;x")
+                    .map(path -> Arguments.of(key, path)));
+        }
+
+        private List<ConfigError> refusalsAt(CallbackOrLogoutKey key, String path, String refusal) {
+            return validator.validate(validGateway().oidc(key.declaring(path)).build(), List.of(), topologyWith())
+                    .stream()
+                    .filter(error -> key.pointer.equals(error.pointer()) && error.message().contains(refusal))
+                    .toList();
+        }
+
+        @ParameterizedTest(name = "{0}: {1}")
+        @MethodSource("nonCanonicalPaths")
+        @DisplayName("Should refuse a non-canonical callback or logout path at the key's pointer, naming the key")
+        void shouldRefuseANonCanonicalPath(CallbackOrLogoutKey key, String path) {
+            List<ConfigError> refusals = refusalsAt(key, path, CANONICAL_REFUSAL);
+
+            assertEquals(1, refusals.size(), () -> "exactly one refusal at " + key.pointer + ", got: " + refusals);
+            ConfigError refusal = refusals.getFirst();
+            assertAll(path,
+                    () -> assertEquals("gateway.yaml", refusal.file()),
+                    () -> assertTrue(refusal.message().startsWith(key.key + " " + CANONICAL_REFUSAL),
+                            () -> "the refusal names the key and the canonical-form requirement: "
+                                    + refusal.message()),
+                    () -> assertFalse(refusal.message().contains(path),
+                            () -> "the canonical-form refusal echoes no configured value: " + refusal.message()));
+        }
+
+        @ParameterizedTest(name = "{0}")
+        @EnumSource(CallbackOrLogoutKey.class)
+        @DisplayName("Should admit a canonical callback or logout path (matched control)")
+        void shouldAdmitACanonicalPath(CallbackOrLogoutKey key) {
+            assertAll(key.key,
+                    () -> assertEquals(List.of(), refusalsAt(key, "/bff/logout", CANONICAL_REFUSAL)),
+                    () -> assertEquals(List.of(), refusalsAt(key, "/bff/logout", SHAPE_REFUSAL)));
+        }
+
+        @ParameterizedTest(name = "{0}")
+        @EnumSource(value = CallbackOrLogoutKey.class, names = {"LOGOUT_PATH", "BACKCHANNEL_PATH"})
+        @DisplayName("Should refuse a percent-encoded character in a path-valued logout key")
+        void shouldRefuseAPercentEncodedPathValuedKey(CallbackOrLogoutKey key) {
+            List<ConfigError> refusals = refusalsAt(key, "/bff/l%6fgout", CANONICAL_REFUSAL);
+
+            assertEquals(1, refusals.size(), () -> "exactly one refusal at " + key.pointer + ", got: " + refusals);
+            assertTrue(refusals.getFirst().message().contains("percent-encoded character"),
+                    () -> refusals.getFirst().message());
+        }
+
+        static Stream<Arguments> percentEncodedSeparatorsInAUriValuedKey() {
+            return Stream.of(CallbackOrLogoutKey.REDIRECT_URI, CallbackOrLogoutKey.POST_LOGOUT_REDIRECT_URI)
+                    .flatMap(key -> Stream.of("/bff%2Fcallback", "/bff%2fcallback", "/bff%5Ccallback")
+                            .map(path -> Arguments.of(key, path)));
+        }
+
+        /**
+         * The registry registers the decoded path ({@code /bff/callback}), but the browser sends the raw
+         * {@code /bff%2Fcallback}, which the canonical-path guard refuses before reserved dispatch — so the
+         * endpoint could never be reached. A raw path with an encoded separator is what the rule judges,
+         * and the canonical-form review refuses it.
+         */
+        @ParameterizedTest(name = "{0}: {1}")
+        @MethodSource("percentEncodedSeparatorsInAUriValuedKey")
+        @DisplayName("Should refuse a percent-encoded separator in the raw path of a URI-valued key")
+        void shouldRefuseAPercentEncodedSeparatorInAUriValuedKey(CallbackOrLogoutKey key, String path) {
+            List<ConfigError> refusals = refusalsAt(key, path, CANONICAL_REFUSAL);
+
+            assertEquals(1, refusals.size(), () -> "exactly one refusal at " + key.pointer + ", got: " + refusals);
+            String message = refusals.getFirst().message();
+            assertAll(path,
+                    () -> assertTrue(message.startsWith(key.key + " " + CANONICAL_REFUSAL), () -> message),
+                    () -> assertTrue(message.contains("percent-encoded '/' or '\\'"),
+                            () -> "the refusal names the encoded separator: " + message),
+                    () -> assertFalse(message.contains(path), () -> "echoes no configured value: " + message));
+        }
+
+        static Stream<Arguments> percentEncodedNonSeparatorsInAUriValuedKey() {
+            return Stream.of(CallbackOrLogoutKey.REDIRECT_URI, CallbackOrLogoutKey.POST_LOGOUT_REDIRECT_URI)
+                    .flatMap(key -> Stream.of("/bff/%7Euser/callback", "/bff/%41/callback", "/bff/%7euser/callback")
+                            .map(path -> Arguments.of(key, path)));
+        }
+
+        /**
+         * The edge's canonical-path guard refuses an encoded {@code /} or {@code \} and a {@code ;}, and
+         * nothing else of the raw path: a {@code %7E} is decoded once and the request reaches the
+         * endpoint the registry registered. The rule must not refuse what works; the matched control of
+         * the separator cases above.
+         */
+        @ParameterizedTest(name = "{0}: {1}")
+        @MethodSource("percentEncodedNonSeparatorsInAUriValuedKey")
+        @DisplayName("Should admit a non-separator escape whose decoded path is canonical in a URI-valued key")
+        void shouldAdmitAPercentEncodedNonSeparatorInAUriValuedKey(CallbackOrLogoutKey key, String path) {
+            assertEquals(List.of(), refusalsAt(key, path, CANONICAL_REFUSAL),
+                    () -> key.key + " " + path + " booted before the raw-path review and still must");
+        }
+
+        @Test
+        @DisplayName("Should admit the decoded spelling of a URI-valued key's path (matched control)")
+        void shouldAdmitTheDecodedSpellingOfAUriValuedKey() {
+            assertAll(
+                    () -> assertEquals(List.of(),
+                            refusalsAt(CallbackOrLogoutKey.REDIRECT_URI, "/bff/callback", CANONICAL_REFUSAL)),
+                    () -> assertEquals(List.of(),
+                            refusalsAt(CallbackOrLogoutKey.POST_LOGOUT_REDIRECT_URI, "/bff/callback",
+                                    CANONICAL_REFUSAL)));
+        }
+
+        @ParameterizedTest(name = "{0}")
+        @EnumSource(value = CallbackOrLogoutKey.class, names = {"LOGOUT_PATH", "BACKCHANNEL_PATH"})
+        @DisplayName("Should refuse a path-valued logout key that carries a query, as a shape refusal")
+        void shouldRefuseAQueryInAPathValuedKey(CallbackOrLogoutKey key) {
+            List<ConfigError> refusals = refusalsAt(key, "/bff/logout?x=1", SHAPE_REFUSAL);
+
+            assertEquals(1, refusals.size(), () -> "exactly one refusal at " + key.pointer + ", got: " + refusals);
+            assertTrue(refusals.getFirst().message().contains(QUERY_OR_FRAGMENT_REFUSAL),
+                    () -> refusals.getFirst().message());
+        }
+
+        static Stream<Arguments> declaredValuesRegisteringNoPath() {
+            return Stream.of(
+                    Arguments.of("/oidc/logout/path", "", SHAPE_REFUSAL,
+                            OidcConfig.Logout.builder().path("").build()),
+                    Arguments.of("/oidc/logout/path", "bff/logout", SHAPE_REFUSAL,
+                            OidcConfig.Logout.builder().path("bff/logout").build()),
+                    Arguments.of("/oidc/logout/backchannel_path", "", SHAPE_REFUSAL,
+                            OidcConfig.Logout.builder().backchannelPath("").build()),
+                    Arguments.of("/oidc/logout/backchannel_path", "bff/backchannel", SHAPE_REFUSAL,
+                            OidcConfig.Logout.builder().backchannelPath("bff/backchannel").build()),
+                    Arguments.of("/oidc/logout/post_logout_redirect_uri", "", LOGOUT_RETURN_REFUSAL,
+                            OidcConfig.Logout.builder().postLogoutRedirectUri("").build()),
+                    Arguments.of("/oidc/logout/post_logout_redirect_uri", "bff/logged-out", LOGOUT_RETURN_REFUSAL,
+                            OidcConfig.Logout.builder().postLogoutRedirectUri("bff/logged-out").build()));
+        }
+
+        /**
+         * A declared blank or relative value registers no path at the reserved-path registry, so it would
+         * boot with the endpoint silently unregistered; it is refused on the key's own pointer instead.
+         */
+        @ParameterizedTest(name = "{0} = ''{1}''")
+        @MethodSource("declaredValuesRegisteringNoPath")
+        @DisplayName("Should refuse a declared logout key that registers no path, on the key's own pointer")
+        void shouldRefuseADeclaredKeyThatRegistersNoPath(String pointer, String declared, String refusal,
+                OidcConfig.Logout logout) {
+            List<ConfigError> errors = validator.validate(
+                    validGateway().oidc(OidcConfig.builder().logout(logout).build()).build(), List.of(),
+                    topologyWith());
+
+            List<ConfigError> refusals = errors.stream()
+                    .filter(error -> pointer.equals(error.pointer()) && error.message().contains(refusal))
+                    .toList();
+            assertEquals(1, refusals.size(),
+                    () -> "exactly one refusal of '" + declared + "' at " + pointer + ", got: " + errors);
+            assertEquals("gateway.yaml", refusals.getFirst().file());
+        }
+
+        @Test
+        @DisplayName("Should refuse a relative post_logout_redirect_uri in fixed text that echoes no configured value")
+        void shouldRefuseARelativeLogoutReturnWithoutEchoingIt() {
+            String declared = "logged-out-" + Generators.letterStrings(6, 12).next();
+
+            List<ConfigError> errors = validator.validate(validGateway().oidc(OidcConfig.builder()
+                            .logout(OidcConfig.Logout.builder().postLogoutRedirectUri(declared).build()).build()).build(),
+                    List.of(), topologyWith());
+
+            ConfigError refusal = errors.stream()
+                    .filter(error -> "/oidc/logout/post_logout_redirect_uri".equals(error.pointer()))
+                    .findFirst().orElseThrow(() -> new AssertionError("a refusal is reported: " + errors));
+            assertFalse(refusal.message().contains(declared), refusal::message);
+        }
+
+        /**
+         * A declared {@code oidc.redirect_uri} that registers no callback path boots with the callback
+         * endpoint unregistered, so every session login would redirect to a callback the gateway never
+         * answers; it is refused on its own pointer in fixed text instead.
+         */
+        @ParameterizedTest(name = "redirect_uri = ''{0}''")
+        @ValueSource(strings = {ORIGIN, ORIGIN + "?x=1", "", "bff/callback", "https://gateway example.com/bff"})
+        @DisplayName("Should refuse a declared redirect_uri that registers no callback path, on its own pointer")
+        void shouldRefuseARedirectUriThatRegistersNoPath(String declared) {
+            List<ConfigError> errors = validator.validate(
+                    validGateway().oidc(OidcConfig.builder().redirectUri(declared).build()).build(), List.of(),
+                    topologyWith());
+
+            List<ConfigError> refusals = errors.stream()
+                    .filter(error -> "/oidc/redirect_uri".equals(error.pointer())
+                            && error.message().contains(CALLBACK_REFUSAL))
+                    .toList();
+            assertEquals(1, refusals.size(),
+                    () -> "exactly one refusal of '" + declared + "' at /oidc/redirect_uri, got: " + errors);
+            String message = refusals.getFirst().message();
+            assertAll(declared,
+                    () -> assertEquals("gateway.yaml", refusals.getFirst().file()),
+                    () -> assertTrue(message.startsWith("oidc.redirect_uri must be an absolute URI with a path"),
+                            () -> message),
+                    () -> assertTrue(declared.isEmpty() || !message.contains(declared),
+                            () -> "the refusal echoes no configured value: " + message));
+        }
+
+        @Test
+        @DisplayName("Should admit a redirect_uri with a canonical callback path (matched control)")
+        void shouldAdmitARedirectUriWithACallbackPath() {
+            List<ConfigError> errors = validator.validate(
+                    validGateway().oidc(OidcConfig.builder().redirectUri(ORIGIN + "/bff/callback").build()).build(),
+                    List.of(), topologyWith());
+
+            assertTrue(errors.stream().noneMatch(error -> "/oidc/redirect_uri".equals(error.pointer())),
+                    errors::toString);
+        }
+
+        @Test
+        @DisplayName("Should not judge an omitted redirect_uri (matched control)")
+        void shouldIgnoreAnOmittedRedirectUri() {
+            List<ConfigError> errors = validator.validate(
+                    validGateway().oidc(OidcConfig.builder().build()).build(), List.of(), topologyWith());
+
+            assertTrue(errors.stream().noneMatch(error -> error.message().contains(CALLBACK_REFUSAL)),
+                    errors::toString);
+        }
+
+        @Test
+        @DisplayName("Should not refuse an omitted logout key (matched control)")
+        void shouldIgnoreAnOmittedKey() {
+            List<ConfigError> errors = validator.validate(
+                    validGateway().oidc(OidcConfig.builder().logout(OidcConfig.Logout.builder().build()).build())
+                            .build(),
+                    List.of(), topologyWith());
+
+            assertTrue(errors.stream().noneMatch(error -> error.pointer().startsWith("/oidc/logout/")),
+                    errors::toString);
+        }
+    }
+
+    /**
+     * No two reserved OIDC endpoints may resolve to one path. The registry keeps the first
+     * registration in {@link ReservedPathRegistry.ReservedEndpoint} order and would drop the later
+     * endpoint without a diagnostic, so the rule refuses the collision on the losing key's pointer,
+     * naming both keys. Each row places the two keys in a different pair of blocks, so the refusal is
+     * not tied to one block.
+     */
+    @Nested
+    @DisplayName("Reserved OIDC paths must be distinct")
+    class ReservedPathsDistinct {
+
+        private static final String ORIGIN = "https://gateway.example.com";
+        private static final String SHARED = "/auth/shared";
+        private static final String COLLISION_REFUSAL = "resolve to the same gateway path";
+
+        private List<ConfigError> collisionRefusals(OidcConfig oidc) {
+            return validator.validate(validGateway().oidc(oidc).build(), List.of(), topologyWith()).stream()
+                    .filter(error -> error.message().contains(COLLISION_REFUSAL))
+                    .toList();
+        }
+
+        private static void assertSingleCollision(List<ConfigError> refusals, String pointer, String loserKey,
+                String winnerKey) {
+            assertEquals(1, refusals.size(), () -> "exactly one collision refusal, got: " + refusals);
+            ConfigError refusal = refusals.getFirst();
+            assertAll(pointer,
+                    () -> assertEquals("gateway.yaml", refusal.file()),
+                    () -> assertEquals(pointer, refusal.pointer()),
+                    () -> assertTrue(refusal.message().startsWith(loserKey + " and " + winnerKey + " "),
+                            () -> "the refusal names the losing key first and the winning key second: "
+                                    + refusal.message()),
+                    () -> assertFalse(refusal.message().contains(SHARED),
+                            () -> "the refusal echoes no configured value: " + refusal.message()));
+        }
+
+        @Test
+        @DisplayName("Should refuse a logout path equal to the callback path, on the logout pointer")
+        void shouldRefuseLogoutEqualToCallback() {
+            OidcConfig oidc = OidcConfig.builder().redirectUri(ORIGIN + SHARED)
+                    .logout(OidcConfig.Logout.builder().path(SHARED).build()).build();
+
+            assertSingleCollision(collisionRefusals(oidc), "/oidc/logout/path", "oidc.logout.path",
+                    "oidc.redirect_uri");
+        }
+
+        @Test
+        @DisplayName("Should refuse a logout return path equal to the logout path, on the return pointer")
+        void shouldRefuseLogoutReturnEqualToLogout() {
+            OidcConfig oidc = OidcConfig.builder()
+                    .logout(OidcConfig.Logout.builder().path(SHARED).postLogoutRedirectUri(ORIGIN + SHARED).build())
+                    .build();
+
+            assertSingleCollision(collisionRefusals(oidc), "/oidc/logout/post_logout_redirect_uri",
+                    "oidc.logout.post_logout_redirect_uri", "oidc.logout.path");
+        }
+
+        @Test
+        @DisplayName("Should refuse a user_info path equal to the back-channel logout path, on the user_info pointer")
+        void shouldRefuseUserInfoEqualToBackchannel() {
+            OidcConfig oidc = OidcConfig.builder()
+                    .logout(OidcConfig.Logout.builder().backchannelPath(SHARED).build())
+                    .userInfo(OidcConfig.UserInfo.builder().path(SHARED).build()).build();
+
+            assertSingleCollision(collisionRefusals(oidc), "/oidc/user_info/path", "oidc.user_info.path",
+                    "oidc.logout.backchannel_path");
+        }
+
+        @Test
+        @DisplayName("Should refuse a step_up path equal to the login path, on the step_up pointer")
+        void shouldRefuseStepUpEqualToLogin() {
+            OidcConfig oidc = OidcConfig.builder()
+                    .login(OidcConfig.Login.builder().path(SHARED).build())
+                    .stepUp(OidcConfig.StepUp.builder().path(SHARED).build()).build();
+
+            assertSingleCollision(collisionRefusals(oidc), "/oidc/step_up/path", "oidc.step_up.path",
+                    "oidc.login.path");
+        }
+
+        @Test
+        @DisplayName("Should admit seven distinct reserved paths beside the default client JWKS path (matched control)")
+        void shouldAdmitDistinctPaths() {
+            OidcConfig oidc = OidcConfig.builder()
+                    .redirectUri(ORIGIN + "/auth/callback")
+                    .logout(OidcConfig.Logout.builder()
+                            .path("/auth/logout")
+                            .postLogoutRedirectUri(ORIGIN + "/auth/logout/return")
+                            .backchannelPath("/auth/backchannel")
+                            .build())
+                    .userInfo(OidcConfig.UserInfo.builder().path("/auth/userinfo").build())
+                    .login(OidcConfig.Login.builder().path("/auth/login").build())
+                    .stepUp(OidcConfig.StepUp.builder().path("/auth/step-up").build())
+                    .build();
+
+            assertEquals(List.of(), collisionRefusals(oidc));
+        }
+
+        @Test
+        @DisplayName("Should leave a collision the client JWKS path loses to the client JWKS rule, reported once")
+        void shouldReportAClientJwksCollisionOnce() {
+            OidcConfig oidc = OidcConfig.builder()
+                    .logout(OidcConfig.Logout.builder().path("/bff/jwks").build()).build();
+
+            List<ConfigError> errors = validator.validate(validGateway().oidc(oidc).build(), List.of(),
+                    topologyWith());
+
+            assertAll(
+                    () -> assertEquals(1, errors.size(), () -> "one collision, one refusal, got: " + errors),
+                    () -> assertEquals("/oidc/client_authentication/jwks_path", errors.getFirst().pointer()));
         }
     }
 }

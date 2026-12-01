@@ -46,6 +46,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -93,6 +94,12 @@ class PendingAuthorizationStoreTest {
         return PendingAuthorizationRecord.create(flow(), "/app", REQUESTED_SCOPES, quotaKey, createdAt);
     }
 
+    /** Consumes {@code pending} for its own flow's state — the callback the browser of that flow sends. */
+    private static Optional<PendingAuthorizationRecord> consumeOwn(InMemoryPendingAuthorizationStore store,
+            PendingAuthorizationRecord pending, Instant now) {
+        return store.consume(pending.id(), pending.flowContext().state(), now);
+    }
+
     /** Stores {@code count} records of {@code quotaKey} created and stored at {@code now}, oldest first. */
     private static List<PendingAuthorizationRecord> storeFrom(InMemoryPendingAuthorizationStore store,
             String quotaKey, int count, Instant now) {
@@ -116,12 +123,32 @@ class PendingAuthorizationStoreTest {
             PendingAuthorizationRecord stored = pendingRecord("/app", T0);
             store.store(stored, T0);
 
-            Optional<PendingAuthorizationRecord> first = store.consume(stored.id(), T0);
-            Optional<PendingAuthorizationRecord> second = store.consume(stored.id(), T0);
+            Optional<PendingAuthorizationRecord> first = consumeOwn(store, stored, T0);
+            Optional<PendingAuthorizationRecord> second = consumeOwn(store, stored, T0);
 
             assertTrue(first.isPresent(), "the first consumption resolves the record");
             assertEquals(stored.id(), first.get().id());
             assertTrue(second.isEmpty(), "single-use: the second consumption is refused");
+        }
+
+        @Test
+        @DisplayName("Should consume a record only for its own state, leaving it untouched for another flow's state")
+        void shouldConsumeOnlyForTheRecordsOwnState() {
+            InMemoryPendingAuthorizationStore store = newStore(16);
+            PendingAuthorizationRecord stored = pendingRecord("/app", T0);
+            PendingAuthorizationRecord other = pendingRecord("/other", T0);
+            store.store(stored, T0);
+            store.store(other, T0);
+
+            Optional<PendingAuthorizationRecord> foreign = store.consume(stored.id(), other.flowContext().state(), T0);
+            Optional<PendingAuthorizationRecord> own = store.consume(stored.id(), stored.flowContext().state(), T0);
+
+            assertTrue(foreign.isEmpty(), "another flow's state selects nothing under this id");
+            assertTrue(own.isPresent(), "the mismatched attempt consumed nothing, so the record is still there");
+            assertEquals(stored.id(), own.get().id());
+            assertTrue(store.consume(other.id(), other.flowContext().state(), T0).isPresent(),
+                    "the flow whose state was presented is untouched as well");
+            assertEquals(0, store.size());
         }
 
         @Test
@@ -132,7 +159,7 @@ class PendingAuthorizationStoreTest {
             store.store(stored, T0);
 
             Instant afterTtl = T0.plus(PendingAuthorizationRecord.FIXED_TTL).plusSeconds(1);
-            assertTrue(store.consume(stored.id(), afterTtl).isEmpty(), "an expired record is refused");
+            assertTrue(consumeOwn(store, stored, afterTtl).isEmpty(), "an expired record is refused");
         }
 
         @Test
@@ -142,7 +169,7 @@ class PendingAuthorizationStoreTest {
             PendingAuthorizationRecord stored = pendingRecord("/app", T0);
             store.store(stored, T0);
 
-            assertTrue(store.consume(stored.id(), T0.plusSeconds(1)).isPresent());
+            assertTrue(consumeOwn(store, stored, T0.plusSeconds(1)).isPresent());
         }
 
         @Test
@@ -160,7 +187,7 @@ class PendingAuthorizationStoreTest {
         @DisplayName("Should return empty for an unknown record id")
         void shouldReturnEmptyForUnknownId() {
             InMemoryPendingAuthorizationStore store = newStore(4);
-            assertTrue(store.consume("nonexistent", T0).isEmpty());
+            assertTrue(store.consume("nonexistent", "any-state", T0).isEmpty());
         }
 
         @Test
@@ -193,9 +220,9 @@ class PendingAuthorizationStoreTest {
 
             assertEquals(PER_SOURCE + 1, store.size(),
                     "the flooding source holds only its own share; the store never grows past it");
-            assertTrue(store.consume(victim.id(), T0).isPresent(),
+            assertTrue(consumeOwn(store, victim, T0).isPresent(),
                     "the other source's live record survives a flood three times the global bound");
-            assertTrue(store.consume(flood.getLast().id(), T0).isPresent(), "the newest flood record is kept");
+            assertTrue(consumeOwn(store, flood.getLast(), T0).isPresent(), "the newest flood record is kept");
         }
 
         @Test
@@ -216,8 +243,8 @@ class PendingAuthorizationStoreTest {
             store.store(incoming, T0);
 
             assertEquals(2, store.size(), "both expired records are gone, not only the one a single slot needs");
-            assertTrue(store.consume(live.id(), T0).isPresent(), "the live record is never evicted");
-            assertTrue(store.consume(incoming.id(), T0).isPresent());
+            assertTrue(consumeOwn(store, live, T0).isPresent(), "the live record is never evicted");
+            assertTrue(consumeOwn(store, incoming, T0).isPresent());
         }
 
         @Test
@@ -238,9 +265,9 @@ class PendingAuthorizationStoreTest {
                     "the expired record frees its place although a live record was stored before it");
 
             assertEquals(2, store.size(), "the expired record was purged and the net-new record admitted");
-            assertTrue(store.consume(older.id(), olderExpired).isEmpty(), "the expired record is gone");
-            assertTrue(store.consume(younger.id(), olderExpired).isPresent(), "the live record is never evicted");
-            assertTrue(store.consume(incoming.id(), olderExpired).isPresent());
+            assertTrue(consumeOwn(store, older, olderExpired).isEmpty(), "the expired record is gone");
+            assertTrue(consumeOwn(store, younger, olderExpired).isPresent(), "the live record is never evicted");
+            assertTrue(consumeOwn(store, incoming, olderExpired).isPresent());
         }
 
         @Test
@@ -269,11 +296,11 @@ class PendingAuthorizationStoreTest {
 
             assertEquals(PER_SOURCE + 2, store.size(),
                     "the re-stored id is held once, and source A holds exactly its quota beside it");
-            assertTrue(store.consume(reused.id(), earlierExpired).isPresent(),
+            assertTrue(consumeOwn(store, reused, earlierExpired).isPresent(),
                     "the live re-stored record survives both the purge and source A filling its quota");
-            assertTrue(store.consume(fromA.getFirst().id(), earlierExpired).isPresent(),
+            assertTrue(consumeOwn(store, fromA.getFirst(), earlierExpired).isPresent(),
                     "the replaced record no longer counts against source A, so A evicted none of its own");
-            assertTrue(store.consume(incoming.id(), earlierExpired).isPresent());
+            assertTrue(consumeOwn(store, incoming, earlierExpired).isPresent());
         }
 
         @Test
@@ -294,10 +321,10 @@ class PendingAuthorizationStoreTest {
             assertEquals(503, thrown.getEventType().httpStatus());
             assertEquals(3, store.size(), "nothing was evicted to make room");
             assertAll("every live record survives the refusal",
-                    () -> assertTrue(store.consume(fromA.id(), T0).isPresent()),
-                    () -> assertTrue(store.consume(fromB.id(), T0).isPresent()),
-                    () -> assertTrue(store.consume(fromC.id(), T0).isPresent()),
-                    () -> assertTrue(store.consume(refused.id(), T0).isEmpty(), "the refused record is not stored"));
+                    () -> assertTrue(consumeOwn(store, fromA, T0).isPresent()),
+                    () -> assertTrue(consumeOwn(store, fromB, T0).isPresent()),
+                    () -> assertTrue(consumeOwn(store, fromC, T0).isPresent()),
+                    () -> assertTrue(consumeOwn(store, refused, T0).isEmpty(), "the refused record is not stored"));
         }
 
         @Test
@@ -312,10 +339,10 @@ class PendingAuthorizationStoreTest {
             store.store(overQuota, T0);
 
             assertEquals(PER_SOURCE + 1, store.size(), "the over-quota record caused no net growth");
-            assertTrue(store.consume(own.getFirst().id(), T0).isEmpty(), "the source's own oldest record was evicted");
-            assertTrue(store.consume(own.get(1).id(), T0).isPresent(), "only the single oldest record was evicted");
-            assertTrue(store.consume(overQuota.id(), T0).isPresent());
-            assertTrue(store.consume(other.id(), T0).isPresent(), "the other source's record is untouched");
+            assertTrue(consumeOwn(store, own.getFirst(), T0).isEmpty(), "the source's own oldest record was evicted");
+            assertTrue(consumeOwn(store, own.get(1), T0).isPresent(), "only the single oldest record was evicted");
+            assertTrue(consumeOwn(store, overQuota, T0).isPresent());
+            assertTrue(consumeOwn(store, other, T0).isPresent(), "the other source's record is untouched");
         }
 
         @Test
@@ -331,9 +358,9 @@ class PendingAuthorizationStoreTest {
                     "a source at its quota displaces its own record, so saturation does not refuse it");
 
             assertEquals(PER_SOURCE + 1, store.size());
-            assertTrue(store.consume(other.id(), T0).isPresent(), "the other source's record is not evicted");
-            assertTrue(store.consume(own.getFirst().id(), T0).isEmpty(), "the source's own oldest made room");
-            assertTrue(store.consume(replacing.id(), T0).isPresent());
+            assertTrue(consumeOwn(store, other, T0).isPresent(), "the other source's record is not evicted");
+            assertTrue(consumeOwn(store, own.getFirst(), T0).isEmpty(), "the source's own oldest made room");
+            assertTrue(consumeOwn(store, replacing, T0).isPresent());
         }
 
         @Test
@@ -343,7 +370,7 @@ class PendingAuthorizationStoreTest {
             PendingAuthorizationRecord other = pendingFrom(SOURCE_B, T0);
             store.store(other, T0);
             List<PendingAuthorizationRecord> own = storeFrom(store, SOURCE_A, PER_SOURCE, T0);
-            assertTrue(store.consume(own.get(PER_SOURCE / 2).id(), T0).isPresent(), "precondition: one slot freed");
+            assertTrue(consumeOwn(store, own.get(PER_SOURCE / 2), T0).isPresent(), "precondition: one slot freed");
             PendingAuthorizationRecord intoFreedSlot = pendingFrom(SOURCE_A, T0);
             PendingAuthorizationRecord overQuota = pendingFrom(SOURCE_A, T0);
 
@@ -352,13 +379,13 @@ class PendingAuthorizationStoreTest {
             store.store(overQuota, T0);
 
             assertTrue(oldestKeptAfterFreedSlot, "the record filling the freed slot evicted nothing");
-            assertTrue(store.consume(other.id(), T0).isPresent(),
+            assertTrue(consumeOwn(store, other, T0).isPresent(),
                     "with the slot released the source evicts its own oldest, never the other source's record");
-            assertTrue(store.consume(own.getFirst().id(), T0).isEmpty(),
+            assertTrue(consumeOwn(store, own.getFirst(), T0).isEmpty(),
                     "the second record over the freed slot displaced the source's own oldest");
-            assertTrue(store.consume(own.get(1).id(), T0).isPresent(), "only one own record was displaced");
-            assertTrue(store.consume(intoFreedSlot.id(), T0).isPresent());
-            assertTrue(store.consume(overQuota.id(), T0).isPresent());
+            assertTrue(consumeOwn(store, own.get(1), T0).isPresent(), "only one own record was displaced");
+            assertTrue(consumeOwn(store, intoFreedSlot, T0).isPresent());
+            assertTrue(consumeOwn(store, overQuota, T0).isPresent());
         }
 
         @Test
@@ -371,12 +398,12 @@ class PendingAuthorizationStoreTest {
             GatewayException thrown = assertThrows(GatewayException.class, () -> store.store(refused, T0));
             assertEquals(EventType.PENDING_AUTHORIZATION_SATURATED, thrown.getEventType(),
                     "precondition: the store is saturated");
-            store.consume(first.id(), T0);
+            consumeOwn(store, first, T0);
             PendingAuthorizationRecord retried = pendingFrom(SOURCE_B, T0);
 
             store.store(retried, T0);
 
-            assertTrue(store.consume(retried.id(), T0).isPresent(), "the retry is admitted into the freed capacity");
+            assertTrue(consumeOwn(store, retried, T0).isPresent(), "the retry is admitted into the freed capacity");
         }
     }
 
@@ -413,7 +440,7 @@ class PendingAuthorizationStoreTest {
             int firstEpisode = saturationWarnings().size();
             long debugRefusals = storeRecords().stream().filter(captured -> Level.FINE.equals(captured.getLevel()))
                     .count();
-            store.consume(held.id(), T0);
+            consumeOwn(store, held, T0);
             store.store(pendingFrom(SOURCE_C, T0), T0);
             PendingAuthorizationRecord nextEpisode = pendingFrom(SOURCE_B, T0);
             assertThrows(GatewayException.class, () -> store.store(nextEpisode, T0));
@@ -433,22 +460,22 @@ class PendingAuthorizationStoreTest {
             assertThrows(GatewayException.class, () -> store.store(firstRefused, T0));
             int afterFirstRefusal = saturationWarnings().size();
 
-            store.consume(held.removeFirst().id(), T0);
+            consumeOwn(store, held.removeFirst(), T0);
             held.addAll(storeFrom(store, SOURCE_A, 1, T0));
             PendingAuthorizationRecord refusedAfterOneFreedSlot = pendingFrom(SOURCE_B, T0);
             assertThrows(GatewayException.class, () -> store.store(refusedAfterOneFreedSlot, T0));
             int afterOneFreedSlot = saturationWarnings().size();
 
-            store.consume(held.removeFirst().id(), T0);
-            store.consume(held.removeFirst().id(), T0);
+            consumeOwn(store, held.removeFirst(), T0);
+            consumeOwn(store, held.removeFirst(), T0);
             held.addAll(storeFrom(store, SOURCE_A, 2, T0));
             PendingAuthorizationRecord refusedAfterDrainToHalf = pendingFrom(SOURCE_B, T0);
             assertThrows(GatewayException.class, () -> store.store(refusedAfterDrainToHalf, T0));
             int afterDrainToHalf = saturationWarnings().size();
 
-            store.consume(held.removeFirst().id(), T0);
-            store.consume(held.removeFirst().id(), T0);
-            store.consume(held.removeFirst().id(), T0);
+            consumeOwn(store, held.removeFirst(), T0);
+            consumeOwn(store, held.removeFirst(), T0);
+            consumeOwn(store, held.removeFirst(), T0);
             storeFrom(store, SOURCE_A, 3, T0);
             PendingAuthorizationRecord refusedAfterDrainBelowHalf = pendingFrom(SOURCE_B, T0);
             assertThrows(GatewayException.class, () -> store.store(refusedAfterDrainBelowHalf, T0));
@@ -535,7 +562,7 @@ class PendingAuthorizationStoreTest {
         private void consumeDownTo(InMemoryPendingAuthorizationStore store, List<PendingAuthorizationRecord> held,
                 int remaining) {
             while (held.size() > remaining) {
-                assertTrue(store.consume(held.removeFirst().id(), T0).isPresent(), "precondition: the record is live");
+                assertTrue(consumeOwn(store, held.removeFirst(), T0).isPresent(), "precondition: the record is live");
             }
         }
 
@@ -655,11 +682,11 @@ class PendingAuthorizationStoreTest {
             store.store(stored, T0);
 
             // A different browser presents a valid 'state' but carries no binding cookie.
-            Optional<String> recordId = codec.readRecordId(null);
-            assertTrue(recordId.isEmpty(), "no binding cookie -> no record id -> the callback resolves no record");
+            assertTrue(codec.readBindings(null).isEmpty(),
+                    "no binding cookie -> no record id -> the callback resolves no record");
 
             // The record is untouched — only the originating browser can consume it.
-            assertTrue(store.consume(stored.id(), T0).isPresent(),
+            assertTrue(consumeOwn(store, stored, T0).isPresent(),
                     "the cookie-less cross-browser callback never consumed the record");
         }
 
@@ -671,11 +698,11 @@ class PendingAuthorizationStoreTest {
             PendingAuthorizationRecord stored = pendingRecord("/app", T0);
             store.store(stored, T0);
 
-            String cookieHeader = codec.toSetCookieHeader(stored.id()).split(";", 2)[0];
-            Optional<String> recordId = codec.readRecordId(cookieHeader);
+            String cookieHeader = codec.toSetCookieHeader(stored.id(), null).split(";", 2)[0];
+            List<BindingCookieCodec.Binding> bindings = codec.readBindings(cookieHeader);
 
-            assertTrue(recordId.isPresent());
-            assertTrue(store.consume(recordId.get(), T0).isPresent(),
+            assertEquals(1, bindings.size());
+            assertTrue(store.consume(bindings.getFirst().recordId(), stored.flowContext().state(), T0).isPresent(),
                     "the originating browser's binding cookie resolves the record");
         }
     }
@@ -714,7 +741,7 @@ class PendingAuthorizationStoreTest {
             PendingAuthorizationRecord stored = pendingRecord("/app", T0);
             store.store(stored, T0);
 
-            PendingAuthorizationRecord consumed = store.consume(stored.id(), T0).orElseThrow();
+            PendingAuthorizationRecord consumed = consumeOwn(store, stored, T0).orElseThrow();
 
             assertEquals(Set.copyOf(REQUESTED_SCOPES), consumed.requestedScopes(),
                     "the callback reads the requested set back as its fallback for the session's active scopes");
@@ -801,7 +828,9 @@ class PendingAuthorizationStoreTest {
             PendingAuthorizationRecord login = PendingAuthorizationRecord.create(flow, "/app", REQUESTED_SCOPES,
                     SOURCE_B, T0);
             PendingAuthorizationRecord widening = PendingAuthorizationRecord.createWidening(flow(), "/orders",
-                    REQUESTED_SCOPES, "user-sub-1", Widening.Attempt.SILENT, SOURCE_C, T0);
+                    REQUESTED_SCOPES, new Widening("user-sub-1", Widening.Attempt.SILENT, Widening.Landing.OPENER,
+                            Widening.Purpose.SCOPE),
+                    SOURCE_C, T0);
 
             String rendered = login.toString();
             String renderedWidening = widening.toString();
@@ -833,53 +862,94 @@ class PendingAuthorizationStoreTest {
 
         private static final String SUBJECT = "user-sub-1";
 
-        @Test
-        @DisplayName("Should round-trip a widening record through the store with its subject and attempt")
-        void shouldRoundTripWideningRecord() {
+        private static Widening widening(Widening.Attempt attempt) {
+            return new Widening(SUBJECT, attempt, Widening.Landing.NAVIGATION, Widening.Purpose.SCOPE);
+        }
+
+        @ParameterizedTest(name = "landing {0}, purpose {1} round-trips through the store")
+        @CsvSource({"NAVIGATION, SCOPE", "OPENER, SCOPE", "OPENER, AUTHENTICATION"})
+        @DisplayName("Should round-trip a widening record through the store with its subject, attempt, landing and purpose")
+        void shouldRoundTripWideningRecord(Widening.Landing landing, Widening.Purpose purpose) {
             InMemoryPendingAuthorizationStore store = newStore(4);
             FlowContext flow = flow();
+            Widening marker = new Widening(SUBJECT, Widening.Attempt.SILENT, landing, purpose);
             PendingAuthorizationRecord stored = PendingAuthorizationRecord.createWidening(flow, "/orders",
-                    REQUESTED_SCOPES, SUBJECT, Widening.Attempt.SILENT, SOURCE_C, T0);
+                    REQUESTED_SCOPES, marker, SOURCE_C, T0);
             store.store(stored, T0);
 
-            PendingAuthorizationRecord consumed = store.consume(stored.id(), T0.plusSeconds(1)).orElseThrow();
+            PendingAuthorizationRecord consumed = consumeOwn(store, stored, T0.plusSeconds(1)).orElseThrow();
 
-            assertEquals(new Widening(SUBJECT, Widening.Attempt.SILENT), consumed.widening(),
-                    "the callback reads the live identity and the attempt back");
+            assertEquals(marker, consumed.widening(),
+                    "the callback reads the live identity, the attempt, the landing and the purpose back");
             assertSame(flow, consumed.flowContext());
             assertEquals("/orders", consumed.returnUrl());
             assertEquals(Set.copyOf(REQUESTED_SCOPES), consumed.requestedScopes());
             assertEquals(SOURCE_C, consumed.quotaKey(), "a widening record is counted under its requester too");
             assertEquals(PendingAuthorizationRecord.FIXED_TTL, consumed.ttl(),
                     "a widening record expires as fast as a login record");
-            assertTrue(store.consume(stored.id(), T0).isEmpty(), "a widening record is single-use too");
+            assertTrue(consumeOwn(store, stored, T0).isEmpty(), "a widening record is single-use too");
         }
 
         @Test
         @DisplayName("Should record the interactive attempt and a fresh id per widening record")
         void shouldRecordInteractiveAttempt() {
             PendingAuthorizationRecord silent = PendingAuthorizationRecord.createWidening(flow(), "/orders",
-                    REQUESTED_SCOPES, SUBJECT, Widening.Attempt.SILENT, SOURCE_A, T0);
+                    REQUESTED_SCOPES, widening(Widening.Attempt.SILENT), SOURCE_A, T0);
             PendingAuthorizationRecord interactive = PendingAuthorizationRecord.createWidening(flow(), "/orders",
-                    REQUESTED_SCOPES, SUBJECT, Widening.Attempt.INTERACTIVE, SOURCE_A, T0);
+                    REQUESTED_SCOPES, widening(Widening.Attempt.INTERACTIVE), SOURCE_A, T0);
 
             assertEquals(Widening.Attempt.INTERACTIVE, interactive.widening().attempt());
             assertNotEquals(silent.id(), interactive.id());
         }
 
         @Test
-        @DisplayName("Should reject a widening marker without a subject or an attempt")
+        @DisplayName("Should reject a widening marker without a subject, an attempt, a landing or a purpose")
         void shouldRejectIncompleteWidening() {
             FlowContext flow = flow();
+            Widening complete = widening(Widening.Attempt.SILENT);
 
-            assertThrows(NullPointerException.class, () -> new Widening(null, Widening.Attempt.SILENT));
-            assertThrows(NullPointerException.class, () -> new Widening(SUBJECT, null));
+            assertThrows(NullPointerException.class, () -> new Widening(null, Widening.Attempt.SILENT,
+                    Widening.Landing.NAVIGATION, Widening.Purpose.SCOPE));
+            assertThrows(NullPointerException.class,
+                    () -> new Widening(SUBJECT, null, Widening.Landing.NAVIGATION, Widening.Purpose.SCOPE));
+            assertThrows(NullPointerException.class,
+                    () -> new Widening(SUBJECT, Widening.Attempt.SILENT, null, Widening.Purpose.SCOPE));
+            assertThrows(NullPointerException.class,
+                    () -> new Widening(SUBJECT, Widening.Attempt.SILENT, Widening.Landing.NAVIGATION, null));
             assertThrows(NullPointerException.class, () -> PendingAuthorizationRecord.createWidening(flow,
-                    "/orders", REQUESTED_SCOPES, null, Widening.Attempt.SILENT, SOURCE_A, T0));
+                    "/orders", REQUESTED_SCOPES, null, SOURCE_A, T0));
             assertThrows(NullPointerException.class, () -> PendingAuthorizationRecord.createWidening(flow,
-                    "/orders", null, SUBJECT, Widening.Attempt.SILENT, SOURCE_A, T0));
+                    "/orders", null, complete, SOURCE_A, T0));
             assertThrows(NullPointerException.class, () -> PendingAuthorizationRecord.createWidening(flow,
-                    "/orders", REQUESTED_SCOPES, SUBJECT, Widening.Attempt.SILENT, null, T0));
+                    "/orders", REQUESTED_SCOPES, complete, null, T0));
+        }
+
+        @Test
+        @DisplayName("Should count a step-up widening record against the per-source cap of 256 like a login")
+        void shouldCountAStepUpWideningAgainstThePerSourceCap() {
+            int cap = InMemoryPendingAuthorizationStore.MAX_PENDING_PER_SOURCE;
+            InMemoryPendingAuthorizationStore store = new InMemoryPendingAuthorizationStore(cap * 2, _ -> {
+            });
+            PendingAuthorizationRecord stepUp = PendingAuthorizationRecord.createWidening(flow(), "/",
+                    REQUESTED_SCOPES, new Widening(SUBJECT, Widening.Attempt.INTERACTIVE, Widening.Landing.OPENER,
+                            Widening.Purpose.AUTHENTICATION),
+                    SOURCE_A, T0);
+            store.store(stepUp, T0);
+            for (int i = 1; i < cap; i++) {
+                store.store(PendingAuthorizationRecord.create(flow(), "/app", REQUESTED_SCOPES, SOURCE_A, T0), T0);
+            }
+            assertEquals(cap, store.size(), "precondition: the step-up record and the logins fill the source's share");
+            PendingAuthorizationRecord oneTooMany = PendingAuthorizationRecord.create(flow(), "/app",
+                    REQUESTED_SCOPES, SOURCE_A, T0);
+
+            store.store(oneTooMany, T0);
+
+            assertAll("the step-up record is the source's oldest, so the source's next record evicts it",
+                    () -> assertEquals(cap, store.size(), "one source never holds more than its share"),
+                    () -> assertTrue(consumeOwn(store, stepUp, T0).isEmpty(),
+                            "the step-up record was counted under its source and evicted as its oldest"),
+                    () -> assertTrue(consumeOwn(store, oneTooMany, T0).isPresent(),
+                            "the newest record of the source is admitted"));
         }
     }
 

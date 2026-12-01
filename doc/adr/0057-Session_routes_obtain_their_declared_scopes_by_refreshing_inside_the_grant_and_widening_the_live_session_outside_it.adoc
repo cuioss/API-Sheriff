@@ -127,7 +127,10 @@ Request `A ∪ missing` on every miss and treat a failure as "outside the grant"
 
 `StepUpCoordinator` already re-drives an authorization request for a live session.
 
-*Rejected because* it is the `acr` leg. It builds its request from the static `oidc.scopes` through the engine's step-up handler, and its re-drive lands as a new session. A widening needs a per-request scope set and a merge into its starting session, which is the login re-drive's shape with a different landing. The two legs stay separate.
+*Rejected because* it is the `acr` leg. It builds its request from the static `oidc.scopes` through the engine's step-up handler. A widening needs a per-request scope set, which is the login re-drive's shape with a different landing. The two legs stay separate.
+
+The `acr` leg is reached only from the upstream-signalled step-up of
+link:0086-Upstream-signalled_step-up_refreshes_and_replays_a_bodyless_request_once_and_answers_every_other_challenge_with_a_browser_step-up_that_merges_into_the_live_session.adoc[ADR-0086], which answers an upstream's RFC 9470 challenge. Its re-drive record is a widening record of the live session, so a successful `acr` step-up merges into the session it started from, under the same subject check as a widening, instead of landing as a new session. The mechanisms stay separate: this record's leg is driven by the route's boot-declared scopes, ADR-0086's by what the upstream answers.
 
 === Let `S` only ever grow
 
@@ -188,6 +191,7 @@ The rejected alternatives leave the decision to someone else, learn what the use
 * link:0046-Refresh_failures_are_disposed_by_the_engines_failure_kind_and_refresh-token_reuse_detection_is_the_identity_providers_job.adoc[ADR-0046]: the refusal dispositions the scope-driven refresh leg keeps
 * link:0083-Per-request_OIDC_scope_is_named_per_call_on_one_engine_flow.adoc[ADR-0083]: the per-call scope seam the refresh and the widening ride on
 * link:0018-BFF_session_mode_is_one_SessionBinding_seam_behind_a_fixed_reserved-path_and_CSRF_model.adoc[ADR-0018]: the `SessionBinding` seam and the reserved-path model the step-up path joins
+* link:0086-Upstream-signalled_step-up_refreshes_and_replays_a_bodyless_request_once_and_answers_every_other_challenge_with_a_browser_step-up_that_merges_into_the_live_session.adoc[ADR-0086]: the upstream-signalled step-up leg, a separate mechanism that answers an upstream's own challenge, shares the step-up path and merges the RFC 9470 leg into the live session
 * link:../security-threat-model.adoc#bff-15[Threat model BFF-15] (scope over-request, under-check and session-wide scope growth) and link:../security-threat-model.adoc#bff-16[BFF-16] (authentication-branch downgrade)
 * `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/bff/runtime/SessionAuthenticationStage.java`: the comparison, the refresh and widening seams, and the `403` problem members
 * `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/bff/refresh/TokenRefreshCoordinator.java`: the scope-driven refresh leg

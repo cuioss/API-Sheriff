@@ -23,6 +23,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 
 import de.cuioss.sheriff.gateway.bff.cookie.SealedSessionCookieCodec;
@@ -96,9 +97,12 @@ public class OidcSessionRules {
      */
     private static final String HOST_COOKIE_PREFIX = "__Host-";
 
-    /** The gateway-owned cookie names a configured session cookie name must never collide with. */
-    private static final List<String> GATEWAY_OWNED_COOKIE_NAMES = List.of(
-            BindingCookieCodec.COOKIE_NAME, RpInitiatedLogout.LOGOUT_STATE_COOKIE_NAME);
+    /**
+     * The gateway-owned cookie names a configured session cookie name must never collide with: every
+     * browser-binding slot and the logout-state cookie.
+     */
+    private static final List<String> GATEWAY_OWNED_COOKIE_NAMES = Stream.concat(
+            BindingCookieCodec.COOKIE_NAMES.stream(), Stream.of(RpInitiatedLogout.LOGOUT_STATE_COOKIE_NAME)).toList();
 
     /**
      * A non-empty RFC 9110 {@code token} matched against the WHOLE configured session cookie name

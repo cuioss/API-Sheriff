@@ -39,7 +39,9 @@ import org.jspecify.annotations.Nullable;
  * context as a single-use {@link PendingAuthorizationRecord}, sets the short-lived {@code __Host-}
  * browser-binding cookie carrying the record id, and redirects the browser to the IdP. The binding
  * cookie ties the in-flight login to this browser so the later callback cannot be replayed in
- * another (the pre-session analogue of the session cookie).
+ * another (the pre-session analogue of the session cookie). It is set in a binding slot the start
+ * request's {@code Cookie} header does not hold ({@link BindingCookieCodec#freeSlot}), so a step-up or
+ * another login already in flight in the same browser keeps its own proof.
  * <p>
  * The post-login return URL is same-origin-validated ({@link PendingAuthorizationRecord#sameOrigin})
  * before it is recorded — an absent, cross-origin or unparseable target falls back to the configured
@@ -137,6 +139,9 @@ public final class LoginFlow {
      * @param scopes             the scope set the login requests — the selected route's
      *                           {@code neededScopes}, or {@code oidc.scopes} when no route applies;
      *                           forwarded to the {@link AuthorizationInitiation} seam verbatim
+     * @param cookieHeader       the raw {@code Cookie} header of the request starting the login, may be
+     *                           absent: the binding cookie is set in a slot it does not hold, so a flow
+     *                           already in flight in this browser keeps its proof
      * @param quotaKey           the requester's canonical source, recorded on the pending record for
      *                           the store's per-source cap
      * @param now                the reference instant: the pending record's TTL anchor, so the push's
@@ -149,8 +154,8 @@ public final class LoginFlow {
      *                                                           when the pending store is full of live
      *                                                           records; no binding cookie is set
      */
-    public LoginRedirect initiate(@Nullable String requestedReturnUrl, Collection<String> scopes, String quotaKey,
-            Instant now) {
+    public LoginRedirect initiate(@Nullable String requestedReturnUrl, Collection<String> scopes,
+            @Nullable String cookieHeader, String quotaKey, Instant now) {
         Objects.requireNonNull(scopes, "scopes");
         Objects.requireNonNull(quotaKey, "quotaKey");
         Objects.requireNonNull(now, "now");
@@ -166,7 +171,7 @@ public final class LoginFlow {
         // records that expired during the push do not count against the capacity.
         pendingStore.store(pending, clock.instant());
         LOGGER.debug("Initiated OIDC login; pending record persisted, redirecting to the IdP");
-        List<String> setCookies = List.of(bindingCookieCodec.toSetCookieHeader(pending.id()));
+        List<String> setCookies = List.of(bindingCookieCodec.toSetCookieHeader(pending.id(), cookieHeader));
         return new LoginRedirect(redirect.authorizationUrl(), setCookies);
     }
 

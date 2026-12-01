@@ -27,6 +27,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -39,6 +40,8 @@ import de.cuioss.sheriff.gateway.bff.BffLogMessages;
 import de.cuioss.sheriff.gateway.bff.cookie.CookieSessionBinding;
 import de.cuioss.sheriff.gateway.bff.cookie.SealedSessionCookieCodec;
 import de.cuioss.sheriff.gateway.bff.cookie.SessionActivityCookieCodec;
+import de.cuioss.sheriff.gateway.bff.login.LoginFlow;
+import de.cuioss.sheriff.gateway.bff.login.LoginFlow.LoginRedirect;
 import de.cuioss.sheriff.gateway.bff.login.SessionWidening;
 import de.cuioss.sheriff.gateway.bff.logout.BackchannelLogoutReceiver;
 import de.cuioss.sheriff.gateway.bff.logout.LogoutTokenReplayGuard;
@@ -159,17 +162,59 @@ class CallbackEndpointTest {
                 QUOTA_KEY, T0);
         pendingStore.store(pending, T0);
         recordId = pending.id();
-        bindingCookieHeader = cookiePair(bindingCodec.toSetCookieHeader(recordId));
+        bindingCookieHeader = cookiePair(bindingCodec.toSetCookieHeader(recordId, null));
     }
 
     /** The callback endpoint over {@code exchange} and {@code binding}, sharing the fixture's widening. */
     private CallbackEndpoint endpoint(CodeExchange exchange, SessionBinding binding) {
-        return new CallbackEndpoint(exchange, pendingStore, bindingCodec, binding, SESSION_TTL, sessionWidening);
+        return new CallbackEndpoint(exchange, pendingStore, bindingCodec, binding, SESSION_TTL, sessionWidening,
+                new StepUpCompletionPage(GATEWAY_ORIGIN));
     }
 
     /** The {@code name=value} request-cookie pair of a {@code Set-Cookie} header value. */
     private static String cookiePair(String setCookieHeader) {
         return setCookieHeader.split(";", 2)[0];
+    }
+
+    /**
+     * The gateway-origin cookie jar of one browser: it applies every {@code Set-Cookie} answer the way a
+     * user agent does — a value replaces the cookie of that name, {@code Max-Age=0} removes it — and sends
+     * what it holds as the request {@code Cookie} header.
+     */
+    private static final class Browser {
+
+        private final Map<String, String> jar = new LinkedHashMap<>();
+
+        /** Adds one {@code name=value} request-cookie pair. */
+        void put(String pair) {
+            int equals = pair.indexOf('=');
+            jar.put(pair.substring(0, equals), pair.substring(equals + 1));
+        }
+
+        void apply(List<String> setCookieHeaders) {
+            for (String header : setCookieHeaders) {
+                String pair = cookiePair(header);
+                int equals = pair.indexOf('=');
+                String name = pair.substring(0, equals);
+                String value = pair.substring(equals + 1);
+                if (value.isEmpty() || header.contains("; Max-Age=0")) {
+                    jar.remove(name);
+                } else {
+                    jar.put(name, value);
+                }
+            }
+        }
+
+        String cookieHeader() {
+            List<String> pairs = new ArrayList<>();
+            jar.forEach((name, value) -> pairs.add(name + "=" + value));
+            return String.join("; ", pairs);
+        }
+
+        /** How many binding proofs the browser holds. */
+        long bindingCount() {
+            return jar.keySet().stream().filter(BindingCookieCodec.COOKIE_NAMES::contains).count();
+        }
     }
 
     private static CodeExchange successfulExchange() {
@@ -361,7 +406,7 @@ class CallbackEndpointTest {
 
             assertEquals(400, outcome.status(), "a duplicated code is rejected by parse(rawQuery)");
             assertFalse(outcome.isRedirect());
-            assertTrue(pendingStore.consume(recordId, T0).isPresent(),
+            assertTrue(pendingStore.consume(recordId, state, T0).isPresent(),
                     "the record is untouched — parse fails before binding resolution");
         }
 
@@ -374,7 +419,7 @@ class CallbackEndpointTest {
             assertEquals(400, outcome.status(),
                     "state is the parameter the binding check compares, so a duplicate must be refused "
                             + "outright rather than resolved to whichever occurrence a parser happened to pick");
-            assertTrue(pendingStore.consume(recordId, T0).isPresent(),
+            assertTrue(pendingStore.consume(recordId, state, T0).isPresent(),
                     "the record is untouched — parse fails before binding resolution");
         }
 
@@ -386,7 +431,7 @@ class CallbackEndpointTest {
 
             assertEquals(400, outcome.status(), "a query that does not decode is refused, never guessed at");
             assertFalse(outcome.isRedirect());
-            assertTrue(pendingStore.consume(recordId, T0).isPresent(),
+            assertTrue(pendingStore.consume(recordId, state, T0).isPresent(),
                     "the record is untouched — parse fails before binding resolution");
         }
 
@@ -415,7 +460,7 @@ class CallbackEndpointTest {
         @Test
         @DisplayName("Should complete the top-level GET callback that carries the Lax binding cookie among other cookies")
         void shouldCompleteTheTopLevelGetCallback() {
-            assertTrue(bindingCodec.toSetCookieHeader(recordId).endsWith("; SameSite=Lax"),
+            assertTrue(bindingCodec.toSetCookieHeader(recordId, null).endsWith("; SameSite=Lax"),
                     "precondition: the binding cookie is Lax, so it is sent on exactly this navigation");
             String query = "code=auth-code&state=" + state + "&iss=" + "https%3A%2F%2Fidp.example.com";
             String cookies = "theme=dark; " + bindingCookieHeader + "; other=1";
@@ -434,7 +479,7 @@ class CallbackEndpointTest {
             CallbackOutcome outcome = endpoint.handle(query, "theme=dark; other=1", QUOTA_KEY, T0);
 
             assertEquals(403, outcome.status(), "a cross-site POST callback, which carries no Lax cookie, dead-ends here");
-            assertTrue(pendingStore.consume(recordId, T0).isPresent(), "the record was never resolved");
+            assertTrue(pendingStore.consume(recordId, state, T0).isPresent(), "the record was never resolved");
         }
     }
 
@@ -448,13 +493,13 @@ class CallbackEndpointTest {
             CallbackOutcome outcome = endpoint.handle("code=abc&state=" + state, null, QUOTA_KEY, T0);
 
             assertEquals(403, outcome.status());
-            assertTrue(pendingStore.consume(recordId, T0).isPresent(), "the record was never resolved");
+            assertTrue(pendingStore.consume(recordId, state, T0).isPresent(), "the record was never resolved");
         }
 
         @Test
         @DisplayName("Should reject a binding cookie that resolves no live record 403")
         void shouldRejectUnknownRecord() {
-            String foreignCookie = bindingCodec.toSetCookieHeader("nonexistent-id").split(";", 2)[0];
+            String foreignCookie = bindingCodec.toSetCookieHeader("nonexistent-id", null).split(";", 2)[0];
 
             CallbackOutcome outcome = endpoint.handle("code=abc&state=" + state, foreignCookie, QUOTA_KEY, T0);
 
@@ -467,6 +512,23 @@ class CallbackEndpointTest {
             CallbackOutcome outcome = endpoint.handle("code=abc&state=not-the-bound-state", bindingCookieHeader, QUOTA_KEY, T0);
 
             assertEquals(403, outcome.status());
+        }
+
+        @Test
+        @DisplayName("Should refuse a callback carrying another flow's state without consuming the flow its cookie proves")
+        void shouldNotConsumeTheProvenFlowOnAnotherFlowsState() {
+            FlowContext otherFlow = FlowContext.create(CALLBACK_URI);
+            PendingAuthorizationRecord other = PendingAuthorizationRecord.create(otherFlow, RETURN_URL,
+                    REQUESTED_SCOPES, QUOTA_KEY, T0);
+            pendingStore.store(other, T0);
+
+            CallbackOutcome foreign = endpoint.handle("code=abc&state=" + otherFlow.state(), bindingCookieHeader,
+                    QUOTA_KEY, T0);
+            CallbackOutcome own = endpoint.handle("code=abc&state=" + state, bindingCookieHeader, QUOTA_KEY, T0);
+
+            assertEquals(403, foreign.status(), "the cookie proves no record that holds the returned state");
+            assertEquals(302, own.status(),
+                    "the refused callback consumed nothing, so the flow the cookie proves still completes");
         }
 
         @Test
@@ -501,7 +563,7 @@ class CallbackEndpointTest {
             CallbackOutcome outcome = endpoint.handle("error=access_denied&state=" + state, null, QUOTA_KEY, T0);
 
             assertEquals(403, outcome.status(), "an unbound error is a forgery candidate, not an IdP answer");
-            assertTrue(pendingStore.consume(recordId, T0).isPresent(), "the record was never resolved");
+            assertTrue(pendingStore.consume(recordId, state, T0).isPresent(), "the record was never resolved");
         }
 
         @Test
@@ -822,7 +884,7 @@ class CallbackEndpointTest {
                     PendingAuthorizationRecord.create(secondFlow, RETURN_URL, REQUESTED_SCOPES, QUOTA_KEY, T0);
             pendingStore.store(secondPending, T0);
             CallbackOutcome second = endpoint.handle("code=auth-code&state=" + secondFlow.state(),
-                    cookiePair(bindingCodec.toSetCookieHeader(secondPending.id())), QUOTA_KEY, T0);
+                    cookiePair(bindingCodec.toSetCookieHeader(secondPending.id(), null)), QUOTA_KEY, T0);
 
             SessionRecord firstSession = storedSessionOf(first);
             SessionRecord secondSession = storedSessionOf(second);
@@ -884,7 +946,7 @@ class CallbackEndpointTest {
         void shouldConsumePendingRecordOnce() {
             endpoint.handle("code=auth-code&state=" + state, bindingCookieHeader, QUOTA_KEY, T0);
 
-            assertTrue(pendingStore.consume(recordId, T0).isEmpty(), "the pending record was consumed by the callback");
+            assertTrue(pendingStore.consume(recordId, state, T0).isEmpty(), "the pending record was consumed by the callback");
         }
     }
 
@@ -1042,18 +1104,37 @@ class CallbackEndpointTest {
             sessionCookie = cookiePair(bound.setCookieHeaders().getFirst());
         }
 
-        /** Stores a widening pending record for {@code sub} and remembers its binding cookie and state. */
+        /**
+         * Stores a scope-widening pending record for {@code sub} with the navigation landing and remembers
+         * its binding cookie and state.
+         */
         private void pendWidening(String sub, PendingAuthorizationRecord.Widening.Attempt attempt) {
+            pendWidening(sub, attempt, PendingAuthorizationRecord.Widening.Landing.NAVIGATION,
+                    PendingAuthorizationRecord.Widening.Purpose.SCOPE);
+        }
+
+        /** As {@link #pendWidening(String, PendingAuthorizationRecord.Widening.Attempt)}, with its landing and purpose. */
+        private void pendWidening(String sub, PendingAuthorizationRecord.Widening.Attempt attempt,
+                PendingAuthorizationRecord.Widening.Landing landing, PendingAuthorizationRecord.Widening.Purpose purpose) {
             FlowContext flow = FlowContext.create(CALLBACK_URI);
             PendingAuthorizationRecord pending = PendingAuthorizationRecord.createWidening(flow, WIDEN_RETURN_URL,
-                    WIDENING_REQUEST, sub, attempt, QUOTA_KEY, T0);
+                    WIDENING_REQUEST, new PendingAuthorizationRecord.Widening(sub, attempt, landing, purpose), QUOTA_KEY,
+                    T0);
             pendingStore.store(pending, T0);
             wideningState = flow.state();
-            wideningBindingCookie = cookiePair(bindingCodec.toSetCookieHeader(pending.id()));
+            wideningBindingCookie = cookiePair(bindingCodec.toSetCookieHeader(pending.id(), null));
         }
 
         private String requestCookies() {
             return wideningBindingCookie + "; " + sessionCookie;
+        }
+
+        /** Consumes the record the interactive re-drive's binding cookie names, for the state its request sent. */
+        private PendingAuthorizationRecord consumeRedrive(CallbackOutcome outcome) {
+            String redriveRecordId = bindingCodec.readBindings(cookiePair(outcome.setCookieHeaders().getFirst()))
+                    .getFirst().recordId();
+            return pendingStore.consume(redriveRecordId, wideningCalls.getLast().context().state(), CALLBACK_AT)
+                    .orElseThrow();
         }
 
         /**
@@ -1119,6 +1200,219 @@ class CallbackEndpointTest {
             assertTrue(outcome.setCookieHeaders().isEmpty(), "a refusal touches no cookie, the session's least");
         }
 
+        /**
+         * The refusal of an opener widening: the completion page with the {@code refused} outcome,
+         * carrying the clear of the consumed binding cookie and nothing else — never a session cookie.
+         */
+        private void assertOpenerRefused(CallbackOutcome outcome) {
+            assertAll("the refused completion page",
+                    () -> assertEquals(200, outcome.status(), "the opener learns of the refusal from a page"),
+                    () -> assertFalse(outcome.isRedirect(), "a refusal never redirects"),
+                    () -> assertNull(outcome.location()),
+                    () -> assertNotNull(outcome.body()),
+                    () -> assertTrue(outcome.body().contains("\"outcome\": \"refused\""), outcome.body()),
+                    () -> assertFalse(outcome.body().contains("\"outcome\": \"completed\""), outcome.body()),
+                    () -> assertEquals("text/html; charset=utf-8", outcome.headers().get("Content-Type")),
+                    () -> assertEquals(List.of(bindingCodec.toClearingSetCookieHeader(0)), outcome.setCookieHeaders(),
+                            "only the binding-cookie clear — the session cookie is not touched"));
+        }
+
+        /**
+         * Several flows in flight in one browser: two step-ups started from popups or iframes, or a login
+         * started in one tab while a step-up runs in another. Each start binds its own proof in a slot the
+         * browser does not hold yet, and a callback consumes only the record of its own flow — the one whose
+         * {@code state} it returns, among the records its cookies prove.
+         */
+        @Nested
+        @DisplayName("Concurrent flows in one browser")
+        class ConcurrentFlows {
+
+            private static final Set<String> NEEDED = Set.of("orders:read");
+
+            private Browser browser;
+            private CallbackEndpoint granting;
+            /** The records the outer fixture stored for another browser, which no case here touches. */
+            private int otherRecords;
+
+            @BeforeEach
+            void setUpLiveSessionInABrowser() {
+                otherRecords = pendingStore.size();
+                bindLive(sessionBinding);
+                browser = new Browser();
+                browser.put(sessionCookie);
+                granting = endpoint(fullGrant(), sessionBinding);
+            }
+
+            /** Starts an opener step-up from the browser's current cookies and returns the state it sent. */
+            private String startStepUp() {
+                return startStepUp(browser.cookieHeader());
+            }
+
+            /** Starts an opener step-up from a request that carried {@code requestCookies}; the browser applies it. */
+            private String startStepUp(String requestCookies) {
+                LoginRedirect started = sessionWidening.initiate(live, null, NEEDED,
+                        PendingAuthorizationRecord.Widening.Landing.OPENER, requestCookies, QUOTA_KEY, T0);
+                browser.apply(started.setCookieHeaders());
+                return wideningCalls.getLast().context().state();
+            }
+
+            /** Starts a login from the browser's current cookies and returns the state it sent. */
+            private String startLogin() {
+                List<FlowContext> contexts = new ArrayList<>();
+                LoginFlow loginFlow = new LoginFlow(scopes -> {
+                    FlowContext context = FlowContext.create(CALLBACK_URI);
+                    contexts.add(context);
+                    return new AuthorizationCodeFlow.AuthorizationRedirect(WIDENING_AUTHORIZATION_URL, context);
+                }, pendingStore, bindingCodec, GATEWAY_ORIGIN, RETURN_URL, Clock.fixed(T0, ZoneOffset.UTC));
+                LoginRedirect started = loginFlow.initiate(RETURN_URL, REQUESTED_SCOPES, browser.cookieHeader(),
+                        QUOTA_KEY, T0);
+                browser.apply(started.setCookieHeaders());
+                return contexts.getFirst().state();
+            }
+
+            /** Delivers the callback of the flow that sent {@code flowState}, as the browser sends it. */
+            private CallbackOutcome callback(String flowState) {
+                CallbackOutcome outcome = granting.handle("code=auth-code&state=" + flowState, browser.cookieHeader(),
+                        QUOTA_KEY, CALLBACK_AT);
+                browser.apply(outcome.setCookieHeaders());
+                return outcome;
+            }
+
+            private static void assertStepUpCompleted(CallbackOutcome outcome) {
+                assertEquals(200, outcome.status(), "the step-up lands on the completion page");
+                assertNotNull(outcome.body());
+                assertTrue(outcome.body().contains("\"outcome\": \"completed\""), outcome.body());
+            }
+
+            @ParameterizedTest(name = "first-started callback arrives first: {0}")
+            @ValueSource(booleans = {true, false})
+            @DisplayName("Should complete two step-ups started in one browser whichever callback arrives first")
+            void shouldCompleteTwoStepUpsInEitherOrder(boolean firstArrivesFirst) {
+                String first = startStepUp();
+                String second = startStepUp();
+
+                assertEquals(2, browser.bindingCount(), "each step-up holds its own proof");
+                CallbackOutcome earlier = callback(firstArrivesFirst ? first : second);
+                CallbackOutcome later = callback(firstArrivesFirst ? second : first);
+
+                assertStepUpCompleted(earlier);
+                assertStepUpCompleted(later);
+                assertEquals(0, browser.bindingCount(), "each callback cleared its own proof");
+                assertEquals(otherRecords, pendingStore.size(), "both records were consumed, each by its own callback");
+            }
+
+            @ParameterizedTest(name = "login callback arrives first: {0}")
+            @ValueSource(booleans = {true, false})
+            @DisplayName("Should complete a login and a step-up started in one browser whichever callback arrives first")
+            void shouldCompleteALoginAndAStepUpInEitherOrder(boolean loginArrivesFirst) {
+                String stepUp = startStepUp();
+                String login = startLogin();
+
+                assertEquals(2, browser.bindingCount(), "the login did not overwrite the step-up's proof");
+                if (loginArrivesFirst) {
+                    CallbackOutcome loggedIn = callback(login);
+                    assertEquals(302, loggedIn.status());
+                    assertEquals(RETURN_URL, loggedIn.location());
+                    assertStepUpCompleted(callback(stepUp));
+                } else {
+                    assertStepUpCompleted(callback(stepUp));
+                    CallbackOutcome loggedIn = callback(login);
+                    assertEquals(302, loggedIn.status());
+                    assertEquals(RETURN_URL, loggedIn.location());
+                }
+                assertEquals(otherRecords, pendingStore.size(), "both records were consumed, each by its own callback");
+            }
+
+            @Test
+            @DisplayName("Should refuse a callback whose cookies prove only another flow, consuming nothing")
+            void shouldRefuseACallbackHoldingOnlyAnotherFlowsProof() {
+                String first = startStepUp();
+                String firstProofOnly = browser.cookieHeader();
+                String second = startStepUp();
+
+                CallbackOutcome refused = granting.handle("code=auth-code&state=" + second, firstProofOnly, QUOTA_KEY,
+                        CALLBACK_AT);
+
+                assertRefused(refused);
+                assertEquals(otherRecords + 2, pendingStore.size(), "neither record was consumed");
+                assertStepUpCompleted(callback(first));
+                assertStepUpCompleted(callback(second));
+            }
+
+            @Test
+            @DisplayName("Should refuse a forged state 403 without consuming any record the cookies prove")
+            void shouldRefuseAForgedState() {
+                String first = startStepUp();
+                String second = startStepUp();
+
+                CallbackOutcome refused = granting.handle("code=auth-code&state=forged-state", browser.cookieHeader(),
+                        QUOTA_KEY, CALLBACK_AT);
+
+                assertRefused(refused);
+                assertEquals(otherRecords + 2, pendingStore.size(), "neither record was consumed");
+                assertStepUpCompleted(callback(first));
+                assertStepUpCompleted(callback(second));
+            }
+
+            @Test
+            @DisplayName("Should clear only its own proof on success, and refuse the replayed callback 403")
+            void shouldClearOnlyItsOwnProofAndRefuseAReplay() {
+                String first = startStepUp();
+                String second = startStepUp();
+                String beforeCallback = browser.cookieHeader();
+
+                CallbackOutcome completed = callback(first);
+
+                assertStepUpCompleted(completed);
+                assertTrue(completed.setCookieHeaders().contains(bindingCodec.toClearingSetCookieHeader(0)),
+                        completed.setCookieHeaders().toString());
+                assertFalse(completed.setCookieHeaders().stream()
+                                .anyMatch(header -> header.startsWith(BindingCookieCodec.COOKIE_NAMES.get(1) + "=")),
+                        "the other flow's proof is never touched: " + completed.setCookieHeaders());
+                assertEquals(1, browser.bindingCount());
+                assertRefused(granting.handle("code=auth-code&state=" + first, beforeCallback, QUOTA_KEY, CALLBACK_AT));
+                assertStepUpCompleted(callback(second));
+            }
+
+            @Test
+            @DisplayName("Should clear only its own proof on an opener refusal")
+            void shouldClearOnlyItsOwnProofOnARefusal() {
+                String first = startStepUp();
+                String second = startStepUp();
+                CallbackEndpoint refusing = endpoint(grant(OTHER_SUBJECT, ClaimValue.forPlainString("openid orders:read")),
+                        sessionBinding);
+
+                CallbackOutcome refused = refusing.handle("code=auth-code&state=" + second, browser.cookieHeader(),
+                        QUOTA_KEY, CALLBACK_AT);
+
+                assertEquals(200, refused.status());
+                assertEquals(List.of(bindingCodec.toClearingSetCookieHeader(1)), refused.setCookieHeaders(),
+                        "the refusal clears the proof of its own flow and no other");
+                browser.apply(refused.setCookieHeaders());
+                assertStepUpCompleted(callback(first));
+            }
+
+            /**
+             * The pinned limit: two starts whose requests carried the same {@code Cookie} header — sent before
+             * either answer reached the browser — are bound in the same slot, so the answer the browser applies
+             * last replaces the other's proof. That flow's callback is refused and consumes nothing; the other
+             * completes.
+             */
+            @Test
+            @DisplayName("Should refuse, without consuming anything, the flow whose proof a simultaneous start replaced (pinned limit)")
+            void shouldPinTheSimultaneousStartLimit() {
+                String priorHeader = browser.cookieHeader();
+                String overwritten = startStepUp(priorHeader);
+                String kept = startStepUp(priorHeader);
+
+                assertEquals(1, browser.bindingCount(), "both starts were bound in the slot the prior header left free");
+                assertRefused(granting.handle("code=auth-code&state=" + overwritten, browser.cookieHeader(), QUOTA_KEY,
+                        CALLBACK_AT));
+                assertEquals(otherRecords + 2, pendingStore.size(), "the refused callback consumed nothing");
+                assertStepUpCompleted(callback(kept));
+            }
+        }
+
         @Nested
         @DisplayName("IdP error on the silent attempt")
         class SilentError {
@@ -1142,9 +1436,9 @@ class CallbackEndpointTest {
                 assertEquals(1, wideningCalls.size(), "exactly one re-drive");
                 assertFalse(wideningCalls.getFirst().silent(), "the re-drive is the interactive attempt");
                 assertEquals(WIDENING_REQUEST, wideningCalls.getFirst().scopes(), "the same scopes as the silent one");
-                PendingAuthorizationRecord interactive = pendingStore.consume(
-                        bindingCodec.readRecordId(cookiePair(outcome.setCookieHeaders().getFirst())).orElseThrow(),
-                        CALLBACK_AT).orElseThrow();
+                PendingAuthorizationRecord interactive = consumeRedrive(outcome);
+                assertTrue(outcome.setCookieHeaders().getFirst().startsWith(BindingCookieCodec.COOKIE_NAME + "="),
+                        "the re-drive takes over the slot of the record it consumed");
                 assertEquals(PendingAuthorizationRecord.Widening.Attempt.INTERACTIVE, interactive.widening().attempt());
                 assertEquals(SUBJECT, interactive.widening().sub());
                 assertEquals(WIDEN_RETURN_URL, interactive.returnUrl(), "the same return URL as the silent one");
@@ -1157,9 +1451,7 @@ class CallbackEndpointTest {
                 CallbackOutcome outcome = endpoint.handle("error=login_required&state=" + wideningState,
                         requestCookies(), CALLBACK_QUOTA_KEY, CALLBACK_AT);
 
-                PendingAuthorizationRecord interactive = pendingStore.consume(
-                        bindingCodec.readRecordId(cookiePair(outcome.setCookieHeaders().getFirst())).orElseThrow(),
-                        CALLBACK_AT).orElseThrow();
+                PendingAuthorizationRecord interactive = consumeRedrive(outcome);
                 assertEquals(CALLBACK_QUOTA_KEY, interactive.quotaKey(),
                         "the request that re-drives the widening is the one whose source the record is counted under");
             }
@@ -1177,7 +1469,7 @@ class CallbackEndpointTest {
                     return new AuthorizationCodeFlow.AuthorizationRedirect(WIDENING_AUTHORIZATION_URL, context);
                 }, saturated, bindingCodec, GATEWAY_ORIGIN, RETURN_URL, Clock.fixed(T0, ZoneOffset.UTC));
                 CallbackEndpoint refusing = new CallbackEndpoint(successfulExchange(), pendingStore, bindingCodec,
-                        sessionBinding, SESSION_TTL, refusingWidening);
+                        sessionBinding, SESSION_TTL, refusingWidening, new StepUpCompletionPage(GATEWAY_ORIGIN));
                 String query = "error=login_required&state=" + wideningState;
                 String cookies = requestCookies();
 
@@ -1207,7 +1499,7 @@ class CallbackEndpointTest {
                     throw pushRefused;
                 }, pendingStore, bindingCodec, GATEWAY_ORIGIN, RETURN_URL, Clock.fixed(T0, ZoneOffset.UTC));
                 CallbackEndpoint refusing = new CallbackEndpoint(successfulExchange(), pendingStore, bindingCodec,
-                        sessionBinding, SESSION_TTL, refusingWidening);
+                        sessionBinding, SESSION_TTL, refusingWidening, new StepUpCompletionPage(GATEWAY_ORIGIN));
                 String query = "error=login_required&state=" + wideningState;
                 String cookies = requestCookies();
                 int pendingBefore = pendingStore.size();
@@ -1224,6 +1516,72 @@ class CallbackEndpointTest {
                         () -> assertEquals(pendingBefore - 1, pendingStore.size(),
                                 "the silent record was consumed and no re-drive record was stored"),
                         () -> assertEquals(live, resolveServerSession(), "the live session is unchanged"));
+            }
+
+            /**
+             * The opener counterpart of {@link #shouldPropagateARefusedRedrivePush}: a silent widening the
+             * step-up endpoint started for an upstream's challenge, whose interactive re-drive push the
+             * identity provider refuses, is answered the refused completion page — the same answer a push
+             * refused at the step-up start gets — so the popup learns of it instead of showing a bare
+             * {@code 502}. Nothing is stored and the live session is unchanged.
+             */
+            @Test
+            @DisplayName("Should answer an opener widening's refused re-drive push with the refused completion page")
+            void shouldAnswerRefusedRedrivePushOfOpenerWithRefusedPage() {
+                pendWidening(SUBJECT, PendingAuthorizationRecord.Widening.Attempt.SILENT,
+                        PendingAuthorizationRecord.Widening.Landing.OPENER, PendingAuthorizationRecord.Widening.Purpose.SCOPE);
+                SessionWidening refusingWidening = new SessionWidening((scopes, silent) -> {
+                    wideningCalls.add(new WideningCall(Set.copyOf(scopes), silent, FlowContext.create(CALLBACK_URI)));
+                    throw new GatewayException(EventType.UPSTREAM_ERROR, "Pushed authorization request refused (push-failed)");
+                }, pendingStore, bindingCodec, GATEWAY_ORIGIN, RETURN_URL, Clock.fixed(T0, ZoneOffset.UTC));
+                CallbackEndpoint refusing = new CallbackEndpoint(successfulExchange(), pendingStore, bindingCodec,
+                        sessionBinding, SESSION_TTL, refusingWidening, new StepUpCompletionPage(GATEWAY_ORIGIN));
+                int pendingBefore = pendingStore.size();
+
+                CallbackOutcome outcome = refusing.handle("error=login_required&state=" + wideningState,
+                        requestCookies(), CALLBACK_QUOTA_KEY, CALLBACK_AT);
+
+                assertOpenerRefused(outcome);
+                assertAll("a refused re-drive push of an opener widening",
+                        () -> assertEquals(1, wideningCalls.size(), "the interactive request was asked for once"),
+                        () -> assertFalse(wideningCalls.getFirst().silent(), "and it was the interactive one"),
+                        () -> assertEquals(pendingBefore - 1, pendingStore.size(),
+                                "the silent record was consumed and no re-drive record was stored"),
+                        () -> assertEquals(live, resolveServerSession(), "the live session is unchanged"));
+            }
+
+            /**
+             * A saturated pending store on the same re-drive is not a judgement of the step-up: it stays the
+             * bare {@code 503} for an opener widening too, exactly as {@link #shouldPropagateRedriveRefusal}
+             * pins it for the navigation landing.
+             */
+            @Test
+            @DisplayName("Should still propagate a saturated store's refusal of an opener widening's re-drive")
+            void shouldPropagateSaturatedRedriveOfOpener() {
+                pendWidening(SUBJECT, PendingAuthorizationRecord.Widening.Attempt.SILENT,
+                        PendingAuthorizationRecord.Widening.Landing.OPENER, PendingAuthorizationRecord.Widening.Purpose.SCOPE);
+                InMemoryPendingAuthorizationStore saturated = new InMemoryPendingAuthorizationStore(1, _ -> {
+                });
+                saturated.store(PendingAuthorizationRecord.create(FlowContext.create(CALLBACK_URI), RETURN_URL,
+                        REQUESTED_SCOPES, "203.0.113.99", T0), T0);
+                SessionWidening refusingWidening = new SessionWidening((scopes, silent) -> {
+                    FlowContext context = FlowContext.create(CALLBACK_URI);
+                    wideningCalls.add(new WideningCall(Set.copyOf(scopes), silent, context));
+                    return new AuthorizationCodeFlow.AuthorizationRedirect(WIDENING_AUTHORIZATION_URL, context);
+                }, saturated, bindingCodec, GATEWAY_ORIGIN, RETURN_URL, Clock.fixed(T0, ZoneOffset.UTC));
+                CallbackEndpoint refusing = new CallbackEndpoint(successfulExchange(), pendingStore, bindingCodec,
+                        sessionBinding, SESSION_TTL, refusingWidening, new StepUpCompletionPage(GATEWAY_ORIGIN));
+                String query = "error=login_required&state=" + wideningState;
+                String cookies = requestCookies();
+
+                GatewayException thrown = assertThrows(GatewayException.class,
+                        () -> refusing.handle(query, cookies, CALLBACK_QUOTA_KEY, CALLBACK_AT),
+                        "a saturated store is answered the bare 503, not the completion page");
+
+                assertEquals(EventType.PENDING_AUTHORIZATION_SATURATED, thrown.getEventType());
+                assertEquals(1, wideningCalls.size(), "the refusal follows the pushed interactive request");
+                assertEquals(1, saturated.size(), "the saturated store holds no re-drive record");
+                assertEquals(live, resolveServerSession(), "the live session is unchanged");
             }
 
             @ParameterizedTest(name = "a second {0} is terminal")
@@ -1317,7 +1675,7 @@ class CallbackEndpointTest {
                 assertEquals(302, outcome.status());
                 assertEquals(WIDEN_RETURN_URL, outcome.location());
                 assertEquals(2, outcome.setCookieHeaders().size(), "the re-issued session cookie + the binding clear");
-                assertEquals(bindingCodec.toClearingSetCookieHeader(), outcome.setCookieHeaders().get(1));
+                assertEquals(bindingCodec.toClearingSetCookieHeader(0), outcome.setCookieHeaders().get(1));
                 String previousCookie = sessionCookie;
                 followReissuedCookie(outcome);
                 String reissuedSetCookie = outcome.setCookieHeaders().getFirst();
@@ -1347,6 +1705,80 @@ class CallbackEndpointTest {
                         () -> assertEquals(WIDENING_REQUEST, merged.grantedScopes(), "S is the granted scope"));
                 LogAsserts.assertSingleLogMessagePresent(TestLogLevel.INFO,
                         BffLogMessages.INFO.SESSION_WIDENED.format("orders:read"));
+            }
+
+            @Test
+            @DisplayName("Should answer an opener widening's grant with the completed page, never a redirect")
+            void shouldAnswerTheCompletionPageForAnOpenerWidening() {
+                bindLive(sessionBinding);
+                pendWidening(SUBJECT, PendingAuthorizationRecord.Widening.Attempt.SILENT,
+                        PendingAuthorizationRecord.Widening.Landing.OPENER,
+                        PendingAuthorizationRecord.Widening.Purpose.SCOPE);
+
+                CallbackOutcome outcome = endpoint(fullGrant(), sessionBinding)
+                        .handle("code=widen-code&state=" + wideningState, requestCookies(), QUOTA_KEY, CALLBACK_AT);
+
+                assertAll("the completion page with the merge's cookies",
+                        () -> assertEquals(200, outcome.status()),
+                        () -> assertFalse(outcome.isRedirect(), "the refused API URL is never redirected to"),
+                        () -> assertNull(outcome.location()),
+                        () -> assertNotNull(outcome.body()),
+                        () -> assertTrue(outcome.body().contains("\"outcome\": \"completed\""), outcome.body()),
+                        () -> assertEquals("text/html; charset=utf-8", outcome.headers().get("Content-Type")),
+                        () -> assertTrue(outcome.headers().get("Content-Security-Policy")
+                                .contains("frame-ancestors 'self'")),
+                        () -> assertEquals(2, outcome.setCookieHeaders().size(),
+                                "the re-issued session cookie + the binding clear, exactly as the redirect carries"),
+                        () -> assertEquals(bindingCodec.toClearingSetCookieHeader(0), outcome.setCookieHeaders().get(1)));
+                followReissuedCookie(outcome);
+                SessionRecord merged = resolveServerSession();
+                assertAll("merged into the live session",
+                        () -> assertEquals(live.sessionId(), merged.sessionId(), "the same session, never a new one"),
+                        () -> assertEquals(WIDENING_REQUEST, merged.activeScopes()),
+                        () -> assertEquals(LIVE_AUTH_TIME, merged.authTime(), "a scope widening keeps auth_time"));
+            }
+
+            @Test
+            @DisplayName("Should merge an RFC 9470 step-up into the live session, taking the new acr and auth_time")
+            void shouldMergeAnAuthenticationStepUp() {
+                bindLive(sessionBinding);
+                pendWidening(SUBJECT, PendingAuthorizationRecord.Widening.Attempt.INTERACTIVE,
+                        PendingAuthorizationRecord.Widening.Landing.OPENER,
+                        PendingAuthorizationRecord.Widening.Purpose.AUTHENTICATION);
+
+                CallbackOutcome outcome = endpoint(fullGrant(), sessionBinding)
+                        .handle("code=widen-code&state=" + wideningState, requestCookies(), QUOTA_KEY, CALLBACK_AT);
+
+                assertEquals(200, outcome.status(), "the step-up lands on the completion page");
+                assertTrue(outcome.body().contains("\"outcome\": \"completed\""), outcome.body());
+                followReissuedCookie(outcome);
+                SessionRecord merged = resolveServerSession();
+                assertAll("a stronger authentication strengthens the session it belongs to",
+                        () -> assertEquals(live.sessionId(), merged.sessionId(), "the same session id"),
+                        () -> assertEquals(1, sessionStore.size(), "no second session"),
+                        () -> assertEquals(SUBJECT, merged.sub()),
+                        () -> assertEquals(WIDENED_ACR, merged.acr(), "the new acr is taken"),
+                        () -> assertEquals(Instant.ofEpochSecond(1790000000L), merged.authTime(),
+                                "the new ID token's auth_time is taken"),
+                        () -> assertEquals(WIDENED_ACCESS_TOKEN, merged.accessToken()),
+                        () -> assertEquals(live.expiresAt(), merged.expiresAt(), "the absolute expiry is unchanged"));
+            }
+
+            @Test
+            @DisplayName("Should refuse an RFC 9470 step-up grant for another subject, keeping the session")
+            void shouldRefuseAnAuthenticationStepUpForAnotherSubject() {
+                bindLive(sessionBinding);
+                pendWidening(SUBJECT, PendingAuthorizationRecord.Widening.Attempt.INTERACTIVE,
+                        PendingAuthorizationRecord.Widening.Landing.OPENER,
+                        PendingAuthorizationRecord.Widening.Purpose.AUTHENTICATION);
+
+                CodeExchange foreignGrant = grant(OTHER_SUBJECT, ClaimValue.forPlainString("openid profile orders:read"));
+
+                CallbackOutcome outcome = endpoint(foreignGrant, sessionBinding)
+                        .handle("code=widen-code&state=" + wideningState, requestCookies(), QUOTA_KEY, CALLBACK_AT);
+
+                assertOpenerRefused(outcome);
+                assertEquals(live, resolveServerSession(), "the subject is re-checked; the live session is unchanged");
             }
 
             @Test
@@ -1408,7 +1840,7 @@ class CallbackEndpointTest {
 
                 assertEquals(302, outcome.status());
                 assertEquals(2, outcome.setCookieHeaders().size(), "the re-sealed session + the binding clear");
-                assertEquals(bindingCodec.toClearingSetCookieHeader(), outcome.setCookieHeaders().get(1));
+                assertEquals(bindingCodec.toClearingSetCookieHeader(0), outcome.setCookieHeaders().get(1));
                 SessionRecord merged = cookieBinding
                         .resolve(cookiePair(outcome.setCookieHeaders().getFirst()), CALLBACK_AT).orElseThrow();
                 assertAll("merged into the live cookie-mode session",
@@ -1503,6 +1935,208 @@ class CallbackEndpointTest {
                 assertEquals(live, resolveServerSession(), "a narrower grant is never merged");
                 LogAsserts.assertSingleLogMessagePresent(TestLogLevel.WARN,
                         BffLogMessages.WARN.SESSION_WIDENING_REFUSED.format("scope-not-granted"));
+            }
+        }
+
+        /**
+         * Every terminal refusal of an opener widening — the step-up started for an upstream's challenge
+         * from a popup or a hidden iframe — is answered the completion page with the {@code refused}
+         * outcome, so the opener learns of it, and it leaves the live session record exactly as it was.
+         * The interaction-needed re-drive of a silent attempt is not a refusal and stays a redirect.
+         */
+        @Nested
+        @DisplayName("Opener widening refusal")
+        class OpenerRefusal {
+
+            private static final String WIDEN_QUERY = "code=widen-code&state=";
+
+            private void pendOpener(PendingAuthorizationRecord.Widening.Attempt attempt) {
+                pendWidening(SUBJECT, attempt, PendingAuthorizationRecord.Widening.Landing.OPENER,
+                        PendingAuthorizationRecord.Widening.Purpose.SCOPE);
+            }
+
+            private CallbackOutcome callbackWith(CodeExchange exchange) {
+                return endpoint(exchange, sessionBinding).handle(WIDEN_QUERY + wideningState, requestCookies(),
+                        QUOTA_KEY, CALLBACK_AT);
+            }
+
+            @ParameterizedTest(name = "{0} answers the refused page")
+            @ValueSource(strings = {"invalid_scope", "access_denied"})
+            @DisplayName("Should answer a terminal IdP error with the refused page, leaving the session unchanged")
+            void shouldSignalATerminalIdpError(String refusal) {
+                bindLive(sessionBinding);
+                pendOpener(PendingAuthorizationRecord.Widening.Attempt.SILENT);
+
+                CallbackOutcome outcome = error(refusal);
+
+                assertOpenerRefused(outcome);
+                assertTrue(wideningCalls.isEmpty(), "a refusal is never re-driven");
+                assertEquals(live, resolveServerSession(), "the live session record is unchanged");
+                LogAsserts.assertSingleLogMessagePresent(TestLogLevel.WARN,
+                        BffLogMessages.WARN.SESSION_WIDENING_REFUSED.format(refusal));
+            }
+
+            @Test
+            @DisplayName("Should keep the interaction-needed re-drive a redirect, then refuse the interactive attempt's error")
+            void shouldRedriveThenSignalTheInteractiveRefusal() {
+                bindLive(sessionBinding);
+                pendOpener(PendingAuthorizationRecord.Widening.Attempt.SILENT);
+
+                CallbackOutcome redrive = error("login_required");
+                String interactiveBinding = cookiePair(redrive.setCookieHeaders().getFirst());
+                String interactiveState = wideningCalls.getFirst().context().state();
+                CallbackOutcome second = endpoint.handle("error=login_required&state=" + interactiveState,
+                        interactiveBinding + "; " + sessionCookie, QUOTA_KEY, CALLBACK_AT);
+
+                assertEquals(302, redrive.status(), "a popup carries the user on to the interactive attempt");
+                assertEquals(WIDENING_AUTHORIZATION_URL, redrive.location());
+                assertOpenerRefused(second);
+                assertEquals(1, wideningCalls.size(), "the interactive attempt is never re-driven");
+                assertEquals(live, resolveServerSession(), "the live session record is unchanged");
+            }
+
+            @Test
+            @DisplayName("Should answer a failed code exchange with the refused page, leaving the session unchanged")
+            void shouldSignalAFailedExchange() {
+                bindLive(sessionBinding);
+                pendOpener(PendingAuthorizationRecord.Widening.Attempt.SILENT);
+                CodeExchange failing = (context, params) -> {
+                    throw new ClientProtocolException("token endpoint rejected the code");
+                };
+
+                CallbackOutcome outcome = callbackWith(failing);
+
+                assertOpenerRefused(outcome);
+                assertEquals(live, resolveServerSession(), "the live session record is unchanged");
+            }
+
+            /**
+             * A returned state that no record the cookies prove holds belongs to no flow of this browser, so
+             * nothing is consumed and no page can be answered: the bare {@code 403}, the opener's proof kept.
+             */
+            @Test
+            @DisplayName("Should refuse a returned state that matches no proven record 403, consuming nothing")
+            void shouldRefuseAStateMismatchWithoutConsuming() {
+                bindLive(sessionBinding);
+                pendOpener(PendingAuthorizationRecord.Widening.Attempt.SILENT);
+                CodeExchange neverReached = (context, params) -> {
+                    throw new AssertionError("a state mismatch never reaches the code exchange");
+                };
+
+                CallbackOutcome outcome = endpoint(neverReached, sessionBinding)
+                        .handle("code=widen-code&state=not-the-bound-state", requestCookies(), QUOTA_KEY,
+                                CALLBACK_AT);
+
+                assertRefused(outcome);
+                assertTrue(wideningCalls.isEmpty(), "a refusal is never re-driven");
+                assertEquals(live, resolveServerSession(), "the live session record is unchanged");
+                assertOpenerRefused(callbackWith(grant(OTHER_SUBJECT, ClaimValue.forPlainString("openid"))));
+            }
+
+            @Test
+            @DisplayName("Should answer validated tokens without a subject with the refused page")
+            void shouldSignalASubjectlessGrant() {
+                bindLive(sessionBinding);
+                pendOpener(PendingAuthorizationRecord.Widening.Attempt.SILENT);
+                AuthorizationCodeFlow.AuthenticationResult subjectless = new AuthorizationCodeFlow.AuthenticationResult(
+                        new AccessTokenContent(new HashMap<>(), WIDENED_ACCESS_TOKEN),
+                        new IdTokenContent(new HashMap<>(), WIDENED_ID_TOKEN), WIDENED_REFRESH_TOKEN);
+
+                CallbackOutcome outcome = callbackWith((context, params) -> subjectless);
+
+                assertOpenerRefused(outcome);
+                assertEquals(live, resolveServerSession(), "the live session record is unchanged");
+            }
+
+            @Test
+            @DisplayName("Should answer a grant for another subject with the refused page, leaving the session unchanged")
+            void shouldSignalASubjectMismatch() {
+                bindLive(sessionBinding);
+                pendOpener(PendingAuthorizationRecord.Widening.Attempt.SILENT);
+
+                CallbackOutcome outcome = callbackWith(
+                        grant(OTHER_SUBJECT, ClaimValue.forPlainString("openid profile orders:read")));
+
+                assertOpenerRefused(outcome);
+                assertEquals(live, resolveServerSession(), "a session is never swapped to another identity");
+                LogAsserts.assertSingleLogMessagePresent(TestLogLevel.WARN,
+                        BffLogMessages.WARN.SESSION_WIDENING_IDENTITY_MISMATCH.format());
+            }
+
+            @Test
+            @DisplayName("Should answer a callback without a live session with the refused page")
+            void shouldSignalAMissingLiveSession() {
+                pendOpener(PendingAuthorizationRecord.Widening.Attempt.SILENT);
+
+                CallbackOutcome outcome = endpoint(fullGrant(), sessionBinding)
+                        .handle(WIDEN_QUERY + wideningState, wideningBindingCookie, QUOTA_KEY, CALLBACK_AT);
+
+                assertOpenerRefused(outcome);
+                assertEquals(0, sessionStore.size(), "no session is created by a refused widening");
+            }
+
+            @Test
+            @DisplayName("Should answer a grant still lacking a sought scope with the refused page, leaving the session unchanged")
+            void shouldSignalAGrantLackingTheScope() {
+                bindLive(sessionBinding);
+                pendOpener(PendingAuthorizationRecord.Widening.Attempt.SILENT);
+
+                CallbackOutcome outcome = callbackWith(grant(SUBJECT, ClaimValue.forPlainString("openid profile")));
+
+                assertOpenerRefused(outcome);
+                assertTrue(wideningCalls.isEmpty(), "the browser is not sent round the widening again");
+                assertEquals(live, resolveServerSession(), "a narrower grant is never merged");
+                LogAsserts.assertSingleLogMessagePresent(TestLogLevel.WARN,
+                        BffLogMessages.WARN.SESSION_WIDENING_REFUSED.format("scope-not-granted"));
+            }
+
+            @Test
+            @DisplayName("Should answer a session terminated before the write with the refused page, leaving it gone")
+            void shouldSignalATerminatedSession() {
+                bindLive(sessionBinding);
+                pendOpener(PendingAuthorizationRecord.Widening.Attempt.SILENT);
+                TerminatingAfterResolve interleaved = new TerminatingAfterResolve(sessionBinding,
+                        SessionBinding::destroy);
+
+                CallbackOutcome outcome = endpoint(fullGrant(), interleaved)
+                        .handle(WIDEN_QUERY + wideningState, requestCookies(), QUOTA_KEY, CALLBACK_AT);
+
+                assertOpenerRefused(outcome);
+                assertAll("the merge does not bring the session back",
+                        () -> assertEquals(1, interleaved.terminationsRun()),
+                        () -> assertTrue(sessionBinding.resolve(sessionCookie, CALLBACK_AT).isEmpty()),
+                        () -> assertEquals(0, sessionStore.size(), "the merge stored nothing"));
+                LogAsserts.assertSingleLogMessagePresent(TestLogLevel.WARN,
+                        BffLogMessages.WARN.SESSION_WIDENING_REFUSED.format("session-terminated"));
+            }
+
+            @Test
+            @DisplayName("Should leave a cookie-mode session byte-identical when an opener widening is refused")
+            void shouldLeaveACookieModeSessionUnchanged() {
+                SessionBinding cookieBinding = cookieBinding();
+                bindLive(cookieBinding);
+                pendOpener(PendingAuthorizationRecord.Widening.Attempt.SILENT);
+
+                CallbackOutcome outcome = endpoint(
+                        grant(OTHER_SUBJECT, ClaimValue.forPlainString("openid profile orders:read")), cookieBinding)
+                        .handle(WIDEN_QUERY + wideningState, requestCookies(), QUOTA_KEY, CALLBACK_AT);
+
+                assertOpenerRefused(outcome);
+                assertEquals(live, cookieBinding.resolve(sessionCookie, CALLBACK_AT).orElseThrow(),
+                        "no re-sealed cookie is issued, so the browser's session is the one it had");
+            }
+
+            @Test
+            @DisplayName("Should answer a navigation widening's same refusal with the bare 403 (matched control)")
+            void shouldKeepTheBare403ForANavigationWidening() {
+                bindLive(sessionBinding);
+                pendWidening(SUBJECT, PendingAuthorizationRecord.Widening.Attempt.SILENT);
+
+                CallbackOutcome outcome = callbackWith(
+                        grant(OTHER_SUBJECT, ClaimValue.forPlainString("openid profile orders:read")));
+
+                assertRefused(outcome);
+                assertNull(outcome.body(), "only the opener landing is answered with the page");
             }
         }
 
@@ -1761,7 +2395,7 @@ class CallbackEndpointTest {
         void shouldRejectNullQuotaKey() {
             assertThrows(NullPointerException.class, () -> endpoint.handle("code=abc&state=" + state, bindingCookieHeader,
                     null, T0));
-            assertTrue(pendingStore.consume(recordId, T0).isPresent(), "the record was never resolved");
+            assertTrue(pendingStore.consume(recordId, state, T0).isPresent(), "the record was never resolved");
         }
     }
 }

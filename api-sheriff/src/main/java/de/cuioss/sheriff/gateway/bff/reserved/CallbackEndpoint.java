@@ -15,14 +15,15 @@
  */
 package de.cuioss.sheriff.gateway.bff.reserved;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -37,6 +38,8 @@ import de.cuioss.sheriff.gateway.bff.pending.PendingAuthorizationRecord;
 import de.cuioss.sheriff.gateway.bff.pending.PendingAuthorizationStore;
 import de.cuioss.sheriff.gateway.bff.session.SessionBinding;
 import de.cuioss.sheriff.gateway.bff.session.SessionRecord;
+import de.cuioss.sheriff.gateway.events.EventType;
+import de.cuioss.sheriff.gateway.events.GatewayException;
 import de.cuioss.sheriff.token.client.flow.AuthorizationCodeFlow;
 import de.cuioss.sheriff.token.client.flow.CallbackParameters;
 import de.cuioss.sheriff.token.client.flow.FlowContext;
@@ -90,13 +93,17 @@ import org.jspecify.annotations.Nullable;
  * rejects {@code 403} a code replayed from a different browser even while it is still live. The
  * full statement of the tradeoff lives on {@link de.cuioss.sheriff.gateway.bff.login.ScopedEngineFlows}.
  * <p>
- * <strong>Browser binding (D2b).</strong> The pending-authorization record is resolved by the
- * unguessable id carried in the {@link BindingCookieCodec browser-binding cookie}, not by the
- * returned {@code state} alone: a callback replayed in a different browser (which carries no
- * binding cookie) is rejected {@code 403} even with a valid {@code state}. The returned
- * {@code state} must additionally match the resolved record's {@code state} (constant-time), so a
- * callback is honoured only when <em>both</em> the binding cookie resolves the record <em>and</em>
- * the {@code state} matches.
+ * <strong>Browser binding (D2b), one proof per flow.</strong> The pending-authorization record is
+ * resolved by the unguessable id a {@link BindingCookieCodec browser-binding cookie} carries, never by
+ * the returned {@code state} alone: a callback replayed in a different browser (which carries no
+ * binding cookie) is rejected {@code 403} even with a valid {@code state}. A browser holds one binding
+ * slot per flow in flight, so the request may prove several records; the returned {@code state} picks
+ * among exactly those. Each record is consumed only when the {@code state} is its own (constant-time,
+ * atomically in the store), so a callback is honoured only when <em>both</em> a binding cookie proves
+ * the record <em>and</em> the {@code state} matches it. A callback that returns another flow's
+ * {@code state}, or a forged one, is refused {@code 403} and consumes nothing: every flow it does not
+ * match still completes. Success and an opener refusal clear the slot of the consumed record only, never
+ * another flow's proof, and the interactive re-drive of a silent widening takes over that same slot.
  * <p>
  * <strong>Engine-driven exchange.</strong> The endpoint hands the record's engine
  * {@code FlowContext} and the parsed parameters to the {@link CodeExchange} seam — the session
@@ -153,7 +160,12 @@ import org.jspecify.annotations.Nullable;
  *       full of live records it raises
  *       {@link de.cuioss.sheriff.gateway.events.EventType#PENDING_AUTHORIZATION_SATURATED} out of
  *       {@link #handle}, no binding cookie is set, the live session is unchanged, and the edge answers
- *       {@code 503} with {@code Retry-After: 30}.</li>
+ *       {@code 503} with {@code Retry-After: 30}, whatever the widening's landing. The re-drive pushes
+ *       its request before it stores anything; when that push fails (the identity provider refuses it, or it times out or fails in transport), the
+ *       {@code 502} {@link EventType#UPSTREAM_ERROR} refusal of
+ *       {@link de.cuioss.sheriff.gateway.bff.login.ScopedEngineFlows} propagates out of {@link #handle}
+ *       for a {@code NAVIGATION} widening, and the edge answers {@code 502}; an {@code OPENER} widening
+ *       is answered the refused completion page instead (below).</li>
  *   <li><strong>Any other error, or any error on the interactive attempt</strong>, is terminal:
  *       {@code 403}, no {@code Set-Cookie}, the live session unchanged and no further redirect.</li>
  *   <li><strong>Success.</strong> The live session is resolved from the request {@code Cookie}
@@ -163,8 +175,9 @@ import org.jspecify.annotations.Nullable;
  *       widening sought beyond the session's granted set ({@code 403} otherwise, so a narrower grant
  *       can never send the browser round the widening again). The grant is then merged into the
  *       <em>live</em> session, which keeps its {@code sessionId}, {@code sessionNonce},
- *       {@code expiresAt} and {@code authTime}, takes the new access, refresh and ID tokens and the
- *       new {@code acr}, and sets both {@code A} and {@code S} to the granted scope. It is written
+ *       {@code expiresAt} and — unless the record is an RFC 9470 step-up, see below — {@code authTime},
+ *       takes the new access, refresh and ID tokens and the new {@code acr}, and sets both {@code A}
+ *       and {@code S} to the granted scope. It is written
  *       through {@link SessionBinding#persistReissuingCookie} — the updating write that also
  *       re-issues the cookie value the browser holds and, like {@code persist}, never creates a
  *       session — and the browser is redirected to the recorded return URL with the cookies that
@@ -173,6 +186,39 @@ import org.jspecify.annotations.Nullable;
  *       (see below). A write the binding cannot hold answers {@code 500}, like a bind failure on
  *       login.</li>
  * </ul>
+ * <strong>The landing of a widening.</strong> A widening record carries a
+ * {@linkplain PendingAuthorizationRecord.Widening.Landing landing}. A
+ * {@link PendingAuthorizationRecord.Widening.Landing#NAVIGATION NAVIGATION} widening — the re-drive of a
+ * navigation to a session route — is answered the {@code 302} to the recorded return URL described above.
+ * An {@link PendingAuthorizationRecord.Widening.Landing#OPENER OPENER} widening — started by the step-up
+ * endpoint for an upstream's challenge — is answered the {@link StepUpCompletionPage completion page}
+ * with the {@code completed} outcome instead, a {@code 200} carrying the same cookies the redirect would
+ * have carried; it never redirects to the API URL the upstream refused.
+ * <p>
+ * <strong>An opener learns of a refusal too.</strong> Every terminal refusal of an
+ * {@link PendingAuthorizationRecord.Widening.Landing#OPENER OPENER} widening — an IdP error the widening
+ * does not re-drive ({@code invalid_scope}, {@code access_denied}, an interaction-needed error on the
+ * interactive attempt, …), a failed code exchange or token validation, validated tokens without a subject,
+ * a subject mismatch, a callback without a live session, a grant still lacking a sought scope, a session
+ * terminated before the write, and a push of the interactive re-drive that fails — is
+ * answered the completion page with the {@code refused} outcome, a {@code 200} carrying only the clear of
+ * the consumed record's binding slot, instead of the bare {@code 400} / {@code 403} / {@code 502} a
+ * {@code NAVIGATION} widening gets. It is the same refusal: nothing is written, the live session stays
+ * exactly as it was, and the WARN records below are emitted unchanged. A refused re-drive push stores
+ * nothing either, because the push precedes the pending store; it is recorded as the step-up endpoint
+ * records a push refused at the step-up start — {@code ApiSheriff-132} by the push's own latch, and one
+ * fixed-text {@code DEBUG} line here. The interaction-needed re-drive of a silent attempt is not a refusal
+ * and stays a {@code 302}, so a popup carries the user on to the interactive attempt. A merge the binding
+ * cannot hold stays the {@code 500} of a failed write, and a saturated pending store on the re-drive stays
+ * the bare {@code 503}, for an {@code OPENER} widening as for a {@code NAVIGATION} one.
+ * <p>
+ * <strong>An RFC 9470 step-up merges like a widening.</strong> A widening record of purpose
+ * {@link PendingAuthorizationRecord.Widening.Purpose#AUTHENTICATION AUTHENTICATION} is the re-drive of the
+ * step-up coordinator. Its callback is checked and merged exactly as a scope widening is — the same
+ * subject checks, the same scope check, the same updating write — and the merged session additionally
+ * takes the new ID token's {@code auth_time} (its own when the token carries none), beside the new
+ * {@code acr} every merge takes. The session keeps its id, so a stronger authentication never destroys
+ * the session it strengthens.
  * <strong>A widening re-issues the cookie and keeps the session.</strong> The step-up endpoint and the
  * scope widening both land here, so this one write covers both. In server mode the browser receives a
  * new cookie value and the value it presented stops resolving at once; the session is the same
@@ -261,6 +307,7 @@ public final class CallbackEndpoint {
     private final SessionBinding sessionBinding;
     private final Duration sessionTtl;
     private final SessionWidening sessionWidening;
+    private final StepUpCompletionPage completionPage;
 
     /**
      * Assembles the callback endpoint with the exchange seam and the gateway-side collaborators it drives.
@@ -273,16 +320,20 @@ public final class CallbackEndpoint {
      * @param sessionWidening    the widening coordinator the single interactive re-drive of a silent
      *                           widening goes through; required, because a widening pending record
      *                           can only exist once it has run
+     * @param completionPage     the page a widening with the
+     *                           {@link PendingAuthorizationRecord.Widening.Landing#OPENER OPENER}
+     *                           landing is answered with
      */
     public CallbackEndpoint(CodeExchange codeExchange, PendingAuthorizationStore pendingStore,
             BindingCookieCodec bindingCookieCodec, SessionBinding sessionBinding, Duration sessionTtl,
-            SessionWidening sessionWidening) {
+            SessionWidening sessionWidening, StepUpCompletionPage completionPage) {
         this.codeExchange = Objects.requireNonNull(codeExchange, "codeExchange");
         this.pendingStore = Objects.requireNonNull(pendingStore, "pendingStore");
         this.bindingCookieCodec = Objects.requireNonNull(bindingCookieCodec, "bindingCookieCodec");
         this.sessionBinding = Objects.requireNonNull(sessionBinding, "sessionBinding");
         this.sessionTtl = Objects.requireNonNull(sessionTtl, "sessionTtl");
         this.sessionWidening = Objects.requireNonNull(sessionWidening, "sessionWidening");
+        this.completionPage = Objects.requireNonNull(completionPage, "completionPage");
     }
 
     /**
@@ -296,14 +347,16 @@ public final class CallbackEndpoint {
      * @param quotaKey     the callback request's quota key, the key the pending record of an
      *                     interactive widening re-drive is counted under
      * @param now         the reference instant (TTL anchor for pending resolution and session expiry)
-     * @return the redirect outcome on success or on the interactive re-drive of a silent widening, a
-     *         {@code 400}/{@code 403} error outcome when the callback is rejected or a widening is
+     * @return the redirect outcome on success or on the interactive re-drive of a silent widening, the
+     *         completion page on the success or the terminal refusal of an
+     *         {@link PendingAuthorizationRecord.Widening.Landing#OPENER OPENER} widening, a
+     *         {@code 400}/{@code 403} error outcome when the callback is rejected or any other widening is
      *         refused, or a {@code 500} error outcome when the validated session could not be bound
      *         or persisted (e.g. the sealed cookie-mode value exceeds the cookie-size budget)
-     * @throws de.cuioss.sheriff.gateway.events.GatewayException with
-     *                                                           {@code PENDING_AUTHORIZATION_SATURATED}
-     *                                                           when an interactive re-drive finds the
-     *                                                           pending store full of live records
+     * @throws GatewayException with {@code PENDING_AUTHORIZATION_SATURATED} when an interactive re-drive
+     *                          finds the pending store full of live records, and with {@code UPSTREAM_ERROR}
+     *                          when the pushed request of the interactive re-drive of a {@code NAVIGATION}
+     *                          widening fails
      */
     public CallbackOutcome handle(String rawParameters, @Nullable String cookieHeader, String quotaKey,
             Instant now) {
@@ -325,28 +378,24 @@ public final class CallbackEndpoint {
             return CallbackOutcome.error(BAD_REQUEST);
         }
 
-        Optional<String> recordId = bindingCookieCodec.readRecordId(cookieHeader);
-        if (recordId.isEmpty()) {
+        List<BindingCookieCodec.Binding> bindings = bindingCookieCodec.readBindings(cookieHeader);
+        if (bindings.isEmpty()) {
             LOGGER.debug("OIDC callback without a browser-binding cookie — rejected");
             return CallbackOutcome.error(FORBIDDEN);
         }
 
-        Optional<PendingAuthorizationRecord> resolved = pendingStore.consume(recordId.get(), now);
-        if (resolved.isEmpty()) {
-            LOGGER.debug("OIDC callback binding cookie resolved no live pending record — rejected");
+        Optional<Consumed> consumed = consumeProven(bindings, Objects.requireNonNull(params.state(), "state"), now);
+        if (consumed.isEmpty()) {
+            LOGGER.debug("OIDC callback binding cookies prove no live pending record of the returned state — rejected");
             return CallbackOutcome.error(FORBIDDEN);
         }
-        PendingAuthorizationRecord pending = resolved.get();
+        PendingAuthorizationRecord pending = consumed.get().pending();
+        int slot = consumed.get().slot();
 
-        if (!constantTimeEquals(pending.flowContext().state(), params.state())) {
-            LOGGER.debug("OIDC callback state did not match the bound pending record — rejected");
-            return CallbackOutcome.error(FORBIDDEN);
-        }
-
-        // Only now — the binding cookie resolved the record and the state matched — is an IdP error
+        // Only now — a binding cookie proved the record and the state matched it — is an IdP error
         // response honoured, so a forged error from another browser can never drive a re-drive.
         if (params.hasError()) {
-            return answerError(params, pending, quotaKey, now);
+            return answerError(params, pending, slot, quotaKey, now);
         }
 
         AuthorizationCodeFlow.AuthenticationResult result;
@@ -354,19 +403,40 @@ public final class CallbackEndpoint {
             result = codeExchange.exchange(pending.flowContext(), params);
         } catch (TokenSheriffException engineFailure) {
             LOGGER.debug(engineFailure, "OIDC callback code exchange / token validation failed");
-            return CallbackOutcome.error(BAD_REQUEST);
+            return refuse(pending.widening(), slot, BAD_REQUEST);
         }
         PendingAuthorizationRecord.Widening widening = pending.widening();
-        return widening == null ? completeLogin(result, pending, cookieHeader, now)
-                : completeWidening(result, pending, widening, cookieHeader, now);
+        return widening == null ? completeLogin(result, pending, slot, cookieHeader, now)
+                : completeWidening(result, pending, widening, slot, cookieHeader, now);
+    }
+
+    /**
+     * Consumes the record of the returned {@code state} among the records the request's binding cookies
+     * prove, in slot order. Each attempt is one atomic store operation that removes a record only for its
+     * own {@code state}, so the records of the other flows stay stored.
+     */
+    private Optional<Consumed> consumeProven(List<BindingCookieCodec.Binding> bindings, String state, Instant now) {
+        for (BindingCookieCodec.Binding binding : bindings) {
+            Optional<PendingAuthorizationRecord> resolved = pendingStore.consume(binding.recordId(), state, now);
+            if (resolved.isPresent()) {
+                return Optional.of(new Consumed(resolved.get(), binding.slot()));
+            }
+        }
+        return Optional.empty();
+    }
+
+    /** A consumed pending record and the binding slot whose cookie proved it. */
+    private record Consumed(PendingAuthorizationRecord pending, int slot) {
     }
 
     /**
      * Answers an IdP error response on an already-bound callback: {@code 400} for a login; for a
      * widening, exactly one interactive re-drive when a silent attempt needs interaction, otherwise a
-     * terminal {@code 403} leaving the live session unchanged.
+     * terminal {@code 403} leaving the live session unchanged. A refused push of that re-drive is the
+     * terminal refusal of an {@code OPENER} widening; for a {@code NAVIGATION} widening it propagates as
+     * the {@code 502} {@link EventType#UPSTREAM_ERROR}. A saturated pending store propagates for both.
      */
-    private CallbackOutcome answerError(CallbackParameters params, PendingAuthorizationRecord pending,
+    private CallbackOutcome answerError(CallbackParameters params, PendingAuthorizationRecord pending, int slot,
             String quotaKey, Instant now) {
         String error = params.error();
         String reason = error != null && KNOWN_AUTHORIZATION_ERRORS.contains(error) ? error : REASON_OTHER;
@@ -377,42 +447,76 @@ public final class CallbackEndpoint {
         }
         if (widening.attempt() == PendingAuthorizationRecord.Widening.Attempt.SILENT
                 && INTERACTION_NEEDED.contains(reason)) {
-            LoginRedirect redrive = sessionWidening.redriveInteractive(pending, quotaKey, now);
+            LoginRedirect redrive;
+            try {
+                // The interactive attempt takes over the consumed record's slot, displacing no other proof.
+                redrive = sessionWidening.redriveInteractive(pending, slot, quotaKey, now);
+            } catch (GatewayException failure) {
+                if (failure.getEventType() != EventType.UPSTREAM_ERROR
+                        || widening.landing() != PendingAuthorizationRecord.Widening.Landing.OPENER) {
+                    throw failure;
+                }
+                // The push precedes the pending store: nothing was stored, no cookie minted, the session
+                // untouched. Any failed push (the identity provider's refusal, a timeout or a transport error)
+                // reaches the opener as the refused page, as at the step-up start.
+                LOGGER.debug("Interactive re-drive push of an opener widening failed — refused");
+                return refuse(widening, slot, FORBIDDEN);
+            }
             LOGGER.debug("Silent session widening needs interaction (%s) — re-driving one interactive attempt",
                     reason);
             return CallbackOutcome.redirect(redrive.authorizationUrl(), redrive.setCookieHeaders());
         }
         LOGGER.warn(BffLogMessages.WARN.SESSION_WIDENING_REFUSED, reason);
-        return CallbackOutcome.error(FORBIDDEN);
+        return refuse(widening, slot, FORBIDDEN);
+    }
+
+    /**
+     * The terminal refusal of a callback, which leaves the live session untouched: for an
+     * {@link PendingAuthorizationRecord.Widening.Landing#OPENER OPENER} widening the completion page with
+     * the {@code refused} outcome, carrying only the clear of the consumed record's own binding slot; for a
+     * login and a {@link PendingAuthorizationRecord.Widening.Landing#NAVIGATION NAVIGATION} widening the
+     * bare error status.
+     *
+     * @param widening the pending record's widening, {@code null} for a login
+     * @param slot     the binding slot whose cookie proved the consumed record
+     * @param status   the error status a record without the opener landing is answered with
+     */
+    private CallbackOutcome refuse(PendingAuthorizationRecord.@Nullable Widening widening, int slot, int status) {
+        if (widening != null && widening.landing() == PendingAuthorizationRecord.Widening.Landing.OPENER) {
+            return CallbackOutcome.page(completionPage.render(StepUpCompletionPage.Outcome.REFUSED),
+                    List.of(bindingCookieCodec.toClearingSetCookieHeader(slot)));
+        }
+        return CallbackOutcome.error(status);
     }
 
     /**
      * Merges a successful widening grant into the live session the request carries, after checking
      * that it is the same identity and that the grant carries the scopes the widening sought. The
      * merge is written through the binding's re-issuing updating write, so a session the binding
-     * reports gone at that point is refused {@code 403} instead of being created anew, and the cookies
-     * that write produced are the ones the redirect carries.
+     * reports gone at that point is refused instead of being created anew, and the cookies that write
+     * produced are the ones the redirect or the completion page carries. Every refusal goes through
+     * {@link #refuse}, so an opener widening learns of it from the completion page.
      */
     private CallbackOutcome completeWidening(AuthorizationCodeFlow.AuthenticationResult result,
-            PendingAuthorizationRecord pending, PendingAuthorizationRecord.Widening widening,
+            PendingAuthorizationRecord pending, PendingAuthorizationRecord.Widening widening, int slot,
             @Nullable String cookieHeader, Instant now) {
         AccessTokenContent accessToken = result.accessToken();
         IdTokenContent idToken = result.idToken();
         Optional<String> subject = idToken.getSubject().or(accessToken::getSubject);
         if (subject.isEmpty()) {
             LOGGER.debug("OIDC widening callback validated tokens carried no subject — rejected");
-            return CallbackOutcome.error(BAD_REQUEST);
+            return refuse(widening, slot, BAD_REQUEST);
         }
         Optional<SessionRecord> resolvedLive = sessionBinding.resolve(cookieHeader, now);
         if (resolvedLive.isEmpty()) {
             LOGGER.debug("OIDC widening callback carried no live session — rejected");
-            return CallbackOutcome.error(FORBIDDEN);
+            return refuse(widening, slot, FORBIDDEN);
         }
         SessionRecord live = resolvedLive.get();
         // The identity is re-checked on the resolved record, never taken from the pending record alone.
         if (!live.sub().equals(subject.get()) || !live.sub().equals(widening.sub())) {
             LOGGER.warn(BffLogMessages.WARN.SESSION_WIDENING_IDENTITY_MISMATCH);
-            return CallbackOutcome.error(FORBIDDEN);
+            return refuse(widening, slot, FORBIDDEN);
         }
 
         Set<String> granted = activeScopes(accessToken, pending);
@@ -422,7 +526,7 @@ public final class CallbackEndpoint {
             // A narrower grant merged into the session would leave the route's scope missing and send
             // the browser round the widening again — refuse instead, the session unchanged.
             LOGGER.warn(BffLogMessages.WARN.SESSION_WIDENING_REFUSED, REASON_SCOPE_NOT_GRANTED);
-            return CallbackOutcome.error(FORBIDDEN);
+            return refuse(widening, slot, FORBIDDEN);
         }
         // The merged tokens belong to the identity-provider session that answered this widening, so the
         // session is indexed under that session's sid; an ID token carrying none leaves its own in place.
@@ -436,7 +540,7 @@ public final class CallbackEndpoint {
                 .sid(grantSid != null ? grantSid : live.sid())
                 .expiresAt(live.expiresAt())
                 .acr(claim(idToken, CLAIM_ACR))
-                .authTime(live.authTime())
+                .authTime(mergedAuthTime(idToken, widening, live))
                 .sessionNonce(live.sessionNonce())
                 .activeScopes(granted)
                 // S is what this grant returned, never the union with an earlier one: a scope the
@@ -462,22 +566,41 @@ public final class CallbackEndpoint {
             // a back-channel logout). Nothing was written, so it stays terminated; the answer is the
             // one a callback without a live session gets, and the grant's tokens are dropped unstored.
             LOGGER.warn(BffLogMessages.WARN.SESSION_WIDENING_REFUSED, REASON_SESSION_TERMINATED);
-            return CallbackOutcome.error(FORBIDDEN);
+            return refuse(widening, slot, FORBIDDEN);
         }
 
         Set<String> added = new TreeSet<>(granted);
         added.removeAll(live.grantedScopes());
         LOGGER.info(BffLogMessages.INFO.SESSION_WIDENED, String.join(" ", added));
         List<String> setCookies = new ArrayList<>(persisted.get().setCookieHeaders());
-        setCookies.add(bindingCookieCodec.toClearingSetCookieHeader());
+        setCookies.add(bindingCookieCodec.toClearingSetCookieHeader(slot));
+        if (widening.landing() == PendingAuthorizationRecord.Widening.Landing.OPENER) {
+            // The step-up was started for an upstream's challenge from a popup or a hidden iframe: the
+            // opener learns the outcome from the page and retries; nothing is redirected to.
+            return CallbackOutcome.page(completionPage.render(StepUpCompletionPage.Outcome.COMPLETED), setCookies);
+        }
         return CallbackOutcome.redirect(pending.returnUrl(), setCookies);
+    }
+
+    /**
+     * The authentication time of the merged session: an RFC 9470 step-up re-authenticated the subject, so
+     * it takes the new ID token's {@code auth_time}, falling back to the session's own when the token
+     * carries none; a scope widening keeps the session's own.
+     */
+    private static @Nullable Instant mergedAuthTime(IdTokenContent idToken,
+            PendingAuthorizationRecord.Widening widening, SessionRecord live) {
+        if (widening.purpose() != PendingAuthorizationRecord.Widening.Purpose.AUTHENTICATION) {
+            return live.authTime();
+        }
+        Instant stepped = claimEpochSeconds(idToken, CLAIM_AUTH_TIME);
+        return stepped != null ? stepped : live.authTime();
     }
 
     /**
      * Completes a login: ends the session the request still carries, then binds the new one.
      */
     private CallbackOutcome completeLogin(AuthorizationCodeFlow.AuthenticationResult result,
-            PendingAuthorizationRecord pending, @Nullable String cookieHeader, Instant now) {
+            PendingAuthorizationRecord pending, int slot, @Nullable String cookieHeader, Instant now) {
         AccessTokenContent accessToken = result.accessToken();
         IdTokenContent idToken = result.idToken();
         Optional<String> subject = idToken.getSubject().or(accessToken::getSubject);
@@ -532,7 +655,7 @@ public final class CallbackEndpoint {
         }
 
         List<String> setCookies = new ArrayList<>(bound.setCookieHeaders());
-        setCookies.add(bindingCookieCodec.toClearingSetCookieHeader());
+        setCookies.add(bindingCookieCodec.toClearingSetCookieHeader(slot));
         return CallbackOutcome.redirect(pending.returnUrl(), setCookies);
     }
 
@@ -603,13 +726,6 @@ public final class CallbackEndpoint {
         return value == null || value.isBlank();
     }
 
-    private static boolean constantTimeEquals(@Nullable String expected, @Nullable String actual) {
-        if (expected == null || actual == null) {
-            return false;
-        }
-        return MessageDigest.isEqual(expected.getBytes(StandardCharsets.UTF_8), actual.getBytes(StandardCharsets.UTF_8));
-    }
-
     /**
      * The engine code-exchange seam. The session runtime binds it to the engine as
      * {@code (context, params) -> authorizationCodeFlow.exchange(providerMetadata, context, params,
@@ -640,24 +756,30 @@ public final class CallbackEndpoint {
     }
 
     /**
-     * The framework-agnostic result of a callback: either a {@code 302} redirect carrying
-     * {@code Set-Cookie} headers, or an error status with no body semantics for the edge
-     * to render. Token material never appears here — only the opaque cookie headers and the
-     * redirect location.
+     * The framework-agnostic result of a callback: a {@code 302} redirect carrying
+     * {@code Set-Cookie} headers, the {@code 200} completion page of an
+     * {@link PendingAuthorizationRecord.Widening.Landing#OPENER OPENER} widening carrying its fixed
+     * headers and the {@code Set-Cookie} headers, or an error status with no body semantics for the edge
+     * to render. Token material never appears here — only the opaque cookie headers, the redirect
+     * location and the fixed page.
      *
-     * @param status         the HTTP status the edge returns
-     * @param location       the redirect target, {@code null} for an error
+     * @param status           the HTTP status the edge returns
+     * @param location         the redirect target, {@code null} for the page and for an error
+     * @param body             the rendered completion page, {@code null} for a redirect and for an error
+     * @param headers          the page's fixed response headers, empty for a redirect and for an error
      * @param setCookieHeaders the {@code Set-Cookie} header values to emit, empty for an error
      * @author API Sheriff Team
      * @since 1.0
      */
     // cui-rewrite:disable AnnotationNewlineFormat
-    public record CallbackOutcome(int status, @Nullable String location, List<String> setCookieHeaders) {
+    public record CallbackOutcome(int status, @Nullable String location, @Nullable String body,
+    Map<String, String> headers, List<String> setCookieHeaders) {
 
         /**
-         * Canonical constructor defensively copying the cookies.
+         * Canonical constructor defensively copying the headers in order and the cookies.
          */
         public CallbackOutcome {
+            headers = headers == null ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(headers));
             setCookieHeaders = setCookieHeaders == null ? List.of() : List.copyOf(setCookieHeaders);
         }
 
@@ -670,7 +792,20 @@ public final class CallbackEndpoint {
          */
         public static CallbackOutcome redirect(String location, List<String> setCookieHeaders) {
             Objects.requireNonNull(location, "location");
-            return new CallbackOutcome(FOUND, location, setCookieHeaders);
+            return new CallbackOutcome(FOUND, location, null, Map.of(), setCookieHeaders);
+        }
+
+        /**
+         * The {@code 200} completion page.
+         *
+         * @param page             the rendered completion page
+         * @param setCookieHeaders the {@code Set-Cookie} header values to emit
+         * @return the page outcome
+         */
+        public static CallbackOutcome page(StepUpCompletionPage.Page page, List<String> setCookieHeaders) {
+            Objects.requireNonNull(page, "page");
+            return new CallbackOutcome(StepUpCompletionPage.STATUS, null, page.body(), page.headers(),
+                    setCookieHeaders);
         }
 
         /**
@@ -680,7 +815,7 @@ public final class CallbackEndpoint {
          * @return the error outcome
          */
         public static CallbackOutcome error(int status) {
-            return new CallbackOutcome(status, null, List.of());
+            return new CallbackOutcome(status, null, null, Map.of(), List.of());
         }
 
         /**

@@ -202,7 +202,7 @@ class ConfigModelContractTest {
                         .refresh(new OidcConfig.Refresh(true, 60, "reauthenticate"))
                         .maxSessions(10000)
                         .build())
-                .stepUp(new OidcConfig.StepUp(true, false, "/session/step-up"))
+                .stepUp(new OidcConfig.StepUp("/session/step-up"))
                 .userInfo(userInfo())
                 .login(new OidcConfig.Login("/session/login", null))
                 .backChannelOrigin(BACK_CHANNEL_ORIGIN)
@@ -458,14 +458,11 @@ class ConfigModelContractTest {
                             new OidcConfig.Refresh(true, 60, "reject"),
                             new OidcConfig.Refresh(true, 60, "reject"),
                             new OidcConfig.Refresh(false, null, null)),
-                    voCase("OidcConfig.StepUp", new OidcConfig.StepUp(true, false, null),
-                            new OidcConfig.StepUp(true, false, null),
-                            new OidcConfig.StepUp(false, true, null)),
-                    // The step-up path participates in identity: the unequal instance varies only that
-                    // component, so dropping it from equals() fails this case alone.
-                    voCase("OidcConfig.StepUp (path)", new OidcConfig.StepUp(null, null, "/auth/step-up"),
-                            new OidcConfig.StepUp(null, null, "/auth/step-up"),
-                            new OidcConfig.StepUp(null, null, "/auth/other")),
+                    // The step-up path is the record's one component and so its whole identity: the
+                    // unequal instance varies only that component.
+                    voCase("OidcConfig.StepUp", new OidcConfig.StepUp("/auth/step-up"),
+                            new OidcConfig.StepUp("/auth/step-up"),
+                            new OidcConfig.StepUp("/auth/other")),
                     voCase("OidcConfig.UserInfo", userInfo(), userInfo(),
                             new OidcConfig.UserInfo("/other", List.of("sub"), List.of())),
                     voCase("OidcConfig.Login", new OidcConfig.Login("/session/login", "/home"),
@@ -666,10 +663,23 @@ class ConfigModelContractTest {
         @Test
         void authConfigBuilderMatchesConstructor() {
             // Positional on purpose: the canonical constructor is the subject the builder is compared to.
-            AuthConfig viaCtor = new AuthConfig(Require.BEARER, false, true);
+            AuthConfig viaCtor = new AuthConfig(Require.BEARER, false, true, true);
             AuthConfig viaBuilder = AuthConfig.builder().require(Require.BEARER).tokenRelay(false)
-                    .sessionFallback(true).build();
+                    .sessionFallback(true).upstreamStepUp(true).build();
             assertEquals(viaCtor, viaBuilder);
+        }
+
+        @Test
+        void authConfigUpstreamStepUpResolvesOnlyADeclaredTrue() {
+            assertAll("auth.upstream_step_up is off unless declared true",
+                    () -> assertFalse(AuthConfig.builder().require(Require.SESSION).build().effectiveUpstreamStepUp(),
+                            "an omitted key resolves to false"),
+                    () -> assertNull(AuthConfig.builder().require(Require.SESSION).build().upstreamStepUp(),
+                            "an omitted key stays absent on the record"),
+                    () -> assertFalse(AuthConfig.builder().require(Require.SESSION).upstreamStepUp(false).build()
+                            .effectiveUpstreamStepUp(), "a declared false resolves to false"),
+                    () -> assertTrue(AuthConfig.builder().require(Require.SESSION).upstreamStepUp(true).build()
+                            .effectiveUpstreamStepUp(), "a declared true resolves to true"));
         }
 
         @Test
@@ -738,15 +748,14 @@ class ConfigModelContractTest {
 
         @Test
         void stepUpBuilderMatchesConstructorAndCarriesThePath() {
-            OidcConfig.StepUp viaCtor = new OidcConfig.StepUp(null, null, "/auth/step-up");
+            OidcConfig.StepUp viaCtor = new OidcConfig.StepUp("/auth/step-up");
             OidcConfig.StepUp viaBuilder = OidcConfig.StepUp.builder().path("/auth/step-up").build();
-            assertAll("the step-up path is the third component and is independent of the RFC 9470 keys",
+            assertAll("the step-up path is the record's one component",
                     () -> assertEquals(viaCtor, viaBuilder),
                     () -> assertEquals("/auth/step-up", viaCtor.path()),
-                    () -> assertNull(viaCtor.enabled(), "the path does not imply enabled"),
-                    () -> assertNull(viaCtor.honorUpstreamChallenge()),
-                    () -> assertNull(new OidcConfig.StepUp(true, true, null).path(),
-                            "an omitted path stays absent"));
+                    () -> assertEquals(1, OidcConfig.StepUp.class.getRecordComponents().length,
+                            "the block carries the path only"),
+                    () -> assertNull(new OidcConfig.StepUp(null).path(), "an omitted path stays absent"));
         }
 
         @Test
@@ -1435,7 +1444,7 @@ class ConfigModelContractTest {
         void authConfigRequiresRequire() {
             // Positional on purpose: the canonical constructor's mandatory-field check is the subject.
             NullPointerException ex = assertThrows(NullPointerException.class,
-                    () -> new AuthConfig(null, null, null));
+                    () -> new AuthConfig(null, null, null, null));
             assertEquals("require", ex.getMessage());
         }
 

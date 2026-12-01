@@ -38,9 +38,18 @@ import org.jspecify.annotations.Nullable;
  * {@code require: session} route. It resolves to {@code false} when absent (see
  * {@link #effectiveSessionFallback()}); boot validation refuses it on any other posture.
  * <p>
+ * {@code upstream_step_up} turns on the upstream-signalled step-up leg: an upstream answer
+ * carrying an RFC 6750 {@code insufficient_scope} or an RFC 9470
+ * {@code insufficient_user_authentication} challenge is answered by the gateway — a refresh and
+ * one replay of a bodyless request, or a browser step-up — instead of being relayed. It acts on
+ * session-bearing routes only ({@code require: session}, and the session branch of a
+ * {@code session_fallback} route), resolves to {@code false} when absent (see
+ * {@link #effectiveUpstreamStepUp()}), and boot validation refuses it on a route whose effective
+ * posture bears no session and when {@code oidc.step_up.path} is not configured.
+ * <p>
  * The block is replaced <em>wholesale</em> through the route &rarr; endpoint &rarr; anchor
- * cascade, so a route-level block that omits {@code token_relay} or
- * {@code session_fallback} resolves it to the default rather than inheriting a lower-level
+ * cascade, so a route-level block that omits {@code token_relay}, {@code session_fallback} or
+ * {@code upstream_step_up} resolves it to the default rather than inheriting a lower-level
  * value.
  * <p>
  * The block carries no scope list: the scopes a route needs are declared additively by the
@@ -56,11 +65,18 @@ import org.jspecify.annotations.Nullable;
  * @param sessionFallback whether a {@code require: bearer} route also serves requests
  *                        without an {@code Authorization} header through the session
  *                        branch, {@code null} when omitted (resolves to {@code false})
+ * @param upstreamStepUp  whether the gateway answers an upstream step-up challenge on a
+ *                        session-bearing route instead of relaying it, {@code null} when
+ *                        omitted (resolves to {@code false})
  * @author API Sheriff Team
  * @since 1.0
  */
 @Builder
-public record AuthConfig(Require require, @Nullable Boolean tokenRelay, @Nullable Boolean sessionFallback) {
+public record AuthConfig(
+        Require require,
+        @Nullable Boolean tokenRelay,
+        @Nullable Boolean sessionFallback,
+        @Nullable Boolean upstreamStepUp) {
 
     /**
      * Canonical constructor requiring {@code require}.
@@ -88,5 +104,21 @@ public record AuthConfig(Require require, @Nullable Boolean tokenRelay, @Nullabl
      */
     public boolean effectiveSessionFallback() {
         return Boolean.TRUE.equals(sessionFallback);
+    }
+
+    /**
+     * Resolves the declared {@code upstream_step_up} value: an omitted key relays every upstream
+     * answer, challenges included, exactly as before the key existed.
+     * <p>
+     * The value says only that the leg is requested. It acts on a route whose effective posture
+     * bears a session — {@code require: session}, or {@code require: bearer} with
+     * {@code session_fallback: true} on its session branch — and boot validation refuses a
+     * declaring scope that resolves it onto any other posture.
+     *
+     * @return {@code true} only when {@code upstream_step_up: true} is declared, {@code false}
+     *         otherwise
+     */
+    public boolean effectiveUpstreamStepUp() {
+        return Boolean.TRUE.equals(upstreamStepUp);
     }
 }

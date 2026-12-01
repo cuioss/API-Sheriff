@@ -81,6 +81,11 @@ import org.jspecify.annotations.Nullable;
  * instance is built with {@link #withGatewayOrigin(String)}, so the gateway's own origin — the origin of
  * the confirmation page whose form posts back to the logout path — is trusted there even when the
  * configured {@code session.csrf.trusted_origins} leaves it out.
+ * <p>
+ * <strong>The step-up navigation.</strong> {@link #provesTrustedStepUpNavigation(String, FetchMetadata)}
+ * is the same proof for the step-up endpoint's upstream-signalled trigger, which starts a widening for a
+ * scope the request names; it differs only in also admitting the {@code iframe} destination of a
+ * hidden iframe. The step-up endpoint is handed the same gateway-origin-trusting instance.
  *
  * @author API Sheriff Team
  * @since 1.0
@@ -96,6 +101,12 @@ public final class CsrfDefence {
     private static final String NAVIGATE_MODE = "navigate";
     /** The {@code Sec-Fetch-Dest} value of a top-level navigation; a frame sends {@code iframe} or {@code frame}. */
     private static final String DOCUMENT_DEST = "document";
+    /** The {@code Sec-Fetch-Dest} value of a navigation inside an {@code <iframe>}. */
+    private static final String IFRAME_DEST = "iframe";
+    /** The destinations the logout navigation proof admits: a top-level document only. */
+    private static final Set<String> DOCUMENT_DESTINATIONS = Set.of(DOCUMENT_DEST);
+    /** The destinations the step-up navigation proof admits: a top-level document or an iframe. */
+    private static final Set<String> STEP_UP_DESTINATIONS = Set.of(DOCUMENT_DEST, IFRAME_DEST);
     private static final Set<HttpMethod> SAFE_METHODS = EnumSet.of(HttpMethod.GET, HttpMethod.HEAD, HttpMethod.OPTIONS);
 
     private static final String DISPOSITION_UNTRUSTED_ORIGIN = "untrusted-origin";
@@ -246,10 +257,43 @@ public final class CsrfDefence {
      *         {@code Sec-Fetch-Site}; {@code false} otherwise
      */
     public boolean provesTrustedDocumentNavigation(@Nullable String origin, FetchMetadata fetchMetadata) {
+        return provesTrustedNavigation(origin, fetchMetadata, DOCUMENT_DESTINATIONS);
+    }
+
+    /**
+     * Whether a request is a navigation from a trusted origin that may start an upstream-signalled
+     * step-up — the proof the step-up endpoint asks before it starts a widening or an RFC 9470 step-up
+     * for a scope or an authentication context the request itself names. It is the proof of
+     * {@link #provesTrustedDocumentNavigation(String, FetchMetadata)} with one difference: the
+     * destination may be {@code document} (a popup or a top-level navigation) or {@code iframe} (the
+     * hidden iframe a single-page application hosts the step-up in). Everything else is the same — no
+     * speculative-load marker, a {@code Sec-Fetch-Mode} that is absent or {@code navigate}, and a trusted
+     * {@code Origin} or, with {@code Origin} absent, {@code Sec-Fetch-Site: same-origin}. A cross-site
+     * link, a cross-site frame, a prefetch and any subresource therefore lack the proof, so no page of
+     * another site can start a step-up for a scope it chose.
+     * <p>
+     * Thread-safe: the defence is immutable.
+     *
+     * @param origin        the request's first {@code Origin} header value, {@code null} when absent
+     * @param fetchMetadata the request's Fetch Metadata headers, each {@code null} when absent
+     * @return {@code true} when the request is a non-speculative document or iframe navigation with a
+     *         trusted {@code Origin}, or with no {@code Origin} and a {@code same-origin}
+     *         {@code Sec-Fetch-Site}; {@code false} otherwise
+     */
+    public boolean provesTrustedStepUpNavigation(@Nullable String origin, FetchMetadata fetchMetadata) {
+        return provesTrustedNavigation(origin, fetchMetadata, STEP_UP_DESTINATIONS);
+    }
+
+    /**
+     * The one navigation proof of both entry points, differing only in the {@code Sec-Fetch-Dest} values
+     * admitted.
+     */
+    private boolean provesTrustedNavigation(@Nullable String origin, FetchMetadata fetchMetadata,
+            Set<String> destinations) {
         Objects.requireNonNull(fetchMetadata, "fetchMetadata");
         if (fetchMetadata.purpose() != null
                 || !absentOrEqual(fetchMetadata.mode(), NAVIGATE_MODE)
-                || !absentOrEqual(fetchMetadata.dest(), DOCUMENT_DEST)) {
+                || !absentOrOneOf(fetchMetadata.dest(), destinations)) {
             return false;
         }
         if (origin != null) {
@@ -262,6 +306,11 @@ public final class CsrfDefence {
     /** Whether a Fetch Metadata value is absent or, compared case-insensitively, the expected one. */
     private static boolean absentOrEqual(@Nullable String value, String expected) {
         return value == null || expected.equals(value.toLowerCase(Locale.ROOT));
+    }
+
+    /** Whether a Fetch Metadata value is absent or, compared case-insensitively, one of the expected ones. */
+    private static boolean absentOrOneOf(@Nullable String value, Set<String> expected) {
+        return value == null || expected.contains(value.toLowerCase(Locale.ROOT));
     }
 
     /**

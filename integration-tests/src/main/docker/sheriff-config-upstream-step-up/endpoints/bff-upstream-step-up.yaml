@@ -1,0 +1,40 @@
+# yaml-language-server: $schema=../../../../../../api-sheriff/src/main/resources/schema/endpoint.schema.json
+# The session route that turns the upstream-signalled step-up leg on (auth.upstream_step_up: true),
+# exercised by BffUpstreamStepUpIT on a one-off gateway whose gateway.yaml it derives from sheriff-config.
+#
+# WHY IT IS NOT UNDER sheriff-config/endpoints/. Every gateway instance of the stack mounts that
+# directory, so a route declared there would turn the leg on for every instance, the two
+# single-variable matched pairs included. The test copies this file into the configuration directory
+# it assembles below target/, beside the shared endpoint files, and no other gateway loads it.
+#
+# WHAT THE ROUTE DOES. The route lives under the 'app' anchor (type: bff, access: authenticated,
+# require: session) and nests under /app, disjoint from the shared bff-session-mediated route by
+# specificity. The endpoint-level auth block replaces the anchor's wholesale, so it restates
+# require: session and adds upstream_step_up: true; token_relay is left at its default, so the
+# session's access token is relayed and a scope challenge has a token a refresh could replace. On a
+# challenge the upstream answers before any client byte is written:
+#   * an insufficient_scope challenge for a scope inside the session's granted set, on a GET or HEAD
+#     dispatched without a body, is answered by one scope-driven refresh and exactly one replay;
+#   * every other challenge -- a scope outside the granted set, a request with a body, an RFC 9470
+#     insufficient_user_authentication challenge -- is answered 403 application/problem+json with a
+#     step_up_url on the gateway's oidc.step_up.path, except a challenge for something the session
+#     already holds, which the loop guard answers 403 without a step_up_url.
+#
+# The UPSTREAM alias resolves to the ChallengingUpstreamRig container, because the test sets
+# TOPOLOGY_UPSTREAM on the gateway (see BffUpstreamStepUpIT). The shared /app route reaches the same
+# upstream without the key and relays its challenge unchanged, which is the matched control.
+#
+# The file declares no allowed_methods, forward or security_filter key: the assertions it backs are
+# about the challenge answer, not about a bound on the request.
+endpoint:
+  id: bff-upstream-step-up
+  enabled: true
+  base_url: UPSTREAM
+  anchor: app
+  auth:
+    require: session
+    upstream_step_up: true
+  routes:
+    - id: bff-upstream-step-up
+      match:
+        path_prefix: /app/challenged

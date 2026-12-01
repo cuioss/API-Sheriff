@@ -1,0 +1,373 @@
+= ADR-0086: Upstream-signalled step-up refreshes and replays a bodyless request once and answers every other challenge with a browser step-up that merges into the live session
+:toc: left
+:toclevels: 3
+:toc-title: Table of Contents
+:sectnums:
+:source-highlighter: highlight.js
+
+// adr-metadata
+// summary: On a session route whose effective auth block declares upstream_step_up: true (off by default, anchor/endpoint/route, refused at boot on a posture without a session or without oidc.step_up.path, each on its own), the gateway reads the upstream answer before any client byte is written; a malformed or over-bound challenge is no challenge and is relayed unchanged; an RFC 6750 insufficient_scope challenge for scopes inside the session's granted set on a bodyless GET or HEAD is answered by one scope-driven refresh and, when the refreshed session carries the named scopes and every scope the route needs, exactly one replay with only Authorization changed, every other actionable challenge (a scope outside the grant, a body-bearing or other-method request, a refresh that obtained less, an RFC 9470 insufficient_user_authentication challenge) by 403 UPSTREAM_STEP_UP_REQUIRED carrying only a step_up_url on the shared oidc.step_up.path, whose upstream-signalled trigger demands a same-origin navigation proof and a live session, merges the scope widening or the acr step-up into the live session and lands on a nonce-CSP completion page that posts completed or refused to its opener; a challenge the session already satisfies is the terminal 403 without step_up_url (ApiSheriff-155); the leg adds at most one refresh, replay and step-up answer to a request, beside any refresh the session stage made before dispatch; a request-body replay buffer, an unbounded replay, a separate reserved path and reusing the gateway-declared leg are rejected; the two inert oidc.step_up switches are removed; no ADR-0018 amendment is owed.
+// tags: auth, bff, session, oidc, step-up, scopes, replay, rfc6750, rfc9470, security
+// affects: api-sheriff, integration-tests
+// supersedes:
+// end-adr-metadata
+
+== Status
+
+Accepted
+
+== Context
+
+A session route relays a mediated access token to its upstream, and the upstream is the component
+that finally decides what that token may do. Two standards let it say why it refuses: RFC 6750 §3.1
+(`403` with `WWW-Authenticate: Bearer error="insufficient_scope", scope="..."`) and RFC 9470 (`401`
+with `error="insufficient_user_authentication"` and the `acr_values` / `max_age` it demands). Relayed
+as they are, both reach a browser application that cannot act on them: it holds no token, cannot
+talk to the identity provider, and has no way to ask the gateway for more.
+
+The gateway already obtains scopes a route *declares*
+(link:0057-Session_routes_obtain_their_declared_scopes_by_refreshing_inside_the_grant_and_widening_the_live_session_outside_it.adoc[ADR-0057]):
+it compares before dispatch and refreshes inside the session's granted set `S` or widens the live
+session outside it. That leg cannot cover what only the upstream knows -- a per-resource scope, a
+transaction that demands a fresher or stronger authentication. Answering the upstream's own
+challenge raises three structural questions the declared leg never faced:
+
+* *The request has already been sent.* Curing a challenge after dispatch means sending the request
+  again. The data plane streams request bodies and never buffers them (ADR-0006, ADR-0008, ADR-0060,
+  ADR-0066), and a request that changed upstream state once changes it twice when sent again.
+* *The upstream names what is asked for.* Scope names and an authentication context arrive as
+  upstream text. Whatever the gateway builds from them reaches a browser, where any page can copy a
+  URL into a link or a frame.
+* *A refusal can repeat.* An upstream that keeps refusing a token which already holds what it asks
+  for turns every cure into a loop.
+
+The configuration carried two `oidc.step_up` switches -- an enablement flag and a flag to honour
+upstream challenges -- that read as if they governed an RFC 9470 leg. No request path reached that
+leg; the switches acted on nothing.
+
+== Decision
+
+*An upstream challenge on a session route is cured without the browser when one refresh and one
+replay of a bodyless request can cure it, and through a browser step-up that merges into the live
+session otherwise -- never by buffering a body, never more than once, and never for a challenge the
+session already satisfies.*
+
+=== The key and its place
+
+`auth.upstream_step_up` is a boolean component of the `auth` policy block, declarable at anchor,
+endpoint and route and resolved by the one nearest-declared-scope rule with whole-block replacement
+(ADR-0067). It has no gateway scope, because `auth` has none. It defaults to `false` and acts only
+on HTTP proxy routes, on a request let through on a session: a `require: session` route and the
+SESSION branch of a `session_fallback` route (ADR-0055). A boot rule in its own concern class
+(`UpstreamStepUpRules`, ADR-0071) refuses it on a posture that bears no session, and refuses it when
+`oidc.step_up.path` is not configured, each on the declaring scope's pointer. The two refusals are
+independent: either one alone stops the boot, and a declaration that violates both is reported twice. The two `oidc.step_up`
+switches are removed: the block carries `path` only and its schema refuses any other key at load.
+
+=== Where the decision is taken
+
+`TerminalDispatch` holds the upstream response before a byte of it is written and asks the BFF
+runtime for a decision. The challenge is classified by `UpstreamChallenge`: `insufficient_scope` on a
+`403` with scope tokens under the RFC 6749 `scope-token` grammar, at most 8 of at most 128
+characters; `insufficient_user_authentication` on a `401`, parsed by the engine's own RFC 9470
+parser. Anything else -- another status or error, a malformed or over-bound parameter, several
+`Bearer` challenges that disagree -- is no challenge and is relayed unchanged. Parsing never throws on
+upstream input.
+
+=== Refresh first, replay once, bodyless only
+
+An `insufficient_scope` challenge is answered without the browser when every named scope lies in
+`S`, a bearer was relayed, the request's `Cookie` still resolves the session whose token was
+relayed, and the request was dispatched without a body. The decision makes exactly one call through
+the scope-driven refresh leg of ADR-0057, requesting the active set `A` plus the named scopes. The
+request is replayed only when the refreshed session's active set carries the named scopes *and* every
+scope the route needs (`neededScopes`): it is then sent to the upstream once more with the same
+method, URI and forwarded headers and only `Authorization` changed, emitting the refresh's
+`Set-Cookie`. A refresh that obtains less -- a processed refresh may narrow the active set -- is
+answered with the browser leg, still emitting the refresh's `Set-Cookie`, so no request is replayed
+with a token short of what the route needs.
+
+The answer to that one replay is never refreshed or replayed again. It is relayed as the client's
+response only when it carries no challenge; a scope challenge the replayed token already carries is
+answered the terminal `403` without `step_up_url`, and any other challenge -- every RFC 9470
+challenge included -- the browser leg (see the loop guard below).
+
+*Bodyless means what the dispatch already treats as bodyless:* a `GET` or `HEAD` with no declared
+length and no chunked framing. `DispatchStage` is not changed for this leg, and it frames every other
+request -- an `OPTIONS` or a `DELETE` without a declared length included -- as streamed, so none of
+them is a replay candidate. No request body is held anywhere.
+
+A refresh that fails is answered `401` `application/problem+json` (`TOKEN_MISSING`), never a login
+redirect, because the challenged answer is already in hand; only a refresh that ended the session
+clears its cookies. A refresh that loses a race to a concurrent widening reports no session through
+the refresh coordinator's record-named write: it stores nothing, abandons the rotated refresh token
+it obtained without revoking it (ADR-0046), and the request is answered that same `401` without a
+replay and without a clearing cookie.
+
+=== The browser leg on the shared step-up path
+
+Every other actionable challenge -- one that passed the classification's grammar and bounds: a scope
+outside `S`, a request with a body or of another method, a request relayed without a token, a
+`Cookie` that no longer resolves the session whose token was relayed, a refresh that did not obtain
+the named scopes and the route's needed scopes, and an RFC 9470 challenge the session does not
+already meet -- is answered `403` `application/problem+json`
+(`UPSTREAM_STEP_UP_REQUIRED`, authorization category) whose only extension member is `step_up_url`:
+`{oidc.step_up.path}?scope=...` or `{oidc.step_up.path}?acr_values=...&max_age=...`, the upstream's
+values percent-encoded. The URL carries no request query, token or session id, and the problem
+carries no `missing_scopes`, which names configured scopes only (ADR-0081).
+
+The URL targets the existing step-up endpoint: a `scope`, `acr_values` or `max_age` parameter in
+place of `returnUrl` selects a second trigger on the same reserved path. Because a query can name any
+scope, that trigger demands a same-origin navigation proof -- a trusted `Origin`, or
+`Sec-Fetch-Site: same-origin` without one; and, judged on each Fetch Metadata header the request
+carries, `Sec-Fetch-Mode: navigate` and `Sec-Fetch-Dest: document` or `iframe`; no speculative
+load -- and a live session, and re-checks the parameters with the same
+grammar and bounds. A request failing any of them gets the refusal page with no redirect, no pending
+record and no cookie.
+
+* *A scope* starts a widening of the live session for `S` plus the named scopes, `prompt=none` first
+  and exactly one interactive attempt on the four interaction-needed errors, as ADR-0057's widening
+  does.
+* *An authentication context* starts the RFC 9470 step-up of `StepUpCoordinator`, an interactive
+  pushed request carrying the elevated parameters.
+
+Both pending records are widening records of the live session, with a landing that selects the
+completion page instead of a redirect. The callback therefore *merges into the live session* in both
+cases: the subject is re-checked, the session keeps its identity, authentication time and absolute
+expiry, and takes the new tokens and the new ID token's `acr`, which the loop guard judges a
+challenge against; only the RFC 9470 merge also takes `auth_time`. For the `acr` leg this replaces ADR-0057's statement that its re-drive lands as a new
+session. Every terminal refusal -- an identity-provider error, a subject mismatch, a missing session,
+a grant still lacking a sought scope, a push the identity provider refused at the step-up start or on
+the callback's interactive re-drive -- answers the page with the `refused` outcome and leaves the
+session byte-identical; the re-drive pushes before it stores anything, so a refused re-drive push
+stores nothing either. A failure that is not a judgement of the step-up answers its bare status
+instead: a saturated store `503`, a callback without a live record `403` (a missing or repeated `state` or `code` `400`), a failed session
+write `500`. A step-up pending record counts against
+the per-source cap of the pending store (ADR-0085).
+
+=== The completion page
+
+The page is gateway-authored: a fixed body, and one inline script that posts
+`{"type": "api-sheriff-step-up", "outcome": "completed" | "refused"}` to `window.opener` or
+`window.parent` with the gateway's own origin as the target origin, then closes a popup. It reflects
+no request, identity-provider or token text. Its `Content-Security-Policy` admits only that script,
+by a per-response 128-bit nonce, with `default-src 'none'`, `base-uri 'none'`, `form-action 'none'`
+and `frame-ancestors 'self'`; it sends `X-Frame-Options: SAMEORIGIN`, `Cache-Control: no-store` and
+`Referrer-Policy: no-referrer`. Each of these headers replaces the gateway's `security_headers`
+header of the same name for this one response, so a configured `frame_deny` does not stop a
+same-origin hidden iframe from hosting it. The
+nonce generator is held by the page instance, built at run time, so the native image needs no
+run-time initialisation entry for it.
+
+=== The loop guard
+
+The upstream-signalled leg adds at most one refresh, at most one replay and at most one step-up
+answer of its own to a request. The bound is the leg's, not the request's: the session stage may
+already have refreshed the same request before dispatch -- ADR-0057's scope-driven refresh or the
+near-expiry refresh -- and that refresh is not counted against it.
+
+* *A challenge the session already satisfies* -- `insufficient_scope` for scopes the relayed token
+  already carries, or `insufficient_user_authentication` whose `acr_values` contain the session's
+  `acr` as a whole token and whose `max_age` its `auth_time` meets -- is answered the terminal `403`
+  `UPSTREAM_STEP_UP_REQUIRED` without `step_up_url`. The upstream refuses a token that already holds
+  what it asks for, so neither a refresh nor a browser step-up can cure it. It is recorded as `WARN`
+  `ApiSheriff-155` once per route id and challenge kind, at `DEBUG` afterwards (ADR-0051), with the
+  route id and the challenge kind as its only parameters.
+* *The answer to the one replay is never refreshed or replayed again.* It is relayed when it carries
+  no challenge, answered the terminal `403` when it challenges scopes the refreshed token carries,
+  and answered with the browser leg otherwise. An RFC 9470 challenge on a replayed answer always goes
+  to the browser leg: the replay carries no session state the gateway could judge it against.
+
+The satisfied-session verdict is a local comparison bound into the step-up coordinator's
+`SilentSatisfaction` seam, so the coordinator and the loop guard judge one rule.
+
+=== No reserved path is added
+
+The upstream-signalled leg shares `StepUpEndpoint` and `oidc.step_up.path` with the declared leg.
+The reserved-path set of
+link:0018-BFF_session_mode_is_one_SessionBinding_seam_behind_a_fixed_reserved-path_and_CSRF_model.adoc[ADR-0018]
+is therefore unchanged, no new default path exists, and no amendment of ADR-0018 is owed.
+
+The reserved-path boot rule ADR-0018's boot-rule amendment describes is extended here, without
+amending that record, because the set it protects is unchanged: the four reserved paths the
+`redirect_uri` and `logout` keys register -- the callback, `logout.path`, the logout return leg and
+`logout.backchannel_path` -- are held to the same shape check and canonical form as the declared
+reserved paths, and two reserved endpoints that resolve to the same path are refused at boot instead
+of the later one being dropped silently. The path-valued `oidc.logout.path` and
+`oidc.logout.backchannel_path` are judged on their declared value, so a declared blank or relative
+value is refused at boot on its own pointer instead of booting with the endpoint silently
+unregistered. A declared URI-valued `oidc.redirect_uri` or `oidc.logout.post_logout_redirect_uri`
+that registers no path -- blank, relative or unparseable, or an absolute URI without a path -- is
+refused on its own pointer too, in fixed text: the callback or the logout return leg would otherwise
+never be registered, and the identity provider's redirect after login or logout would never be
+answered. A value that does register a path is also checked on the path as the browser sends it -- the
+raw, still percent-encoded path of a full URI -- for the one thing the canonical-path guard refuses
+there before reserved dispatch, an encoded `/` or `\`: a `redirect_uri` such as
+`https://gateway.example.com/bff%2Fcallback` would register `/bff/callback` and no login could ever
+complete, so the canonical-form review refuses it. Any other percent-encoded character is decoded
+once and reaches the endpoint, so it is judged on the registered path as before. An omitted key is
+not judged.
+
+=== The two legs
+
+The gateway-declared leg (ADR-0057) runs before dispatch on the route's configured `neededScopes`
+and is always on. The upstream-signalled leg runs after dispatch on what the upstream names and is
+opt-in per route. They share the step-up path and the scope-driven refresh leg and nothing else.
+
+== Consequences
+
+=== Positive
+
+* A browser application recovers from an upstream's scope or authentication demand without a full
+  re-login and without ever destroying its session: a bodyless call inside the grant is cured
+  transparently, everything else by one popup or hidden iframe and a retry.
+* The data plane stays streamed: no request body is buffered, so the replay adds neither memory
+  pressure nor a framing ambiguity, and the replayed dispatch frames exactly like the first.
+* Upstream-supplied text is bounded by a grammar and fixed limits before use, reaches the browser
+  only encoded inside a gateway-built URL, and is never logged.
+* No refusal can loop: the leg adds to each request at most one refresh, one replay and one step-up
+  answer, and a challenge nothing can cure is answered terminally and reported once.
+* A refused step-up, at any stage, leaves the session exactly as it was.
+* Several step-ups, or a step-up and a login, in flight in one browser keep their proofs apart. Each
+  start binds its own proof in one of four browser-binding slots the start request's cookies do not
+  hold, and a callback consumes only the pending record whose `state` it returns among the records its
+  binding cookies prove, so a callback of one flow neither consumes nor clears another's. Callbacks
+  that do not overlap complete in either order; in server mode overlapping ones do not, see Risks. The
+  binding stays as strong as before: the cookies prove every record a callback can reach, and a
+  `state` alone selects nothing.
+* The configuration no longer carries switches that read as controls and act on nothing.
+
+=== Negative
+
+* Only a `GET` or `HEAD` is cured without the browser. An `OPTIONS` or a `DELETE` without a body is
+  equally safe to send twice in principle, but the dispatch frames them as streamed, and widening the
+  replay set would mean changing the framing decision this record deliberately leaves alone.
+* An RFC 9470 step-up requests the static `oidc.scopes`, because the engine builds the step-up
+  request from the base configuration. A session widened beyond those scopes is narrowed back to them
+  by such a step-up and widened again by the next route that needs more.
+* A hidden iframe completes only what the identity provider grants silently. A scope that needs
+  consent or a fresh sign-in, and every RFC 9470 step-up, needs a popup, which a browser opens only
+  from a user gesture.
+
+=== Risks
+
+* *Replay safety rests on the upstream.* The documented contract is that the upstream answers the
+  challenge before any side effect. An upstream that changes state on a `GET` or `HEAD` first sees
+  that change twice.
+* *A refresh that loses a race to a widening abandons its rotated refresh token unrevoked*, as every
+  superseded refresh does (ADR-0046); the token is held by nobody but may stay valid at the identity
+  provider until its lifetime ends.
+* *A client that disconnects while the replay waits for the upstream* is noticed only when the
+  upstream guard times out: the replay is sent with an already-ended request body and holds its
+  attempt until the upstream answers or the guard ends it.
+* *The completion page is frameable by the gateway's own origin.* Any same-origin page can frame it
+  and receive its one-word outcome. That is the design; the outcome carries no data.
+* *Simultaneous starts share a binding slot.* The slot is chosen from the cookies the start request
+  carried, so two starts sent before either answer reached the browser are bound in the same slot and
+  the later answer replaces the earlier proof; that flow is refused `403` at its callback and consumes
+  nothing. A fifth flow started while four are in flight replaces the first slot's proof the same way.
+  Both are documented for application authors, and `CallbackEndpointTest` pins the first.
+* *Overlapping callbacks in server mode can refuse a step-up.* A completed step-up or widening issues a
+  new session cookie value and the value the browser presented stops working at once, and a callback
+  consumes its pending record before it looks up the live session. A callback whose request left the
+  browser before the other step-up's answer brought the new value carries the earlier one, finds no
+  session and is refused: the completion page posts `refused` for an upstream-signalled step-up, and a
+  widening started for a navigation gets a bare `403`. Its record is consumed, nothing is written, the
+  session keeps the other merge, and starting the step-up again completes. A login in another tab ends
+  the session a step-up was started for; that step-up's callback is refused the same way while it
+  carries the earlier cookie value, and merges into the new session only when it carries the new one
+  and the same user signed in. The login completes in either order. The cookie re-issue is the BFF-21
+  control and is kept; the limit is documented for application authors.
+* *The refresh-first replay for a scope inside a narrowed active set is proven at unit level only.*
+  `UpstreamStepUpTest`, `GatewayEdgeRouteUpstreamStepUpTest` and `TokenRefreshCoordinatorTest` prove
+  it with a scripted refresh seam. Against the integration realm the active and granted sets are
+  equal after a login and after a widening, so a scope inside `S` is always inside `A` there, and the
+  integration suite cannot produce the case. `BffUpstreamStepUpIT` proves, against the native image
+  and Keycloak, a scope outside the grant answered with `step_up_url` and completed by the
+  `prompt=none` step-up in a page whose header and script nonces agree, with a successful retry; a
+  scope the realm assigns to no client refused with the session unchanged, the retry still `403` and
+  no further upstream call; the RFC 9470 answer; the same upstream relayed unchanged on a route
+  without the key; and the boot refusals. A stub identity provider that could narrow `A` is not part
+  of the suite.
+
+== Alternatives Considered
+
+=== Replay every method by buffering the request body
+
+Hold every request body until the upstream has answered, so that any challenged request can be sent
+again.
+
+*Rejected because* it turns the streamed data plane into a buffering one: memory proportional to the
+largest body in flight on every key-on route, a bound that is either too small for real uploads or
+large enough to be an amplifier, and a second framing path for the replay (ADR-0006, ADR-0008,
+ADR-0060, ADR-0066). It would also replay requests that are not safe to send twice, which no buffer
+cures.
+
+=== Replay until the upstream stops challenging
+
+Refresh and replay as long as each answer names something the session could still obtain.
+
+*Rejected because* the upstream then decides how many requests one client request costs, at the
+upstream and at the token endpoint. One refresh and one replay cover every curable case; anything
+left is the browser's or terminal.
+
+=== A separate reserved path for the upstream-signalled step-up
+
+Give the leg its own reserved endpoint, for example `oidc.upstream_step_up.path`.
+
+*Rejected because* it adds a reserved path, a default for it and an ADR-0018 amendment for a
+capability the existing step-up endpoint already has the shape of: a live-session-only widening that
+merges. A second trigger selected by the query keeps one URL, one registry entry and one place to
+review.
+
+=== Let the declared leg answer upstream challenges
+
+Feed the upstream's scope names into `SessionAuthenticationStage`'s comparison.
+
+*Rejected because* that leg runs before dispatch on boot-configured names and redirects navigations;
+an upstream challenge arrives after dispatch, names upstream text, and answers a request whose
+response is already in hand. Merging the two would let upstream text into a set the gateway treats
+as configuration, and into `missing_scopes`, which reports configured names only.
+
+=== Keep the RFC 9470 re-drive landing as a new session
+
+Leave `StepUpCoordinator`'s re-drive minting a new session, as ADR-0057 described it.
+
+*Rejected because* a step-up must never destroy the session it strengthens: a new session drops the
+widened scopes, re-issues every cookie and ends the WebSocket relays held under the old one. The
+widening record already carries everything a merge needs, so the `acr` leg uses it with a different
+purpose.
+
+=== Answer a satisfied challenge with a `step_up_url` anyway
+
+Treat every challenge alike and let the browser leg run.
+
+*Rejected because* a session that already satisfies the challenge holds the very token the upstream
+refused. A step-up would obtain the same token class and the application would loop through the
+popup. The terminal answer stops it, and the latched warning tells the operator that the upstream's
+requirement and the identity provider's tokens disagree.
+
+The rejected alternatives either buffer what the data plane must not hold, let the upstream decide
+how much work one request causes, or blur the line between what the gateway's configuration declares
+and what an upstream asks for. The decision cures what one bounded step can cure and hands
+everything else to the browser, inside the session it already has.
+
+== References
+
+* link:0057-Session_routes_obtain_their_declared_scopes_by_refreshing_inside_the_grant_and_widening_the_live_session_outside_it.adoc[ADR-0057]: the gateway-declared leg, the scope-driven refresh leg and the widening this leg reuses
+* link:0018-BFF_session_mode_is_one_SessionBinding_seam_behind_a_fixed_reserved-path_and_CSRF_model.adoc[ADR-0018]: the reserved-path model, consulted and not amended
+* link:0060-Dispatch_sends_a_bodyless_method_no_body_and_frames_every_declared-length_body_by_exactly_that_length.adoc[ADR-0060]: the framing decision that defines "bodyless"
+* link:0006-body-streaming-vs-httpresult.adoc[ADR-0006] and link:0008-data-plane-transport.adoc[ADR-0008]: the streamed data plane
+* link:0066-An_HTTP2_response_answered_while_its_request_body_is_open_is_ended_once_request_data_stops_arriving_or_a_time_cap_passes_and_its_stream_is_then_reset_with_NO_ERROR.adoc[ADR-0066]: the request body's lifetime against an early answer
+* link:0046-Refresh_failures_are_disposed_by_the_engines_failure_kind_and_refresh-token_reuse_detection_is_the_identity_providers_job.adoc[ADR-0046]: the superseded refresh and its abandoned token
+* link:0067-Every_policy_block_is_one_declaration_resolved_nearest_declared_scope_wins_with_whole-block_replacement.adoc[ADR-0067]: the `auth` block resolution
+* link:0071-Boot_validation_rules_live_in_concern_classes_on_the_ValidationRule_seam_and_ConfigValidator_runs_one_ordered_list.adoc[ADR-0071]: the boot rule's concern class
+* link:0081-A_problem_json_extension_member_follows_the_standard_members_and_never_carries_token_material_a_session_identifier_or_raw_request_text.adoc[ADR-0081]: what a problem extension member may carry
+* link:0085-The_pending-authorization_store_caps_each_source_by_evicting_its_own_oldest_record_and_refuses_only_at_saturation.adoc[ADR-0085]: the per-source cap the step-up record counts against
+* link:0051-A_rejection_on_an_unauthenticated_reserved_endpoint_is_recorded_from_a_closed_vocabulary_at_a_level_keyed_on_attacker-reachability.adoc[ADR-0051]: the latched warning
+* link:../security-threat-model.adoc#bff-22[Threat model BFF-22]: the replay and step-up surfaces
+* link:../configuration/authentication-and-oidc.adoc#_auth_upstream_step_up[Configuration reference -- `auth.upstream_step_up`] and link:../user/bff-session.adoc#upstream-step-up[Server-Session BFF -- When the upstream asks for more]
+* `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/bff/challenge/UpstreamChallenge.java` and `UpstreamStepUp.java`: the classification and the decision
+* `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/terminal/TerminalDispatch.java`: the hook and the replay
+* `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/bff/reserved/StepUpEndpoint.java`, `StepUpCompletionPage.java` and `CallbackEndpoint.java`: the browser leg
+* `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/validation/rule/UpstreamStepUpRules.java` and `ReservedPathRules.java`: the boot rules

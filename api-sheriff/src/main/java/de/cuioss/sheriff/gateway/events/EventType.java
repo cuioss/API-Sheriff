@@ -159,6 +159,16 @@ public enum EventType {
     SCOPE_MISSING(EventCategory.AUTHORIZATION, 403),
     /** A CSRF origin check failed. */
     CSRF_REJECTED(EventCategory.AUTHORIZATION, 403),
+    /**
+     * The upstream of a session route whose effective {@code auth} block declares
+     * {@code upstream_step_up: true} answered a step-up challenge — an RFC 6750
+     * {@code insufficient_scope} or an RFC 9470 {@code insufficient_user_authentication} — that the
+     * gateway could not cure by one refresh and one bodyless replay. The challenged upstream answer is
+     * discarded and the client is answered {@code 403} {@code application/problem+json}; when the
+     * challenge can be met in the browser the problem carries a {@code step_up_url} extension member on
+     * {@code oidc.step_up.path}, otherwise it carries none.
+     */
+    UPSTREAM_STEP_UP_REQUIRED(EventCategory.AUTHORIZATION, 403),
 
     // --- Upstream (502 / 503 / 504) ---
 

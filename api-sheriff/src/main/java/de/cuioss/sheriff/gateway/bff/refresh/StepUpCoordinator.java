@@ -41,7 +41,7 @@ import org.jspecify.annotations.Nullable;
  * When a mediated upstream answers {@code 401} with a
  * {@code WWW-Authenticate: Bearer error="insufficient_user_authentication"} challenge (RFC 9470),
  * the gateway must obtain a token that satisfies the demanded authentication context
- * ({@code acr_values} / {@code max_age}) and replay the original request. The gateway re-implements
+ * ({@code acr_values} / {@code max_age}). The gateway re-implements
  * <strong>no</strong> OAuth leg: the engine ({@code token-sheriff-client}) owns the RFC 9470
  * challenge grammar ({@link StepUpChallengeParser}) and the step-up authorization-request
  * construction ({@link StepUpHandler} — carrying the elevated {@code acr_values} / {@code max_age}
@@ -49,19 +49,29 @@ import org.jspecify.annotations.Nullable;
  * <p>
  * The two-step orchestration:
  * <ol>
- *   <li><strong>Silent satisfaction first.</strong> The {@link SilentSatisfaction} seam attempts to
- *       satisfy the challenge without a user-interactive redirect (the current session may already
- *       meet the demanded context, or the IdP may elevate silently). When it succeeds the original
- *       request is {@linkplain StepUpOutcome#satisfied(SessionRecord) replayed} straight away with
- *       the elevated session.</li>
- *   <li><strong>Re-drive otherwise.</strong> When silent satisfaction is not possible the engine
+ *   <li><strong>Already satisfied first.</strong> The {@link SilentSatisfaction} seam reports whether
+ *       the live session already meets the challenge — its {@code acr} among the demanded
+ *       {@code acr_values} and its {@code auth_time} within the demanded {@code max_age}. When it does,
+ *       the outcome is {@linkplain StepUpOutcome#satisfied(SessionRecord) satisfied}: no browser re-drive
+ *       is owed, no pending record is stored and no cookie is minted. Such a session holds the very token
+ *       the upstream refused, so neither a re-drive nor a replay of that token can cure the refusal: the
+ *       upstream-signalled step-up leg answers a challenge the session satisfies with its terminal
+ *       {@code 403} and issues no {@code step_up_url} for it, and the step-up endpoint answers a satisfied
+ *       outcome with the completion page instead of a redirect.</li>
+ *   <li><strong>Re-drive otherwise.</strong> When the session does not satisfy the challenge the engine
  *       builds a step-up authorization request carrying the challenge's elevated parameters; the
- *       coordinator persists its transaction as a single-use {@link PendingAuthorizationRecord}
- *       (whose same-origin-validated return URL is the URL of the request being replayed), mints the
- *       browser-binding cookie, and {@linkplain StepUpOutcome#reDrive(String, List) re-drives} the
- *       browser through the auth-code flow — exactly the {@code LoginFlow} shape, only with the
- *       elevated parameters. The recorded return URL is same-origin-validated so the post-step-up
- *       redirect is never an open redirect.</li>
+ *       coordinator persists its transaction as a single-use <em>widening</em>
+ *       {@link PendingAuthorizationRecord} of purpose
+ *       {@link PendingAuthorizationRecord.Widening.Purpose#AUTHENTICATION} that names the live
+ *       session's {@code sub} and the {@link PendingAuthorizationRecord.Widening.Landing#OPENER}
+ *       landing, mints the browser-binding cookie, and
+ *       {@linkplain StepUpOutcome#reDrive(String, List) re-drives} the browser through the auth-code
+ *       flow. The callback therefore merges the stronger authentication into the live session — same
+ *       session id, the subject re-checked, the new {@code acr} and {@code auth_time} taken — instead
+ *       of minting a new session, and answers the completion page instead of redirecting. The record
+ *       is issued for the {@link PendingAuthorizationRecord.Widening.Attempt#INTERACTIVE interactive}
+ *       attempt: the step-up request carries no {@code prompt=none}, so a refusal is terminal and no
+ *       further attempt is owed.</li>
  * </ol>
  * <strong>The re-drive location is a pushed-request redirect (ADR-0058).</strong> The runtime pushes
  * the step-up authorization request before this coordinator sees it, so the location carries
@@ -80,8 +90,12 @@ import org.jspecify.annotations.Nullable;
  * <p>
  * The class is framework-agnostic — it consumes a raw {@code WWW-Authenticate} header value and
  * returns a {@link StepUpOutcome} the edge renders, so it is unit-testable without a container or a
- * live IdP. It is exercised only when {@code session.step_up.honor_upstream_challenge} is enabled;
- * the enablement gate is the runtime's concern.
+ * live IdP. It is reached only from the upstream-signalled step-up leg, which runs on a route whose
+ * effective {@code auth} block declares {@code upstream_step_up: true}
+ * ({@link de.cuioss.sheriff.gateway.config.model.AuthConfig#effectiveUpstreamStepUp()}): the step-up
+ * endpoint starts the re-drive when the browser follows the {@code step_up_url} that leg answered an
+ * RFC 9470 challenge with. That gate is the runtime's concern, and the coordinator reads no
+ * enablement switch of its own.
  *
  * @author API Sheriff Team
  * @since 1.0
@@ -95,7 +109,6 @@ public final class StepUpCoordinator {
     private final StepUpInitiation stepUpInitiation;
     private final PendingAuthorizationStore pendingStore;
     private final BindingCookieCodec bindingCookieCodec;
-    private final String gatewayOrigin;
     private final String defaultReturnUrl;
     private final Set<String> stepUpScopes;
     private final Clock clock;
@@ -103,14 +116,16 @@ public final class StepUpCoordinator {
     /**
      * Assembles the coordinator with the engine step-up seams and the gateway-side stores.
      * <p>
-     * <strong>Step-up requested scope set (PLAN-20 residual).</strong> The engine builds the step-up
+     * <strong>Step-up requested scope set (ADR-0086).</strong> The engine builds the step-up
      * authorization request from the static base configuration, so its {@code scope} is always
      * {@code oidc.scopes}, whatever the session's active scope set is. The re-drive pending record
      * honestly records that static set as its requested scopes, which is what the callback falls back
-     * to when the step-up access token carries no {@code scope} claim. Requesting the session's active
-     * set on the step-up leg is PLAN-20's question (see ADR-0048's consequences).
+     * to when the step-up access token carries no {@code scope} claim. ADR-0086 accepts this: a session
+     * widened beyond those scopes is narrowed back to them by such a step-up and widened again by the
+     * next route that needs more.
      *
-     * @param silentSatisfaction the silent-step-up seam (bound to the engine's silent elevation; a
+     * @param silentSatisfaction the already-satisfied seam (bound to the runtime's local comparison of
+     *                           the session's {@code acr} and {@code auth_time} against the challenge; a
      *                           test binds a fixed present/absent result)
      * @param stepUpInitiation   the engine step-up authorization seam (bound to
      *                           {@code StepUpHandler#initiate} and the push of the request it builds;
@@ -118,26 +133,23 @@ public final class StepUpCoordinator {
      * @param pendingStore       the single-use pending-authorization store the re-drive transaction
      *                           is persisted to
      * @param bindingCookieCodec the browser-binding cookie codec
-     * @param gatewayOrigin      the gateway's own origin (the {@code redirect_uri} origin) used to
-     *                           same-origin-validate the replay return URL
      * @param defaultReturnUrl   the resolved {@code oidc.login.default_return_url} ({@code /} when
-     *                           unset): the replay target when no valid same-origin replay URL is
-     *                           supplied
+     *                           unset), recorded as the re-drive record's return URL. The record's
+     *                           {@link PendingAuthorizationRecord.Widening.Landing#OPENER} landing means
+     *                           the callback never redirects to it
      * @param stepUpScopes       the scope set the step-up authorization request is built with (the
      *                           static {@code oidc.scopes}), recorded on every re-drive pending record
      * @param clock              the clock read once the step-up push returned, for the instant the
      *                           pending store purges expired records at
      */
-    @SuppressWarnings("java:S107") // the coordinator's collaborators; each is a distinct seam or setting
     public StepUpCoordinator(SilentSatisfaction silentSatisfaction, StepUpInitiation stepUpInitiation,
-            PendingAuthorizationStore pendingStore, BindingCookieCodec bindingCookieCodec, String gatewayOrigin,
-            String defaultReturnUrl, Collection<String> stepUpScopes, Clock clock) {
+            PendingAuthorizationStore pendingStore, BindingCookieCodec bindingCookieCodec, String defaultReturnUrl,
+            Collection<String> stepUpScopes, Clock clock) {
         this.challengeParser = new StepUpChallengeParser();
         this.silentSatisfaction = Objects.requireNonNull(silentSatisfaction, "silentSatisfaction");
         this.stepUpInitiation = Objects.requireNonNull(stepUpInitiation, "stepUpInitiation");
         this.pendingStore = Objects.requireNonNull(pendingStore, "pendingStore");
         this.bindingCookieCodec = Objects.requireNonNull(bindingCookieCodec, "bindingCookieCodec");
-        this.gatewayOrigin = Objects.requireNonNull(gatewayOrigin, "gatewayOrigin");
         this.defaultReturnUrl = Objects.requireNonNull(defaultReturnUrl, "defaultReturnUrl");
         this.stepUpScopes = Set.copyOf(Objects.requireNonNull(stepUpScopes, "stepUpScopes"));
         this.clock = Objects.requireNonNull(clock, "clock");
@@ -158,26 +170,30 @@ public final class StepUpCoordinator {
     }
 
     /**
-     * Coordinates a detected step-up challenge: attempts silent satisfaction, else re-drives the
-     * auth-code flow with the challenge's elevated parameters and records the replay target.
+     * Coordinates a detected step-up challenge: answers satisfied when the live session already meets it,
+     * else re-drives the auth-code flow with the challenge's elevated parameters for a merge into the
+     * live session.
      *
-     * @param session   the live session whose upstream call was challenged
-     * @param challenge the parsed RFC 9470 challenge (from {@link #detectChallenge})
-     * @param replayUrl the URL of the request to replay after step-up (same-origin-validated)
-     * @param quotaKey  the requester's canonical source, recorded on the re-drive pending record for the
-     *                  store's per-source cap
-     * @param now       the reference instant: the re-drive pending record's TTL anchor and the instant
-     *                  of the silent attempt. The store's purge uses the admission-time clock reading
-     *                  taken after the step-up push returned
-     * @return {@link StepUpOutcome#satisfied(SessionRecord) satisfied} when silent elevation worked,
-     *         otherwise {@link StepUpOutcome#reDrive(String, List) reDrive} carrying the redirect and
-     *         the browser-binding {@code Set-Cookie}
+     * @param session      the live session whose upstream call was challenged
+     * @param challenge    the parsed RFC 9470 challenge
+     * @param cookieHeader the raw {@code Cookie} header of the request starting the step-up, may be absent:
+     *                     the binding cookie is set in a slot it does not hold, so a flow already in flight
+     *                     in this browser keeps its proof
+     * @param quotaKey     the requester's canonical source, recorded on the re-drive pending record for the
+     *                     store's per-source cap
+     * @param now          the reference instant: the re-drive pending record's TTL anchor and the instant
+     *                     the session's {@code auth_time} is judged against {@code max_age} at. The store's
+     *                     purge uses the admission-time clock reading taken after the step-up push returned
+     * @return {@link StepUpOutcome#satisfied(SessionRecord) satisfied}, with no pending record stored and
+     *         no cookie, when the session already meets the challenge; otherwise
+     *         {@link StepUpOutcome#reDrive(String, List) reDrive} carrying the redirect and the
+     *         browser-binding {@code Set-Cookie}
      * @throws de.cuioss.sheriff.gateway.events.GatewayException with
      *                                                           {@code PENDING_AUTHORIZATION_SATURATED}
      *                                                           when a re-drive finds the pending store
      *                                                           full of live records
      */
-    public StepUpOutcome coordinate(SessionRecord session, StepUpChallenge challenge, @Nullable String replayUrl,
+    public StepUpOutcome coordinate(SessionRecord session, StepUpChallenge challenge, @Nullable String cookieHeader,
             String quotaKey, Instant now) {
         Objects.requireNonNull(session, "session");
         Objects.requireNonNull(challenge, "challenge");
@@ -186,31 +202,40 @@ public final class StepUpCoordinator {
 
         Optional<SessionRecord> elevated = silentSatisfaction.attempt(session, challenge, now);
         if (elevated.isPresent()) {
-            LOGGER.debug("Step-up challenge satisfied silently — replaying the original request");
+            LOGGER.debug("Step-up challenge already satisfied — no browser re-drive owed");
             return StepUpOutcome.satisfied(elevated.get());
         }
 
         StepUpHandler.StepUpRequest request = stepUpInitiation.initiate(challenge);
-        String returnUrl = replayUrl != null
-                && PendingAuthorizationRecord.sameOrigin(replayUrl, gatewayOrigin)
-                ? replayUrl : defaultReturnUrl;
         // The step-up request is built from the static base configuration, so the scope set it asked
-        // for is stepUpScopes (the PLAN-20 residual), never the session's active set.
-        PendingAuthorizationRecord pending = PendingAuthorizationRecord.create(request.context(), returnUrl,
-                stepUpScopes, quotaKey, now);
+        // for is stepUpScopes (accepted by ADR-0086), never the session's active set. The record is a
+        // widening of the live session: the callback merges into it, checks the subject, and answers
+        // the completion page, so the default return URL is recorded and never redirected to.
+        PendingAuthorizationRecord.Widening widening = new PendingAuthorizationRecord.Widening(session.sub(),
+                PendingAuthorizationRecord.Widening.Attempt.INTERACTIVE,
+                PendingAuthorizationRecord.Widening.Landing.OPENER,
+                PendingAuthorizationRecord.Widening.Purpose.AUTHENTICATION);
+        PendingAuthorizationRecord pending = PendingAuthorizationRecord.createWidening(request.context(),
+                defaultReturnUrl, stepUpScopes, widening, quotaKey, now);
         // The record's TTL runs from now; the store purges at a reading taken after the push returned, so
         // records that expired during the push do not count against the capacity.
         pendingStore.store(pending, clock.instant());
         LOGGER.debug("Step-up challenge requires re-authentication — re-driving the auth-code flow");
-        List<String> setCookies = List.of(bindingCookieCodec.toSetCookieHeader(pending.id()));
+        List<String> setCookies = List.of(bindingCookieCodec.toSetCookieHeader(pending.id(), cookieHeader));
         return StepUpOutcome.reDrive(request.authorizationUrl(), setCookies);
     }
 
     /**
-     * The silent-step-up seam. The session runtime binds it to the engine's attempt to elevate the
-     * authentication context without a user-interactive redirect (the current session may already
-     * satisfy the demanded {@code acr}, or the IdP may elevate silently); a test binds a fixed
-     * present/absent result. An empty result means a full user-interactive re-drive is required.
+     * The already-satisfied seam. The session runtime binds it to a local comparison: the session
+     * satisfies the challenge when its {@code acr} is one of the demanded {@code acr_values} (or none are
+     * demanded) and, when a {@code max_age} is demanded, its {@code auth_time} is known and no older than
+     * {@code max_age} at the reference instant. Nothing is sent to the identity provider. A test binds a
+     * fixed present/absent result.
+     * <p>
+     * A present result means no browser re-drive is owed. It never means the refused request may be
+     * replayed: the session already held the token the upstream refused, so the caller answers without
+     * one — the upstream-signalled leg with its terminal {@code 403}, the step-up endpoint with the
+     * completion page. An empty result means a user-interactive re-drive is required.
      *
      * @author API Sheriff Team
      * @since 1.0
@@ -219,12 +244,12 @@ public final class StepUpCoordinator {
     public interface SilentSatisfaction {
 
         /**
-         * Attempts to satisfy the step-up challenge without a browser redirect.
+         * Reports whether the session already satisfies the step-up challenge.
          *
-         * @param session   the live session being elevated
+         * @param session   the live session the challenge was raised against
          * @param challenge the RFC 9470 challenge demanding a stronger authentication context
-         * @param now       the reference instant
-         * @return the elevated session when satisfied silently, empty when a re-drive is required
+         * @param now       the reference instant the session's {@code auth_time} is judged at
+         * @return the session when it already satisfies the challenge, empty when a re-drive is required
          */
         Optional<SessionRecord> attempt(SessionRecord session, StepUpChallenge challenge, Instant now);
     }
@@ -252,10 +277,10 @@ public final class StepUpCoordinator {
     }
 
     /**
-     * The framework-agnostic result of step-up coordination: either the challenge was
-     * {@link Kind#SATISFIED} silently (replay the original request with the elevated session) or the
-     * browser must be {@link Kind#RE_DRIVE re-driven} through the auth-code flow carrying the
-     * browser-binding {@code Set-Cookie}. Token material never appears here.
+     * The framework-agnostic result of step-up coordination: either the challenge is already
+     * {@link Kind#SATISFIED} (no browser re-drive is owed) or the browser must be
+     * {@link Kind#RE_DRIVE re-driven} through the auth-code flow carrying the browser-binding
+     * {@code Set-Cookie}. Token material never appears here.
      *
      * @param kind             which of the two step-up outcomes occurred
      * @param session          the elevated session, {@code null} for anything but {@link Kind#SATISFIED}
@@ -278,7 +303,10 @@ public final class StepUpCoordinator {
          * @since 1.0
          */
         public enum Kind {
-            /** The challenge was satisfied silently — the original request is replayed. */
+            /**
+             * The session already satisfies the challenge — no browser re-drive is owed, and the token the
+             * upstream refused is not replayed: the caller answers without the upstream.
+             */
             SATISFIED,
             /** The browser is re-driven through the auth-code flow with the elevated parameters. */
             RE_DRIVE
@@ -293,7 +321,7 @@ public final class StepUpCoordinator {
         }
 
         /**
-         * A silently-satisfied outcome carrying the elevated session for the replay.
+         * A satisfied outcome carrying the session that already meets the challenge.
          *
          * @param session the session whose authentication context now satisfies the challenge
          * @return the satisfied outcome
@@ -316,7 +344,7 @@ public final class StepUpCoordinator {
         }
 
         /**
-         * @return {@code true} when the challenge was satisfied silently (the request is replayed)
+         * @return {@code true} when the challenge is already satisfied (no browser re-drive is owed)
          */
         public boolean isSatisfied() {
             return kind == Kind.SATISFIED;

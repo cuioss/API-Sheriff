@@ -143,7 +143,7 @@ public final class LoginInitiationEndpoint {
         }
 
         LoginFlow.LoginRedirect redirect = loginFlow.initiate(requestedReturnUrl,
-                returnTargetScopes.resolve(requestedReturnUrl), quotaKey, now);
+                returnTargetScopes.resolve(requestedReturnUrl), cookieHeader, quotaKey, now);
         LOGGER.debug("Login initiation without a live session — starting the OIDC auth-code flow");
         return LoginInitiationOutcome.redirect(redirect.authorizationUrl(), redirect.setCookieHeaders());
     }
