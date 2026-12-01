@@ -294,9 +294,10 @@ and *refuses to start* unless the name meets all three of these rules:
 . *It is a valid cookie token.* The name is written verbatim into the `Set-Cookie` header, so it must
   be a non-empty RFC 9110 token: no spaces, no control characters, no separators such as `;` or `=`.
   Any of those would let the configured name rewrite the header the gateway emits.
-. *It is not one of the gateway's own cookies.* The login leg sets `+__Host-sheriff-binding+` and
-  logout sets `+__Host-sheriff-logout+`. A session cookie with either name would silently overwrite
-  that cookie in the browser, so both names are refused.
+. *It is not one of the gateway's own cookies.* The login leg sets `+__Host-sheriff-binding+`, and
+  `+__Host-sheriff-binding-1+` to `+__Host-sheriff-binding-3+` when several flows are in flight; logout
+  sets `+__Host-sheriff-logout+`. A session cookie with any of these names would silently overwrite
+  that cookie in the browser, so all five names are refused.
 
 A refused name fails the boot with one error at `/oidc/session/cookie_name` listing every rule the
 name broke, with the value escaped before it is printed. Nothing later in the gateway re-checks the
@@ -468,8 +469,8 @@ value. In this variant that includes the session-route response that carries the
 cookie. All other responses keep the upstream's cache policy.
 
 *It shares the `Cookie` header headroom.* The inbound `Cookie` header cap is unchanged:
-`max_cookie_size` plus 512 bytes. The activity cookie takes 88 of those 512 bytes under the default
-name. The application cookies a route forwards travel in the same header, and the upstream receives
+`max_cookie_size` plus 722 bytes: 512, and 70 for each login-binding slot beyond the first. The
+activity cookie takes 88 of those bytes under the default name. The application cookies a route forwards travel in the same header, and the upstream receives
 only those pairs -- but they may still be larger than the upstream's own header limits accept (see
 link:../configuration/routing-and-forwarding.adoc#_cookies_size[Forwarded cookies and the cookie-size cap]).
 
@@ -599,7 +600,7 @@ session continues.
   `ApiSheriff-135` logged once (see link:bff-session.adoc#logout[Logout]).
 * *Replace a provided sealing key on schedule.* See <<key-rotation>>.
 * *The gateway's cookies stay at the gateway.* The session cookie and the activity cookie are
-  gateway cookies, as are `+__Host-sheriff-binding+` and `+__Host-sheriff-logout+`: none of them
+  gateway cookies, as are the four `+__Host-sheriff-binding+` slots and `+__Host-sheriff-logout+`: none of them
   reaches an upstream under any `cookies` policy, and an upstream `Set-Cookie` naming one is dropped.
   The application's own cookies cross only as the route's `cookies` block admits them (see
   link:bff-session.adoc#gateway-cookies[The gateway's cookies and your application] and

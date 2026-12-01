@@ -21,6 +21,7 @@ import java.util.Set;
 import de.cuioss.http.security.config.SecurityConfiguration;
 import de.cuioss.http.security.config.SecurityConfigurationBuilder;
 import de.cuioss.sheriff.gateway.bff.cookie.SealedSessionCookieCodec;
+import de.cuioss.sheriff.gateway.bff.pending.BindingCookieCodec;
 import de.cuioss.sheriff.gateway.bff.runtime.BffRuntime;
 import de.cuioss.sheriff.gateway.config.model.GatewayConfig;
 import de.cuioss.sheriff.gateway.config.model.OidcConfig;
@@ -46,16 +47,37 @@ import org.jspecify.annotations.Nullable;
 public final class SecurityPostures {
 
     /**
+     * The headroom the cap carried while a browser held one binding cookie: the session cookie's own
+     * name, one binding cookie, the activity cookie and the proxied applications' cookies shared it.
+     */
+    public static final int BASE_HEADROOM_BYTES = 512;
+
+    /**
+     * What each binding slot beyond the first adds to the {@code Cookie} header: the {@code "; "}
+     * separator (2), the longest slot name {@code __Host-sheriff-binding-3} (24), the {@code =} (1) and
+     * the 43-character record id (a 32-byte random value in unpadded base64url). A test pins this number
+     * against the codec's own output, so a changed name or id width fails there instead of silently
+     * shrinking the room left for the application.
+     */
+    public static final int BINDING_SLOT_HEADER_BYTES = 70;
+
+    /**
      * Headroom added to the configured sealed-cookie budget when deriving the pre-route
      * {@code Cookie} header-value cap. The header value carries {@code <name>=<value>} and may carry
-     * co-resident cookies alongside the session cookie — the short-lived binding cookie and, in cookie
-     * mode, the activity cookie that remembers the session's last access — so the cap cannot be the
-     * bare value budget. The headroom is shared by every cookie the browser sends beside the session
-     * cookie, the proxied applications' own included. The sum stays far below the gateway's 16 KiB inbound
-     * header-block limit ({@link de.cuioss.sheriff.gateway.edge.admission.EdgeHardeningOptions}) even at
-     * the configurable budget ceiling.
+     * co-resident cookies alongside the session cookie — the short-lived binding cookies, one per flow
+     * in flight up to {@link BindingCookieCodec#SLOT_COUNT}, and, in cookie mode, the activity cookie
+     * that remembers the session's last access — so the cap cannot be the bare value budget. The
+     * headroom is {@value #BASE_HEADROOM_BYTES} plus {@value #BINDING_SLOT_HEADER_BYTES} for each
+     * binding slot beyond the first, so holding every slot leaves the proxied applications' own cookies
+     * the room one flow in flight always left them: a request is not refused {@code 400} before routing
+     * merely because several flows are in flight. The headroom is shared by every cookie the browser
+     * sends beside the session cookie, the applications' own included. The sum stays far below the
+     * gateway's 16 KiB inbound header-block limit
+     * ({@link de.cuioss.sheriff.gateway.edge.admission.EdgeHardeningOptions}) even at the configurable
+     * budget ceiling.
      */
-    public static final int COOKIE_HEADER_OVERHEAD_BYTES = 512;
+    public static final int COOKIE_HEADER_OVERHEAD_BYTES = BASE_HEADROOM_BYTES
+            + (BindingCookieCodec.SLOT_COUNT - 1) * BINDING_SLOT_HEADER_BYTES;
 
     private SecurityPostures() {
         // static resolvers only
@@ -103,7 +125,7 @@ public final class SecurityPostures {
      * server mode it is the declared cap itself,
      * {@code max(baseline, oidc.session.max_cookie_header_value_length)}. Setting it outright from the budget made the carve-out LOWER the cap on a {@code lenient}
      * gateway: the shipped default budget
-     * ({@link SealedSessionCookieCodec#DEFAULT_COOKIE_VALUE_BUDGET}, 4019) plus the overhead is 4531,
+     * ({@link SealedSessionCookieCodec#DEFAULT_COOKIE_VALUE_BUDGET}, 4019) plus the overhead is 4741,
      * below that profile's 8192 baseline, so a cookie-mode BFF rejected {@code 400} every request
      * whose {@code Cookie} value sat between the two — while every OTHER header on the same gateway
      * was admitted to 8192. No operator misconfiguration was required. The {@code max} restores
@@ -150,7 +172,7 @@ public final class SecurityPostures {
             return null;
         }
         // max(), not an outright set: a carve-out may only ever ADMIT MORE length. The default budget
-        // plus the overhead is 4531, which sits BELOW the lenient profile's 8192 baseline, so setting
+        // plus the overhead is 4741, which sits BELOW the lenient profile's 8192 baseline, so setting
         // the cap outright turned this carve-out into a per-header TIGHTENING on every shipped-default
         // lenient cookie-mode gateway. Same bound as ThoroughChecksStage.carveOutConfigurationFor.
         int cap = Math.max(baseline.maxHeaderValueLength(), requestedCap);

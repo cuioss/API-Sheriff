@@ -386,8 +386,9 @@ public class ReservedPathRules {
 
     /**
      * The path a URI-valued key — {@code oidc.redirect_uri} or
-     * {@code oidc.logout.post_logout_redirect_uri} — names, as the browser sends it
-     * ({@link ReservedPathRegistry#rawPath}), refusing a declared value that registers no path at the
+     * {@code oidc.logout.post_logout_redirect_uri} — names: the registered path
+     * ({@link ReservedPathRegistry#registeredPath}), or the raw one the browser sends
+     * ({@link ReservedPathRegistry#rawPath}) when it carries a percent-encoded separator, refusing a declared value that registers no path at the
      * reserved-path registry ({@link ReservedPathRegistry#registeredPath}) on the key's own pointer, in
      * fixed text that echoes no configured value.
      * <p>
@@ -534,8 +535,8 @@ public class ReservedPathRules {
     /**
      * The two refusals a reserved path ({@code oidc.user_info.path}, {@code oidc.login.path},
      * {@code oidc.step_up.path}, {@code oidc.logout.path}, {@code oidc.logout.backchannel_path}, and the
-     * raw paths a browser sends for {@code oidc.redirect_uri} and
-     * {@code oidc.logout.post_logout_redirect_uri}) is held to, both reported on the key's own JSON pointer. A
+     * paths {@code oidc.redirect_uri} and {@code oidc.logout.post_logout_redirect_uri} register, or the
+     * raw ones a browser sends for them when those carry an encoded separator) is held to, both reported on the key's own JSON pointer. A
      * no-op when the path is omitted.
      * <ol>
      *   <li><strong>Shape</strong> ({@link #isAbsoluteGatewayPath}): an absolute gateway path starting

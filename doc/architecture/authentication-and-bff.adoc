@@ -238,7 +238,7 @@ via a top-level `302 GET` navigation rather than a cross-site `form_post`
 
 image::../resources/diagrams/oidc-callback-response-mode.svg[Why the callback uses response_mode=query: form_post drops the SameSite=Lax binding cookie, query keeps it, and three controls bound the code in the URL, align=center]
 
-The short-lived browser-binding cookie (`__Host-sheriff-binding`) is `SameSite=Lax`, which browsers
+The short-lived browser-binding cookies (`__Host-sheriff-binding` and its three further slots) are `SameSite=Lax`, which browsers
 withhold on cross-site `POST` requests (`form_post`) but send on top-level `GET` navigations
 (`query`). Keeping `SameSite=Lax` preserves cross-site request forgery protection on the binding
 cookie, while mandatory PKCE (`S256`), single-use short-lived authorization codes, and the

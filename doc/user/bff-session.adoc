@@ -1127,8 +1127,8 @@ that ends a session. Every other response keeps the cache policy the upstream se
 
 *The gateway's cookies never reach an upstream, under any policy.* The session cookie -- the
 configured `oidc.session.cookie_name` -- its `-activity` sibling, and every cookie under the
-reserved `+__Host-sheriff-+` prefix, `+__Host-sheriff-binding+` and `+__Host-sheriff-logout+` among
-them, are dropped from the
+reserved `+__Host-sheriff-+` prefix, the four `+__Host-sheriff-binding+` slots and
+`+__Host-sheriff-logout+` among them, are dropped from the
 `Cookie` header on every route, whatever the route's `cookies` block admits; naming one in
 `cookies.allow` is refused at boot.
 

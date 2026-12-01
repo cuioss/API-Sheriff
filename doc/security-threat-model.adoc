@@ -4146,8 +4146,10 @@ authorization request at all.
   the callback. Such a navigation with a mismatched `state` used to consume, and so destroy, the
   victim's pending record; it now consumes nothing and is refused `403`. The surviving record cannot be
   probed for, because its `state` is unguessable and it still expires at
-  `PendingAuthorizationRecord.FIXED_TTL`. A success or a refusal clears only the slot of the record it
-  consumed, never another flow's. The bound is what keeps the scheme from growing: a fifth flow started
+  `PendingAuthorizationRecord.FIXED_TTL`. A success and a refusal of a popup step-up clear only the slot of the record they
+  consumed, never another flow's; a login or navigation refusal after the record is consumed clears
+  nothing, so its spent proof stays in the browser until the cookie expires with the record and still counts as a
+  held slot, which can make a later flow take another slot early. The bound is what keeps the scheme from growing: a fifth flow started
   while four are in flight replaces the first slot's proof, and two starts sent before either answer
   reached the browser carry the same cookies and share a slot; in both cases the displaced flow is
   refused at its callback and consumes nothing.

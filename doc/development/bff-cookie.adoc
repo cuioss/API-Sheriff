@@ -309,8 +309,8 @@ value. It is a *floor every browser guarantees*, not a limit any one browser enf
 
 | 2 -- split across several cookies (declined, reversible)
 | A browser concatenates every cookie for the origin into one `Cookie` header, measured against one
-  pre-route cap: `SecurityPostures.cookieHeaderConfigurationFor`'s `max(baseline, budget + 512)`,
-  4531 bytes under the default. Splitting moves the problem to that cap rather than dividing it, and
+  pre-route cap: `SecurityPostures.cookieHeaderConfigurationFor`'s `max(baseline, budget + 722)`,
+  4741 bytes under the default. Splitting moves the problem to that cap rather than dividing it, and
   adds partial-arrival, per-chunk `__Host-` and per-domain cookie-count costs. It is the next
   structural option if packaging headroom is ever exhausted.
 

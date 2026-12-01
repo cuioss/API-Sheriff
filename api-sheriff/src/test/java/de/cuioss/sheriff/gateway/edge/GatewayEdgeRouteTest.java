@@ -1093,7 +1093,7 @@ class GatewayEdgeRouteTest {
 
         private static final int DECLARED_AUTHORIZATION_CAP = 12_000;
 
-        /** The cap the shipped-default cookie budget derives — 4531 (4019 + 512), deliberately
+        /** The cap the shipped-default cookie budget derives — 4741 (4019 + 722), deliberately
          * compared against BOTH baselines below so the max() bound is pinned from above and from
          * below. */
         private static final int DEFAULT_COOKIE_HEADER_CAP =
@@ -1206,9 +1206,9 @@ class GatewayEdgeRouteTest {
         @DisplayName("the cookie carve-out never LOWERS a lenient baseline to the smaller cookie budget")
         void cookieCarveOutNeverLowersALenientBaseline() {
             // Arrange — the regression half of the control pair. The shipped DEFAULT budget (4019)
-            // plus the 512-byte overhead is 4531, which sits BELOW the lenient preset's 8192 baseline,
+            // plus the 722-byte overhead is 4741, which sits BELOW the lenient preset's 8192 baseline,
             // so setting the cap outright turned this carve-out into a per-header TIGHTENING: a
-            // cookie-mode BFF on a lenient gateway rejected 400 every Cookie value between 4532 and
+            // cookie-mode BFF on a lenient gateway rejected 400 every Cookie value between 4742 and
             // 8192 while admitting every other header to 8192. No misconfiguration required.
             // Lowering the default from 4096 to 4019 widened that band rather than closing it, which
             // is precisely why the max() bound and this control both have to stay.
@@ -1305,9 +1305,13 @@ class GatewayEdgeRouteTest {
                     cookieModeGateway(), activeCookieRuntime(), SecurityProfile.STRICT.preset());
 
             assertNotNull(carveOut, "an active cookie-mode BFF gets a carve-out");
-            assertTrue(cookieHeaderValue.length() <= carveOut.maxHeaderValueLength(),
-                    "the header of " + cookieHeaderValue.length() + " characters with every binding slot held passes "
-                            + "the cap of " + carveOut.maxHeaderValueLength());
+            assertAll("every binding slot held leaves the application the room one flow in flight left it",
+                    () -> assertTrue(cookieHeaderValue.length() <= carveOut.maxHeaderValueLength(),
+                            "the header of " + cookieHeaderValue.length() + " characters with every binding slot held "
+                                    + "passes the cap of " + carveOut.maxHeaderValueLength()),
+                    () -> assertTrue(carveOut.maxHeaderValueLength() - cookieHeaderValue.length() >= 256,
+                            "and at least 256 bytes are left for the proxied applications' own cookies, as with one "
+                                    + "flow in flight: " + (carveOut.maxHeaderValueLength() - cookieHeaderValue.length())));
         }
 
         /**

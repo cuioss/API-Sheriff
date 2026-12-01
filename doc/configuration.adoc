@@ -577,7 +577,7 @@ oidc:                              # only used by the BFF variants (2 and 3)
                                    #   if that freed a slot
     cookie_name: __Host-sheriff    # OPTIONAL, both modes; default __Host-sheriff-session. REFUSED AT
                                    #   BOOT unless a __Host--prefixed RFC 9110 token distinct from
-                                   #   the gateway-owned __Host-sheriff-binding / -logout cookies
+                                   #   the gateway-owned __Host-sheriff-binding[-1..-3] / -logout cookies
     key_file: /run/secrets/session.key  # cookie mode only (AES-256-GCM); OPTIONAL -- a file holding
                                    #   one line of base64 decoding to 32 bytes (openssl rand -base64
                                    #   32 > session.key). A location, not a secret. Omit to generate

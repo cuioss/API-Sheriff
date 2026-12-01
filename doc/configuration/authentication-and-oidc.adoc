@@ -811,7 +811,8 @@ link:#_oidc_client_authentication[Client authentication].
   * starts with the case-sensitive `+__Host-+` prefix followed by a name (`sheriff-session`,
     `+__host-x+`, `+__Secure-x+` are refused);
   * is a non-empty RFC 9110 token (no whitespace, control characters or separators such as `;`, `=`);
-  * differs from `+__Host-sheriff-binding+` and `+__Host-sheriff-logout+`.
+  * differs from the gateway-owned cookies: the four login-binding slots `+__Host-sheriff-binding+` and
+    `+__Host-sheriff-binding-1+` to `+__Host-sheriff-binding-3+`, and `+__Host-sheriff-logout+`.
 
   All failures are reported in one violation at `/oidc/session/cookie_name`, the value escaped. This
   is the only guard (the schema allows any string). A longer name raises the header overhead
@@ -861,10 +862,11 @@ link:#_oidc_client_authentication[Client authentication].
   budget, so it also fires with the key omitted under a longer `cookie_name` or wider `ttl_seconds`.
 
   *One number, two limits:* the seal budget (a sealed value over it fails the seal loudly,
-  `ApiSheriff-114`, never truncated) and the pre-route `Cookie` header-value cap (budget + 512 bytes
-  headroom for the name and co-resident cookies). The activity cookie shares the headroom: its value
+  `ApiSheriff-114`, never truncated) and the pre-route `Cookie` header-value cap (budget + 722 bytes
+  headroom for the name and co-resident cookies: 512 plus 70 for each of the three binding slots
+  beyond the first). The activity cookie shares the headroom: its value
   is 56 characters, 88 bytes as `name=value` under the default name; under the default configuration
-  a full session cookie, the binding cookie and the activity cookie leave at least 256 bytes for
+  a full session cookie, all four binding cookies and the activity cookie leave at least 256 bytes for
   application cookies.
 
   Scope of the raised cap:

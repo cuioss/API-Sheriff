@@ -149,8 +149,8 @@ clients: a client inside the trusted set has its own `X-Forwarded-For` believed,
 the list exists to stop.
 
 *4. The BFF `Secure` / `+__Host-+` cookies -- unconditional.* Every cookie the BFF emits -- the
-server-mode and cookie-mode session cookies, the login-time binding cookie
-`+__Host-sheriff-binding+`, and the logout state and clearing cookies -- carries `Secure`, `HttpOnly`
+server-mode and cookie-mode session cookies, the login-time binding cookies
+`+__Host-sheriff-binding+` to `+__Host-sheriff-binding-3+`, and the logout state and clearing cookies -- carries `Secure`, `HttpOnly`
 and `SameSite=Lax`, whatever the listener serves. A browser reaching the gateway over `http://` on a
 non-loopback origin drops all of them, so *the BFF cannot work on a plain-HTTP port a browser reaches
 directly*. It works only behind a hop the browser reaches over HTTPS. There is no setting that relaxes
