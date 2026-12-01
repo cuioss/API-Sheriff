@@ -152,8 +152,14 @@ image::../resources/diagrams/bff-runtime-wiring.svg[BFF runtime wiring: edge dis
 * *Per-flow browser binding.* Every login, widening and step-up binds its pending record to the browser
   through its own `__Host-` binding cookie, in one of four slots the start request's cookies do not hold
   (`BindingCookieCodec`). The callback consumes only the record whose `state` it returns among the
-  records its binding cookies prove, in one atomic store step, so flows in flight in one browser
-  complete independently and a mismatched callback consumes nothing
+  records its binding cookies prove, in one atomic store step, so a callback never consumes or clears
+  another flow's proof and a mismatched callback consumes nothing. Callbacks that do not overlap
+  complete in either order. In server mode overlapping ones do not: a completed step-up or widening
+  re-issues the session cookie value and the earlier value stops resolving, and a callback consumes
+  its record before it looks up the live session, so a step-up callback still carrying the earlier
+  value is refused (the completion page posts `refused`, a navigation widening gets a bare `403`) and
+  starting it again completes. A login in another tab ends the session a pending step-up was started
+  for, and that step-up's callback is refused the same way while it carries the earlier value
   (link:../adr/0086-Upstream-signalled_step-up_refreshes_and_replays_a_bodyless_request_once_and_answers_every_other_challenge_with_a_browser_step-up_that_merges_into_the_live_session.adoc[ADR-0086]).
 
 * *Lazy IdP discovery.* When a global `oidc` block with `redirect_uri` and `session.mode` is

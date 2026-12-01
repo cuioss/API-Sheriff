@@ -715,17 +715,34 @@ cookie, or whose cookies prove no live record of its `state`, a bare `403`; a
 session write that fails at the callback answers `500`; and a sign-in page the identity provider
 refuses to frame never loads in a hidden iframe.
 
-*Several step-ups at once.* Each step-up, and each login, holds its own short-lived binding cookie, so
-two step-ups in flight -- or a step-up in one tab and a login in another -- complete independently,
-in whichever order their callbacks arrive, and completing or refusing one never touches the other. A
-callback consumes only the pending record of its own flow: the one whose `state` it returns, among
-the records its binding cookies prove. A browser holds at most four such proofs at a time, and a proof
+*Several step-ups at once.* Each step-up, and each login, holds its own short-lived binding cookie, and
+a callback consumes only the pending record of its own flow: the one whose `state` it returns, among
+the records its binding cookies prove. Completing or refusing one flow therefore never consumes or
+clears another flow's proof. That does not make the flows independent of each other in this variant;
+see the overlapping callbacks below. A browser holds at most four such proofs at a time, and a proof
 stays until its cookie expires with the record, five minutes after the flow started, so a flow that
 ended in a login or navigation refusal still occupies its place until then. A flow started while four
 proofs are held replaces the first one's proof, and that flow is refused at its callback. Start step-ups one after another rather than in the same instant: two starts whose
 requests leave the browser before either answer has come back carry the same cookies, are bound in
 the same place, and the later answer replaces the earlier proof. That earlier step-up is then refused
 with a bare `403` and consumes nothing -- the timeout above covers it -- and the other completes.
+
+*Overlapping callbacks.* A completed step-up or widening issues a new session cookie value, and the
+value the browser presented stops working at once. A callback consumes its pending record before it
+looks up the live session. So when two step-ups overlap -- one callback's request leaves the browser
+before the other step-up's answer has brought the new cookie value -- that callback still carries the
+earlier value, finds no session and is refused: the completion page posts `refused` for an
+upstream-signalled step-up, and a widening the gateway started for a navigation gets a bare `403`.
+Its record is consumed, nothing is written, and the session keeps what the other step-up merged into
+it. Starting that step-up again completes, so an application that runs step-ups side by side may
+start a refused one once more; it cannot tell this refusal from any other. Callbacks that do not
+overlap complete in either order, which is one more reason to start step-ups one after another. A
+login in another tab ends the session the step-up was started for. The login itself completes in
+either order: it ends whatever session its own request's cookie still resolves, and binds its own. A
+step-up callback that still carries the earlier session's cookie value is then refused the same way;
+one that carries the new login's cookie merges into the new session when the same user signed in --
+the ID token's `sub`, the live session's and the one the step-up was started for must agree -- and is
+refused otherwise.
 
 *The session stays the same session.* A granted step-up merges into the live session after checking
 that the same user answered: it keeps the session's identity, authentication time and absolute

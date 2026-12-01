@@ -1131,9 +1131,9 @@ class CallbackEndpointTest {
 
         /** Consumes the record the interactive re-drive's binding cookie names, for the state its request sent. */
         private PendingAuthorizationRecord consumeRedrive(CallbackOutcome outcome) {
-            String recordId = bindingCodec.readBindings(cookiePair(outcome.setCookieHeaders().getFirst())).getFirst()
-                    .recordId();
-            return pendingStore.consume(recordId, wideningCalls.getLast().context().state(), CALLBACK_AT)
+            String redriveRecordId = bindingCodec.readBindings(cookiePair(outcome.setCookieHeaders().getFirst()))
+                    .getFirst().recordId();
+            return pendingStore.consume(redriveRecordId, wideningCalls.getLast().context().state(), CALLBACK_AT)
                     .orElseThrow();
         }
 

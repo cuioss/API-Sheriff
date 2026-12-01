@@ -211,10 +211,14 @@ public final class InMemoryPendingAuthorizationStore implements PendingAuthoriza
         return Optional.of(stored);
     }
 
-    /** Whether {@code state} is the record's own, compared in constant time. */
+    /**
+     * Whether {@code state} is the record's own, compared in constant time. The record's own
+     * {@code state} is never {@code null}: the engine's {@code FlowContext} is a {@code @NullMarked} final
+     * class whose only constructor is private, and every factory sets {@code state} to a fresh random
+     * token.
+     */
     private static boolean sameState(PendingAuthorizationRecord stored, String state) {
-        String own = stored.flowContext().state();
-        return own != null && MessageDigest.isEqual(own.getBytes(StandardCharsets.UTF_8),
+        return MessageDigest.isEqual(stored.flowContext().state().getBytes(StandardCharsets.UTF_8),
                 state.getBytes(StandardCharsets.UTF_8));
     }
 

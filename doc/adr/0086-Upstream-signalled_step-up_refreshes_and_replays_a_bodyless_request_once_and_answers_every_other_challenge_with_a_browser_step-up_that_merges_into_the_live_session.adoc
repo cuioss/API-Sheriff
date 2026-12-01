@@ -228,12 +228,13 @@ opt-in per route. They share the step-up path and the scope-driven refresh leg a
 * No refusal can loop: the leg adds to each request at most one refresh, one replay and one step-up
   answer, and a challenge nothing can cure is answered terminally and reported once.
 * A refused step-up, at any stage, leaves the session exactly as it was.
-* Several step-ups, or a step-up and a login, in flight in one browser complete independently. Each
+* Several step-ups, or a step-up and a login, in flight in one browser keep their proofs apart. Each
   start binds its own proof in one of four browser-binding slots the start request's cookies do not
   hold, and a callback consumes only the pending record whose `state` it returns among the records its
-  binding cookies prove, so a callback of one flow neither consumes nor clears another's. The binding
-  stays as strong as before: the cookies prove every record a callback can reach, and a `state` alone
-  selects nothing.
+  binding cookies prove, so a callback of one flow neither consumes nor clears another's. Callbacks
+  that do not overlap complete in either order; in server mode overlapping ones do not, see Risks. The
+  binding stays as strong as before: the cookies prove every record a callback can reach, and a
+  `state` alone selects nothing.
 * The configuration no longer carries switches that read as controls and act on nothing.
 
 === Negative
@@ -266,6 +267,17 @@ opt-in per route. They share the step-up path and the scope-driven refresh leg a
   the later answer replaces the earlier proof; that flow is refused `403` at its callback and consumes
   nothing. A fifth flow started while four are in flight replaces the first slot's proof the same way.
   Both are documented for application authors, and `CallbackEndpointTest` pins the first.
+* *Overlapping callbacks in server mode can refuse a step-up.* A completed step-up or widening issues a
+  new session cookie value and the value the browser presented stops working at once, and a callback
+  consumes its pending record before it looks up the live session. A callback whose request left the
+  browser before the other step-up's answer brought the new value carries the earlier one, finds no
+  session and is refused: the completion page posts `refused` for an upstream-signalled step-up, and a
+  widening started for a navigation gets a bare `403`. Its record is consumed, nothing is written, the
+  session keeps the other merge, and starting the step-up again completes. A login in another tab ends
+  the session a step-up was started for; that step-up's callback is refused the same way while it
+  carries the earlier cookie value, and merges into the new session only when it carries the new one
+  and the same user signed in. The login completes in either order. The cookie re-issue is the BFF-21
+  control and is kept; the limit is documented for application authors.
 * *The refresh-first replay for a scope inside a narrowed active set is proven at unit level only.*
   `UpstreamStepUpTest`, `GatewayEdgeRouteUpstreamStepUpTest` and `TokenRefreshCoordinatorTest` prove
   it with a scripted refresh seam. Against the integration realm the active and granted sets are
