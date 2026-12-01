@@ -26,7 +26,6 @@ import java.util.Map;
 import java.util.logging.LogRecord;
 import java.util.stream.Stream;
 
-
 import de.cuioss.sheriff.gateway.config.ConfigLogMessages;
 import de.cuioss.sheriff.gateway.config.load.EnvSecretResolver;
 import de.cuioss.sheriff.gateway.config.model.AssetConfig;

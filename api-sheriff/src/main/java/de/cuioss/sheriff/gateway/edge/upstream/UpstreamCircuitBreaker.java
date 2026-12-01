@@ -23,7 +23,6 @@ import java.util.concurrent.Callable;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 
-
 import de.cuioss.sheriff.gateway.ApiSheriffLogMessages;
 import de.cuioss.sheriff.gateway.events.GatewayException;
 import de.cuioss.tools.logging.CuiLogger;

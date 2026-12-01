@@ -20,7 +20,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
-
 import de.cuioss.tools.logging.CuiLogger;
 import io.vertx.core.AsyncResult;
 import io.vertx.core.Future;

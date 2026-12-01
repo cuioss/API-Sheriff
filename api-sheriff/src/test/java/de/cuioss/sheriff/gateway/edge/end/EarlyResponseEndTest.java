@@ -24,7 +24,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
-
 import de.cuioss.sheriff.gateway.edge.end.EarlyResponseEnd.AcknowledgementRelay;
 import de.cuioss.sheriff.gateway.edge.end.EarlyResponseEnd.Outcome;
 import de.cuioss.sheriff.gateway.edge.end.EarlyResponseEnd.Quiescence;
