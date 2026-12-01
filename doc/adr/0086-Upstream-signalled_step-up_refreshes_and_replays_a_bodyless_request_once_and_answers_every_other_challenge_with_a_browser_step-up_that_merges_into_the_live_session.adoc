@@ -200,12 +200,13 @@ unregistered. A declared URI-valued `oidc.redirect_uri` or `oidc.logout.post_log
 that registers no path -- blank, relative or unparseable, or an absolute URI without a path -- is
 refused on its own pointer too, in fixed text: the callback or the logout return leg would otherwise
 never be registered, and the identity provider's redirect after login or logout would never be
-answered. A value that does register a path is judged on the path as the browser sends it -- the raw,
-still percent-encoded path of a full URI, not the decoded one the registry registers -- because the
-canonical-path guard refuses a raw path carrying an encoded `/` or `\` before reserved dispatch, so a
-`redirect_uri` such as `https://gateway.example.com/bff%2Fcallback` would register `/bff/callback` and
-no login could ever complete; the canonical-form review refuses the percent-encoded character
-instead. An omitted key is not judged.
+answered. A value that does register a path is also checked on the path as the browser sends it -- the
+raw, still percent-encoded path of a full URI -- for the one thing the canonical-path guard refuses
+there before reserved dispatch, an encoded `/` or `\`: a `redirect_uri` such as
+`https://gateway.example.com/bff%2Fcallback` would register `/bff/callback` and no login could ever
+complete, so the canonical-form review refuses it. Any other percent-encoded character is decoded
+once and reaches the endpoint, so it is judged on the registered path as before. An omitted key is
+not judged.
 
 === The two legs
 

@@ -934,8 +934,8 @@ class ReservedPathRulesTest {
         /**
          * The registry registers the decoded path ({@code /bff/callback}), but the browser sends the raw
          * {@code /bff%2Fcallback}, which the canonical-path guard refuses before reserved dispatch — so the
-         * endpoint could never be reached. The raw path is what the rule judges, and the canonical-form
-         * review refuses its percent-encoded character.
+         * endpoint could never be reached. A raw path with an encoded separator is what the rule judges,
+         * and the canonical-form review refuses it.
          */
         @ParameterizedTest(name = "{0}: {1}")
         @MethodSource("percentEncodedSeparatorsInAUriValuedKey")
@@ -950,6 +950,26 @@ class ReservedPathRulesTest {
                     () -> assertTrue(message.contains("percent-encoded '/' or '\\'"),
                             () -> "the refusal names the encoded separator: " + message),
                     () -> assertFalse(message.contains(path), () -> "echoes no configured value: " + message));
+        }
+
+        static Stream<Arguments> percentEncodedNonSeparatorsInAUriValuedKey() {
+            return Stream.of(CallbackOrLogoutKey.REDIRECT_URI, CallbackOrLogoutKey.POST_LOGOUT_REDIRECT_URI)
+                    .flatMap(key -> Stream.of("/bff/%7Euser/callback", "/bff/%41/callback", "/bff/%7euser/callback")
+                            .map(path -> Arguments.of(key, path)));
+        }
+
+        /**
+         * The edge's canonical-path guard refuses an encoded {@code /} or {@code \} and a {@code ;}, and
+         * nothing else of the raw path: a {@code %7E} is decoded once and the request reaches the
+         * endpoint the registry registered. The rule must not refuse what works; the matched control of
+         * the separator cases above.
+         */
+        @ParameterizedTest(name = "{0}: {1}")
+        @MethodSource("percentEncodedNonSeparatorsInAUriValuedKey")
+        @DisplayName("Should admit a percent-encoded character that is not a separator in a URI-valued key")
+        void shouldAdmitAPercentEncodedNonSeparatorInAUriValuedKey(CallbackOrLogoutKey key, String path) {
+            assertEquals(List.of(), refusalsAt(key, path, CANONICAL_REFUSAL),
+                    () -> key.key + " " + path + " booted before the raw-path review and still must");
         }
 
         @Test

@@ -159,7 +159,7 @@ import org.jspecify.annotations.Nullable;
  *       {@link de.cuioss.sheriff.gateway.events.EventType#PENDING_AUTHORIZATION_SATURATED} out of
  *       {@link #handle}, no binding cookie is set, the live session is unchanged, and the edge answers
  *       {@code 503} with {@code Retry-After: 30}, whatever the widening's landing. The re-drive pushes
- *       its request before it stores anything; when the identity provider refuses that push, the
+ *       its request before it stores anything; when that push fails (the identity provider refuses it, or it times out or fails in transport), the
  *       {@code 502} {@link EventType#UPSTREAM_ERROR} refusal of
  *       {@link de.cuioss.sheriff.gateway.bff.login.ScopedEngineFlows} propagates out of {@link #handle}
  *       for a {@code NAVIGATION} widening, and the edge answers {@code 502}; an {@code OPENER} widening
@@ -198,7 +198,7 @@ import org.jspecify.annotations.Nullable;
  * does not re-drive ({@code invalid_scope}, {@code access_denied}, an interaction-needed error on the
  * interactive attempt, …), a failed code exchange or token validation, validated tokens without a subject,
  * a returned state that does not match the consumed record, a subject mismatch, a callback without a live session, a grant still lacking a sought scope, a session
- * terminated before the write, and a push of the interactive re-drive the identity provider refuses — is
+ * terminated before the write, and a push of the interactive re-drive that fails — is
  * answered the completion page with the {@code refused} outcome, a {@code 200} carrying only the clear of
  * the consumed binding cookie, instead of the bare {@code 400} / {@code 403} / {@code 502} a
  * {@code NAVIGATION} widening gets. It is the same refusal: nothing is written, the live session stays
@@ -353,8 +353,8 @@ public final class CallbackEndpoint {
      *         or persisted (e.g. the sealed cookie-mode value exceeds the cookie-size budget)
      * @throws GatewayException with {@code PENDING_AUTHORIZATION_SATURATED} when an interactive re-drive
      *                          finds the pending store full of live records, and with {@code UPSTREAM_ERROR}
-     *                          when the identity provider refuses the pushed request of the interactive
-     *                          re-drive of a {@code NAVIGATION} widening
+     *                          when the pushed request of the interactive re-drive of a {@code NAVIGATION}
+     *                          widening fails
      */
     public CallbackOutcome handle(String rawParameters, @Nullable String cookieHeader, String quotaKey,
             Instant now) {

@@ -707,7 +707,7 @@ refused -- at the start, at the identity provider, or at the callback -- the ses
 as it was. The page posts `refused` when the step-up itself is refused: at the start (including a
 push the identity provider refuses), by an identity-provider error, or at the callback once the
 step-up's record is found and its grant is judged (a subject mismatch, a missing session, a grant that
-lacks a scope, a push the identity provider refuses on the callback's interactive re-drive). A failure
+lacks a scope, a push that fails on the callback's interactive re-drive). A failure
 that is not such a judgement answers its bare status and posts nothing. Four cases post nothing, so
 give the wait a timeout and treat it as a refusal: a saturated pending store answers `503`; a callback
 with a missing or repeated `state` or `code` answers a bare `400`, and one that carries no binding

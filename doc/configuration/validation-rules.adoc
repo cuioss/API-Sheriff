@@ -278,10 +278,14 @@ bare-reference check has read the document.
   an absolute URI without a path such as `https://gateway.example.com` -- fails the boot on its own
   pointer, with a fixed text that echoes no configured value: the identity provider's redirect after
   login or logout would otherwise never be answered. A URI-valued key that does register a path is
-  judged on the path *as the browser sends it* -- the raw, still percent-encoded path of a full URI.
-  A `redirect_uri` of `https://gateway.example.com/bff%2Fcallback` therefore fails the boot: the
-  gateway would register `/bff/callback`, but the browser sends `/bff%2Fcallback`, which the gateway
-  refuses on every request, so no login could complete. An omitted key is not judged.
+  checked against the path *as the browser sends it* for the one thing the gateway's canonical-path
+  guard refuses there, a percent-encoded `/` or `\`. A `redirect_uri` of
+  `https://gateway.example.com/bff%2Fcallback` therefore fails the boot: the gateway would register
+  `/bff/callback`, but the browser sends `/bff%2Fcallback`, which the gateway refuses on every
+  request, so no login could complete. Any other percent-encoded character, such as `%7E`, is
+  decoded once and reaches the endpoint, so it boots as it always did. A `redirect_uri` with a path
+  but no host, such as `/bff/callback`, is not refused by this rule; it fails later, at startup, when
+  the gateway derives the identity provider's origin from it. An omitted key is not judged.
 * No two reserved OIDC endpoints may resolve to the same path. The gateway would keep the first and
   drop the later endpoint without a diagnostic, so the boot fails instead, naming both keys.
 * `egress_tls.oidc_verify_hostname: false` together with a named `egress_tls.oidc_tls_profile`

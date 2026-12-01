@@ -4914,7 +4914,8 @@ streamed proxy (<<gw-02>>). Clickjacking and cross-site framing of an authentica
   not assigned is refused at the pushed request and the page reports `refused` -- at the step-up
   start and on the callback's interactive re-drive alike, with nothing stored because the push
   precedes the pending record. Only a saturated pending store (`503`), a callback without a live
-  record (`400`/`403`) and a failed session write (`500`) answer a bare status and post nothing.
+  record (`403`, or `400` for a missing or repeated `state` or `code`) and a failed session write (`500`)
+  answer a bare status and post nothing.
 * *Merge into the live session only.* Both the scope and the `acr` step-up merge after the subject
   check of <<bff-17>>; a refused step-up, at any stage, leaves the session byte-identical. A refresh
   the identity provider refuses on the replay leg is a refresh failure, not a step-up refusal: it is

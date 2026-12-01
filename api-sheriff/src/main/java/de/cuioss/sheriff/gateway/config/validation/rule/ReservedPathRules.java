@@ -29,6 +29,7 @@ import de.cuioss.sheriff.gateway.bff.reserved.ReservedPathRegistry.ReservedEndpo
 import de.cuioss.sheriff.gateway.config.load.ConfigError;
 import de.cuioss.sheriff.gateway.config.model.GatewayConfig;
 import de.cuioss.sheriff.gateway.config.model.OidcConfig;
+import de.cuioss.sheriff.gateway.http.LocationPathReview;
 import lombok.experimental.UtilityClass;
 import org.jspecify.annotations.Nullable;
 
@@ -382,15 +383,18 @@ public class ReservedPathRules {
      * reserved-path registry ({@link ReservedPathRegistry#registeredPath}) on the key's own pointer, in
      * fixed text that echoes no configured value.
      * <p>
-     * The raw path is returned rather than the decoded one the registry registers, because the browser
-     * sends the raw spelling and the edge's canonical-path guard judges it before reserved dispatch: a
-     * percent-encoded {@code /} or {@code \} in it is refused on every request, so the endpoint would be
-     * registered under a decoded path no request ever reaches. Holding the raw path to
-     * {@link #validateReservedPath} refuses that, since its canonical-form review refuses every
-     * percent-encoded character. Without a {@code %} the raw path equals the registered one.
+     * The raw path is returned, rather than the decoded one the registry registers, only when it carries
+     * a percent-encoded {@code /} or {@code \}: the browser sends the raw spelling and the edge's
+     * canonical-path guard judges it before reserved dispatch, and it refuses exactly that on every
+     * request, so the endpoint would be registered under a decoded path no request ever reaches. Holding
+     * the raw path to {@link #validateReservedPath} refuses it, since its canonical-form review refuses
+     * the encoded separator. Any other path is the registered one, judged as it was before: the guard
+     * admits a percent-encoded character that is not a separator ({@code %7E}, {@code %41}) and the edge
+     * decodes it to the path the registry registers, so refusing it would refuse a value that works.
      *
      * @param declared the declared value of the key, {@code null} when it is omitted
-     * @return the raw path to hold to {@link #validateReservedPath}; empty when the key is omitted or
+     * @return the path to hold to {@link #validateReservedPath}: the raw path when it carries an
+     *         encoded separator, the registered path otherwise; empty when the key is omitted or
      *         registers no path
      */
     private static Optional<String> uriValuedPath(OidcConfig oidc, ReservedEndpoint endpoint,
@@ -402,7 +406,11 @@ public class ReservedPathRules {
             errors.add(new ConfigError(GATEWAY_FILE, keyOf(endpoint).pointer(), noPathRefusal(endpoint)));
             return Optional.empty();
         }
-        return ReservedPathRegistry.rawPath(oidc, endpoint);
+        Optional<String> raw = ReservedPathRegistry.rawPath(oidc, endpoint);
+        if (raw.isPresent() && LocationPathReview.carriesEncodedSeparator(raw.get())) {
+            return raw;
+        }
+        return ReservedPathRegistry.registeredPath(oidc, endpoint);
     }
 
     /** The fixed refusal text for a declared URI-valued key that registers no path; echoes no configured value. */

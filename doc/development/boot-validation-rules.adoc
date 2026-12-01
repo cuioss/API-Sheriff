@@ -145,11 +145,12 @@ rule that `DEFAULT_RULES` does not register through that row's class.
   `validateCallbackAndLogoutPaths`, `validateReservedPathsDistinct`
 | the reserved OIDC endpoint paths: their shape, canonical form and distinctness. The
   callback-and-logout rule judges `oidc.logout.path` and `oidc.logout.backchannel_path` on their
-  declared value and the URI-valued `redirect_uri` and `post_logout_redirect_uri` on their raw path
-  as the browser sends it (`ReservedPathRegistry.rawPath`), so a declared blank or relative
+  declared value and the URI-valued `redirect_uri` and `post_logout_redirect_uri` on the registered
+  path, or on the raw path as the browser sends it (`ReservedPathRegistry.rawPath`) when that carries
+  an encoded separator, so a declared blank or relative
   `logout.path`, `logout.backchannel_path`, `redirect_uri` or `post_logout_redirect_uri` -- or a
   URI-valued key that registers no path -- is refused at boot on its own pointer, and so is a
-  percent-encoded path in a URI-valued key; an omitted key is not judged
+  percent-encoded `/` or `\` in the raw path of a URI-valued key; an omitted key is not judged
 | extracted
 
 | `ProtocolRules`
