@@ -285,7 +285,7 @@ bare-reference check has read the document.
   request, so no login could complete. Any other percent-encoded character, such as `%7E`, is
   decoded once and reaches the endpoint, so it boots as it always did. A `redirect_uri` with a path
   but no host, such as `/bff/callback`, is not refused by this rule; it fails later, at startup, when
-  the gateway derives the identity provider's origin from it. An omitted key is not judged.
+  the gateway derives its own origin from it. An omitted key is not judged.
 * No two reserved OIDC endpoints may resolve to the same path. The gateway would keep the first and
   drop the later endpoint without a diagnostic, so the boot fails instead, naming both keys.
 * `egress_tls.oidc_verify_hostname: false` together with a named `egress_tls.oidc_tls_profile`

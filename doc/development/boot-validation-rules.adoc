@@ -150,7 +150,9 @@ rule that `DEFAULT_RULES` does not register through that row's class.
   an encoded separator, so a declared blank or relative
   `logout.path`, `logout.backchannel_path`, `redirect_uri` or `post_logout_redirect_uri` -- or a
   URI-valued key that registers no path -- is refused at boot on its own pointer, and so is a
-  percent-encoded `/` or `\` in the raw path of a URI-valued key; an omitted key is not judged
+  percent-encoded `/` or `\` in the raw path of a URI-valued key; an omitted key is not judged. A
+  `redirect_uri` that is an absolute path without a host registers a path, so this rule admits it;
+  it fails later, at startup, when the gateway derives its own origin from it
 | extracted
 
 | `ProtocolRules`

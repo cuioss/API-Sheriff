@@ -68,8 +68,9 @@ import org.jspecify.annotations.Nullable;
  * path-valued {@code oidc.logout.path} and {@code oidc.logout.backchannel_path} on their declared value,
  * so a declared blank or relative value is refused rather than booting with the endpoint silently
  * unregistered, and the URI-valued keys {@code oidc.redirect_uri} and
- * {@code post_logout_redirect_uri} on their path as the browser sends it — the raw, still
- * percent-encoded path — while a declared value of either that registers no path is refused too. The
+ * {@code post_logout_redirect_uri} on their registered path, or on the raw path the browser sends
+ * when that carries a percent-encoded {@code /} or {@code \}, while a declared value of either that
+ * registers no path is refused too. The
  * distinctness rule
  * ({@link #validateReservedPathsDistinct}) refuses two reserved endpoints resolving to one path: the
  * registry keeps the first registration and would otherwise drop the later endpoint without a
@@ -331,12 +332,13 @@ public class ReservedPathRules {
      * ({@link ReservedPathRegistry#registeredPath}: blank, relative or unparseable, or an absolute URI
      * without a path), since the callback or the logout return leg would otherwise never be registered
      * and the identity provider's redirect after login or logout would never be answered. A value that
-     * does register a path is judged on that path <em>as the browser sends it</em>
-     * ({@link ReservedPathRegistry#rawPath}): the raw, still percent-encoded path of a full URI, and a
-     * bare absolute path verbatim. The registry registers the decoded path, but the browser sends the
-     * raw one and the canonical-path guard refuses a raw path carrying an encoded {@code /} or
-     * {@code \} before reserved dispatch, so a percent-encoded path would register an endpoint no request
-     * reaches; the canonical-form review refuses it instead.
+     * does register a path is judged on that registered path, except that a raw path carrying a
+     * percent-encoded {@code /} or {@code \} is judged <em>as the browser sends it</em>
+     * ({@link ReservedPathRegistry#rawPath}). The registry registers the decoded path, but the browser
+     * sends the raw one and the canonical-path guard refuses a raw path carrying an encoded {@code /} or
+     * {@code \} before reserved dispatch, so such a path would register an endpoint no request reaches;
+     * the canonical-form review refuses it instead. Any other percent-encoded character is decoded
+     * once and reaches the endpoint, so it is not refused.
      * <p>
      * Every judged path is matched by exact equality with the canonical request path exactly like every
      * other reserved path, so a path that is not canonical — a {@code //}, a dot segment, a matrix
@@ -360,12 +362,14 @@ public class ReservedPathRules {
         OidcConfig.Logout logout = oidc.logout();
         for (ReservedEndpoint endpoint : ReservedEndpoint.values()) {
             Optional<String> judgedHere = switch (endpoint) {
-                // URI-valued: the raw path a browser sends; a declared value registering none is refused.
+                // URI-valued: the registered path, or the raw one when it carries an encoded separator; a
+                // declared value registering none is refused.
                 case CALLBACK -> uriValuedPath(oidc, endpoint, oidc.redirectUri(), errors);
                 // Path-valued: the declared value itself, so a blank or relative one is refused.
                 case LOGOUT -> Optional.ofNullable(logout == null ? null : logout.path());
                 case BACKCHANNEL_LOGOUT -> Optional.ofNullable(logout == null ? null : logout.backchannelPath());
-                // URI-valued: the raw path a browser sends; a declared value registering none is refused.
+                // URI-valued: the registered path, or the raw one when it carries an encoded separator; a
+                // declared value registering none is refused.
                 case LOGOUT_RETURN -> uriValuedPath(oidc, endpoint,
                         logout == null ? null : logout.postLogoutRedirectUri(), errors);
                 // Owned by dedicated rules: USER_INFO by validateUserInfo, LOGIN by validateLoginPath,

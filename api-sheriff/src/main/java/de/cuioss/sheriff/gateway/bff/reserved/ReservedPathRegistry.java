@@ -214,8 +214,9 @@ public final class ReservedPathRegistry {
      * <p>
      * The two differ exactly when the URI's path carries a percent sign. The browser then sends the
      * raw spelling, which the edge's canonical-path guard judges before the request reaches this
-     * registry, so the boot-time configuration validator holds the raw path to the canonical form
-     * rather than the decoded one the registry registers.
+     * registry, and which it refuses when it carries a percent-encoded {@code /} or {@code \}. The
+     * boot-time configuration validator therefore holds the raw path to the canonical form when it
+     * carries such a separator, and the decoded one the registry registers otherwise.
      *
      * @param config   the global OIDC configuration
      * @param endpoint the reserved endpoint whose key is read

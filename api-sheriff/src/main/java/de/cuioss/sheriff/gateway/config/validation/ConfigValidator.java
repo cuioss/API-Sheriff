@@ -180,8 +180,9 @@ import de.cuioss.sheriff.gateway.config.validation.rule.ValidationRule;
  * absolute gateway path in canonical form, because a reserved path is matched by exact equality with
  * the canonical request path; {@code oidc.logout.path} and {@code oidc.logout.backchannel_path} are
  * held to the same form, and so are {@code oidc.redirect_uri} and
- * {@code oidc.logout.post_logout_redirect_uri} on the raw path a browser sends for them, a declared
- * value of either that registers no path being refused; and no two reserved OIDC endpoints may
+ * {@code oidc.logout.post_logout_redirect_uri} on their registered path, or on the raw path a browser
+ * sends when it carries a percent-encoded {@code /} or {@code \}, a declared value of either that
+ * registers no path being refused; and no two reserved OIDC endpoints may
  * resolve to one path. The user-info
  * rule also holds every {@code default_view} claim to the {@code allowed_claims} allowlist.
  * <p>
