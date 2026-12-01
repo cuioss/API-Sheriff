@@ -76,7 +76,9 @@ unaffected.
 `BasicChecksStage` selects the value policy by header name, on three branches:
 
 * *`Cookie` and `Set-Cookie`*, on an active BFF only. In cookie mode the budget is
-  `oidc.session.max_cookie_size` plus 512 bytes for co-resident cookies. In server mode it is the
+  `oidc.session.max_cookie_size` plus 722 bytes for co-resident cookies: 512, and 70 for each login
+  binding slot beyond the first, so a browser holding every slot leaves the application the room one
+  flow always left it. In server mode it is the
   operator-declared `oidc.session.max_cookie_header_value_length`, held at boot between the resolved
   baseline and 8192, the `lenient` preset's own cap, and refused in every other mode; a server-mode
   gateway that declares nothing has no cookie carve-out. A bearer-only gateway has none either.
@@ -112,10 +114,10 @@ length:
 | Site | Cap | Mechanism
 
 | Pre-route `Cookie` / `Set-Cookie`, cookie mode
-| `max(baseline cap, budget + 512)`
+| `max(baseline cap, budget + 722)`
 | A silent `max`. The cookie budget is a codec transport property with its own range check, so a
   value below the baseline is a legitimate budget, and clamping it is correct. The shipped default,
-  4019 plus 512, is 4531, below the `lenient` baseline of 8192.
+  4019 plus 722, is 4741, below the `lenient` baseline of 8192.
 
 | Pre-route `Cookie` / `Set-Cookie`, server mode
 | `max(baseline cap, declared cap)`

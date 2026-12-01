@@ -34,8 +34,9 @@ import org.jspecify.annotations.Nullable;
  * Each slot carries the unguessable id of one record and nothing else. A flow is bound in the lowest slot
  * the start request's {@code Cookie} header does not hold ({@link #freeSlot}), so a flow started while
  * another is in flight never overwrites the other's proof. The bound is what keeps the scheme from growing:
- * a fifth flow started while four are in flight replaces the proof in the first slot, whose flow is then
- * refused at its callback.
+ * a flow started while four proofs are held replaces the proof in the first slot, whose flow is then
+ * refused at its callback. A proof is held until its cookie expires with its record, so a flow that ended
+ * in a login or navigation refusal, which clears no slot, still counts toward the four until then.
  * <p>
  * <strong>Limit: simultaneous starts share a slot.</strong> The slot is chosen from the header the start
  * request carried. Two starts whose requests carried the same header — both sent before either answer

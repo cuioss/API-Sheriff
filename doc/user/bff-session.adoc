@@ -719,9 +719,10 @@ refuses to frame never loads in a hidden iframe.
 two step-ups in flight -- or a step-up in one tab and a login in another -- complete independently,
 in whichever order their callbacks arrive, and completing or refusing one never touches the other. A
 callback consumes only the pending record of its own flow: the one whose `state` it returns, among
-the records its binding cookies prove. A browser holds at most four such proofs at a time; a fifth
-flow started while four are in flight replaces the first one's proof, and that flow is refused at its
-callback. Start step-ups one after another rather than in the same instant: two starts whose
+the records its binding cookies prove. A browser holds at most four such proofs at a time, and a proof
+stays until its cookie expires with the record, five minutes after the flow started, so a flow that
+ended in a login or navigation refusal still occupies its place until then. A flow started while four
+proofs are held replaces the first one's proof, and that flow is refused at its callback. Start step-ups one after another rather than in the same instant: two starts whose
 requests leave the browser before either answer has come back carry the same cookies, are bound in
 the same place, and the later answer replaces the earlier proof. That earlier step-up is then refused
 with a bare `403` and consumes nothing -- the timeout above covers it -- and the other completes.
