@@ -710,7 +710,8 @@ step-up's record is found and its grant is judged (a subject mismatch, a missing
 lacks a scope, a push the identity provider refuses on the callback's interactive re-drive). A failure
 that is not such a judgement answers its bare status and posts nothing. Four cases post nothing, so
 give the wait a timeout and treat it as a refusal: a saturated pending store answers `503`; a callback
-that carries no binding cookie, or whose record is unknown or expired, is a bare `400` or `403`; a
+with a missing or repeated `state` or `code` answers a bare `400`, and one that carries no binding
+cookie, or whose record is unknown or expired, a bare `403`; a
 session write that fails at the callback answers `500`; and a sign-in page the identity provider
 refuses to frame never loads in a hidden iframe.
 

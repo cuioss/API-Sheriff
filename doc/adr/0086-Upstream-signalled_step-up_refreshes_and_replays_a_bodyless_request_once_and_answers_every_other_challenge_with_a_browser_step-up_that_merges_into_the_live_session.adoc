@@ -141,7 +141,7 @@ a grant still lacking a sought scope, a push the identity provider refused at th
 the callback's interactive re-drive -- answers the page with the `refused` outcome and leaves the
 session byte-identical; the re-drive pushes before it stores anything, so a refused re-drive push
 stores nothing either. A failure that is not a judgement of the step-up answers its bare status
-instead: a saturated store `503`, a callback without a live record `400` or `403`, a failed session
+instead: a saturated store `503`, a callback without a live record `403` (a missing or repeated `state` or `code` `400`), a failed session
 write `500`. A step-up pending record counts against
 the per-source cap of the pending store (ADR-0085).
 

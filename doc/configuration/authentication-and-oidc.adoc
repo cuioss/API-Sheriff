@@ -705,7 +705,8 @@ link:#_oidc_client_authentication[Client authentication].
   `user_info.allowed_claims`, or the boot fails.
 
 | `logout.path`
-| Gateway-served logout endpoint (default `/logout`), answered whatever the method. It acts only on
+| Gateway-served logout endpoint (default `/logout`), answered whatever the method. It is a gateway
+  path: a full URI, a blank or a relative value is refused at startup. It acts only on
   a trusted top-level document navigation, checked before any session is looked up. The origin: an
   `Origin` in `session.csrf.trusted_origins` or the gateway's own origin (the origin of
   `redirect_uri`, trusted here implicitly, so the list need not name it) -- a present `Origin`
@@ -758,7 +759,8 @@ link:#_oidc_client_authentication[Client authentication].
 | Optional; default `/`. Where the browser lands after the verified logout round-trip.
 
 | `logout.backchannel_path`
-| Receiver for OIDC back-channel logout tokens. `mode: server` only, where a valid token destroys the
+| Receiver for OIDC back-channel logout tokens, a gateway path (a full URI, a blank or a relative value
+  is refused at startup). `mode: server` only, where a valid token destroys the
   matching session; in `mode: cookie` it answers `404` (see link:../variants/03-bff-cookie.adoc[Variant 3]).
   Served on *every* host, since the IdP dials it server-to-server at the registered back-channel URL
   (ADR-0018, back-channel-host amendment). The token must be signed by the IdP, name the configured
@@ -1009,10 +1011,11 @@ The callback of either answers the *completion page* instead of a redirect: `com
 merged session's `Set-Cookie`, or `refused`, with only the binding cookie cleared and the session
 unchanged, on any identity-provider error, subject mismatch, missing session or grant that still
 lacks a requested scope. A push the identity provider refuses (`ApiSheriff-132`, e.g. a scope the
-client is not assigned) is answered `refused` too, at the step-up start and on the callback's
+client is not assigned), or that fails in transport or by timeout, is answered `refused` too, at the step-up start and on the callback's
 interactive re-drive alike; nothing is stored, because the push precedes the pending record. A
 saturated pending store is `503` with `Retry-After: 30`, as for a login; a callback without a live
-record is a bare `400` or `403`, and a failed session write `500`; a step-up record counts against
+record is a bare `403` (a missing or repeated `state` or `code` is a bare `400`), and a failed
+session write `500`; a step-up record counts against
 the per-source cap of 256 pending records like any login.
 
 The page is `200` `text/html` with a fixed body whose one inline script posts

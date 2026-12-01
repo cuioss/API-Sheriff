@@ -439,9 +439,9 @@ public final class CallbackEndpoint {
                     throw failure;
                 }
                 // The push precedes the pending store: nothing was stored, no cookie minted, the session
-                // untouched. An opener learns of the refusal from the page, as at the step-up start.
-                LOGGER.debug("Interactive re-drive push of an opener widening refused by the identity provider — "
-                        + "refused");
+                // untouched. Any failed push (the identity provider's refusal, a timeout or a transport error)
+                // reaches the opener as the refused page, as at the step-up start.
+                LOGGER.debug("Interactive re-drive push of an opener widening failed — refused");
                 return refuse(widening, FORBIDDEN);
             }
             LOGGER.debug("Silent session widening needs interaction (%s) — re-driving one interactive attempt",

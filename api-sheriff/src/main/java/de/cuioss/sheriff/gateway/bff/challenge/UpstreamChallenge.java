@@ -191,9 +191,11 @@ public sealed interface UpstreamChallenge {
 
         /**
          * The longest {@code acr_values} a challenge may name, in characters. The value is written
-         * percent-encoded into the {@code step_up_url}, up to three characters for one, so the bound keeps
-         * that link far below the edge's request-line limit; without it a challenge that fits the upstream
-         * response header could only be answered with a link the gateway's own listener refuses.
+         * percent-encoded into the {@code step_up_url}: three characters for an ASCII character that needs
+         * encoding, and six for a character read from a non-ASCII header byte (two UTF-8 bytes), so at most
+         * six times this bound. The bound keeps that link far below the edge's request-line limit; without
+         * it a challenge that fits the upstream response header could only be answered with a link the
+         * gateway's own listener refuses.
          */
         public static final int MAX_ACR_VALUES_LENGTH = 1024;
 

@@ -383,9 +383,10 @@ public class ReservedPathRules {
         Optional<String> path = ReservedPathRegistry.registeredPath(oidc, ReservedEndpoint.LOGOUT_RETURN);
         if (path.isEmpty()) {
             errors.add(new ConfigError(GATEWAY_FILE, OIDC_LOGOUT_RETURN_POINTER,
-                    "oidc.logout.post_logout_redirect_uri must be an absolute URI or an absolute gateway path; a "
-                            + "blank, relative or unparseable value registers no logout return endpoint, so the "
-                            + "identity provider's redirect after logout would never be answered by the gateway"));
+                    "oidc.logout.post_logout_redirect_uri must be an absolute URI with a path or an absolute "
+                            + "gateway path; a blank, relative or unparseable value, or an absolute URI without a "
+                            + "path, registers no logout return endpoint, so the identity provider's redirect "
+                            + "after logout would never be answered by the gateway"));
         }
         return path;
     }

@@ -200,7 +200,8 @@ public final class UpstreamStepUp {
     /**
      * Decides what the edge does with a challenged upstream answer.
      *
-     * @param route         the selected route, named in the diagnostics only
+     * @param route         the selected route: it names the route in the diagnostics, and its needed scopes
+     *                      decide whether a refreshed session may replay the request
      * @param challenge     the classified upstream challenge
      * @param cookieHeader  the raw request {@code Cookie} header value the session is re-resolved from,
      *                      may be absent

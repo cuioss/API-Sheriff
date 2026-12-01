@@ -330,7 +330,11 @@ public final class ReservedPathRegistry {
     /**
      * Normalizes a configured value to its absolute path component: a full URI ({@code https://…})
      * contributes its path, a bare absolute path ({@code /bff/logout}) is taken verbatim. A blank,
-     * relative, or unparseable value contributes nothing.
+     * relative, or unparseable value contributes nothing. {@code oidc.logout.path} and
+     * {@code oidc.logout.backchannel_path} are held to the path form before they reach this method (see
+     * {@code ReservedPathRules#validateCallbackAndLogoutPaths}), so a full URI there is refused at startup
+     * and never normalized here; the URI-valued keys ({@code redirect_uri},
+     * {@code post_logout_redirect_uri}) are.
      */
     private static Optional<String> toPath(String value) {
         if (value.isBlank()) {
