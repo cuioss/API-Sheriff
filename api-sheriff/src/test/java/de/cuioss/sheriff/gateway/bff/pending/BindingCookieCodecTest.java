@@ -127,8 +127,8 @@ class BindingCookieCodecTest {
         @Test
         @DisplayName("Should name a fixed set of four slots under the gateway's reserved prefix, the first the legacy name")
         void shouldNameAFixedSetOfSlots() {
-            assertEquals(List.of("__Host-sheriff-binding", "__Host-sheriff-binding-1", "__Host-sheriff-binding-2",
-                    "__Host-sheriff-binding-3"), BindingCookieCodec.COOKIE_NAMES);
+            assertEquals(BindingCookieCodec.COOKIE_NAMES, List.of("__Host-sheriff-binding", "__Host-sheriff-binding-1",
+                    "__Host-sheriff-binding-2", "__Host-sheriff-binding-3"));
             assertEquals(BindingCookieCodec.SLOT_COUNT, BindingCookieCodec.COOKIE_NAMES.size());
             assertEquals(BindingCookieCodec.COOKIE_NAME, BindingCookieCodec.COOKIE_NAMES.getFirst());
         }

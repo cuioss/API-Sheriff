@@ -46,7 +46,7 @@ class SecurityPosturesHeadroomTest {
         int onTheWire = "; ".length() + pair.length();
 
         // Assert
-        assertEquals(onTheWire, SecurityPostures.BINDING_SLOT_HEADER_BYTES,
+        assertEquals(SecurityPostures.BINDING_SLOT_HEADER_BYTES, onTheWire,
                 () -> "one more binding slot adds '; ' plus '" + pair + "' to the Cookie header");
     }
 
@@ -62,7 +62,7 @@ class SecurityPosturesHeadroomTest {
 
         // Assert
         assertAll(
-                () -> assertEquals(expected, SecurityPostures.COOKIE_HEADER_OVERHEAD_BYTES),
+                () -> assertEquals(SecurityPostures.COOKIE_HEADER_OVERHEAD_BYTES, expected),
                 () -> assertEquals(512, SecurityPostures.BASE_HEADROOM_BYTES,
                         "the headroom one binding cookie always had"));
     }
