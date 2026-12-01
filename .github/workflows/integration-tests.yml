@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   integration-tests:
-    uses: cuioss/cuioss-organization/.github/workflows/reusable-maven-integration-tests.yml@a7e76c841bc9bf8bb91be66c979762724956016c # v0.46.0
+    uses: cuioss/cuioss-organization/.github/workflows/reusable-maven-integration-tests.yml@62f33838540c8f837a66de6c3d0dd644c0f3d5da # v0.47.0
     with:
       # This job's own history reached 34m36s on its last green run under the
       # previous 35-minute limit, and the first run of a tree with more suites was
