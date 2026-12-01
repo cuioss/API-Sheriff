@@ -22,7 +22,6 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
 
-
 import de.cuioss.sheriff.gateway.detection.SourceLedger.Action;
 import de.cuioss.sheriff.gateway.detection.SourceLedger.Settings;
 import de.cuioss.sheriff.gateway.detection.SourceState.Status;

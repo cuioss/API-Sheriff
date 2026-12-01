@@ -20,7 +20,6 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.time.Duration;
 import java.util.List;
 
-
 import de.cuioss.sheriff.gateway.bff.pending.BindingCookieCodec.Binding;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;

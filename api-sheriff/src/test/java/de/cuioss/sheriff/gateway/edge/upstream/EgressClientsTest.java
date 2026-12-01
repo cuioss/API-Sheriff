@@ -17,7 +17,6 @@ package de.cuioss.sheriff.gateway.edge.upstream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-
 import de.cuioss.sheriff.gateway.edge.assembly.UpstreamTarget;
 import io.vertx.core.http.HttpClientOptions;
 import io.vertx.core.http.PoolOptions;

@@ -29,7 +29,6 @@ import java.util.SequencedSet;
 import java.util.TreeSet;
 import java.util.function.Consumer;
 
-
 import de.cuioss.sheriff.gateway.bff.BffLogMessages;
 import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.events.GatewayException;

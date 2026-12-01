@@ -21,7 +21,6 @@ import java.util.Arrays;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
-
 import de.cuioss.sheriff.gateway.config.model.EdgeHardeningConfig;
 import de.cuioss.sheriff.gateway.edge.upstream.UpstreamGuards;
 import io.netty.buffer.ByteBuf;
