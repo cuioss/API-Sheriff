@@ -254,7 +254,8 @@ bare-reference check has read the document.
   `session.key_file` at `/oidc/session/key_file`.
 * A declared `oidc.session.cookie_name` -- in either session mode -- must start with the
   case-sensitive `+__Host-+` prefix followed by a name, be a non-empty RFC 9110 token, and differ
-  from the gateway-owned `+__Host-sheriff-binding+` and `+__Host-sheriff-logout+` cookies; otherwise
+  from the gateway-owned cookies -- the four login-binding slots `+__Host-sheriff-binding+` and
+  `+__Host-sheriff-binding-1+` to `+__Host-sheriff-binding-3+`, and `+__Host-sheriff-logout+`; otherwise
   the boot fails, naming every requirement the name misses and echoing the value escaped. An
   omitted key resolves to `+__Host-sheriff-session+` and is never refused (see the
   link:authentication-and-oidc.adoc#_oidc[`session.cookie_name`] field reference).
@@ -282,10 +283,14 @@ bare-reference check has read the document.
   guard refuses there, a percent-encoded `/` or `\`. A `redirect_uri` of
   `https://gateway.example.com/bff%2Fcallback` therefore fails the boot: the gateway would register
   `/bff/callback`, but the browser sends `/bff%2Fcallback`, which the gateway refuses on every
-  request, so no login could complete. Any other percent-encoded character, such as `%7E`, is
-  decoded once and reaches the endpoint, so it boots as it always did. A `redirect_uri` with a path
-  but no host, such as `/bff/callback`, is not refused by this rule; it fails later, at startup, when
-  the gateway derives its own origin from it. An omitted key is not judged.
+  request, so no login could complete. Any other percent-encoded character is decoded, and the
+  decoded path the gateway registers is held to the shape check and canonical form above: `%7E`
+  decodes to `~` and boots, while an escape that decodes to a character either check refuses fails
+  the boot -- `%20` (whitespace), `%3B` (a matrix parameter), `%25` (a `%`), `%3F` or `%23` (a
+  query or fragment delimiter), or `%2E` or `%2E%2E` as a whole segment (a dot segment). A
+  `redirect_uri` with a path but no host, such as `/bff/callback`, is not refused by this rule; it
+  fails later, at startup, when the gateway derives its own origin from it. An omitted key is not
+  judged.
 * No two reserved OIDC endpoints may resolve to the same path. The gateway would keep the first and
   drop the later endpoint without a diagnostic, so the boot fails instead, naming both keys.
 * `egress_tls.oidc_verify_hostname: false` together with a named `egress_tls.oidc_tls_profile`

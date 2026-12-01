@@ -160,10 +160,15 @@ class SessionWideningTest {
     }
 
     private PendingAuthorizationRecord consumeBoundRecord(LoginRedirect result) {
+        return consumeBoundRecord(result, flowContext.state());
+    }
+
+    /** Consumes the record the widening's binding cookie names, for the state its flow sent. */
+    private PendingAuthorizationRecord consumeBoundRecord(LoginRedirect result, String state) {
         String cookieHeader = result.setCookieHeaders().getFirst().split(";", 2)[0];
-        Optional<String> recordId = bindingCodec.readRecordId(cookieHeader);
-        assertTrue(recordId.isPresent(), "the widening sets a binding cookie carrying the record id");
-        return pendingStore.consume(recordId.get(), T0).orElseThrow();
+        List<BindingCookieCodec.Binding> bindings = bindingCodec.readBindings(cookieHeader);
+        assertEquals(1, bindings.size(), "the widening sets one binding cookie carrying the record id");
+        return pendingStore.consume(bindings.getFirst().recordId(), state, T0).orElseThrow();
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -210,9 +215,11 @@ class SessionWideningTest {
     void shouldPushPromptNoneOnTheSilentAttemptOnly(URIBuilder uriBuilder) {
         SessionWidening composed = composedWidening(uriBuilder);
 
-        LoginRedirect silent = composed.initiate(live, "/orders", NEEDED, Widening.Attempt.SILENT, NAVIGATION,
+        LoginRedirect silent = composed.initiate(live, "/orders", NEEDED, NAVIGATION, null,
                 QUOTA_KEY, T0);
-        LoginRedirect interactive = composed.redriveInteractive(consumeBoundRecord(silent), REDRIVE_QUOTA_KEY, T0);
+        PendingAuthorizationRecord silentRecord = consumeBoundRecord(silent,
+                values(pushedBodies.getFirst(), "state").getFirst());
+        LoginRedirect interactive = composed.redriveInteractive(silentRecord, 0, REDRIVE_QUOTA_KEY, T0);
 
         assertEquals(2, pushedBodies.size(), "each attempt pushed its own request");
         String silentPush = pushedBodies.getFirst();
@@ -244,7 +251,7 @@ class SessionWideningTest {
         refusePushes = true;
 
         GatewayException refused = assertThrows(GatewayException.class,
-                () -> composed.initiate(live, "/orders", NEEDED, Widening.Attempt.SILENT, NAVIGATION, QUOTA_KEY, T0));
+                () -> composed.initiate(live, "/orders", NEEDED, NAVIGATION, null, QUOTA_KEY, T0));
 
         assertEquals(EventType.UPSTREAM_ERROR, refused.getEventType());
         assertEquals("Pushed authorization request refused (push-failed)", refused.getMessage());
@@ -311,7 +318,7 @@ class SessionWideningTest {
         @Test
         @DisplayName("Should request the granted set united with the needed scopes, never the needed scopes alone")
         void shouldRequestGrantedUnionNeeded() {
-            LoginRedirect result = widening.initiate(live, "/orders", NEEDED, Widening.Attempt.SILENT, NAVIGATION,
+            LoginRedirect result = widening.initiate(live, "/orders", NEEDED, NAVIGATION, null,
                     QUOTA_KEY, T0);
 
             Set<String> expected = Set.of("openid", "profile", "orders:read");
@@ -325,7 +332,7 @@ class SessionWideningTest {
         @Test
         @DisplayName("Should request the granted set unchanged when every needed scope is already granted")
         void shouldRequestGrantedWhenNeededIsCovered() {
-            widening.initiate(live, "/orders", Set.of("profile"), Widening.Attempt.SILENT, NAVIGATION, QUOTA_KEY, T0);
+            widening.initiate(live, "/orders", Set.of("profile"), NAVIGATION, null, QUOTA_KEY, T0);
 
             assertEquals(GRANTED, Set.copyOf(seamCalls.getFirst().scopes()));
         }
@@ -338,7 +345,7 @@ class SessionWideningTest {
         @Test
         @DisplayName("Should issue the silent attempt with prompt=none and record it with the live subject")
         void shouldRecordSilentAttempt() {
-            LoginRedirect result = widening.initiate(live, "/orders", NEEDED, Widening.Attempt.SILENT, NAVIGATION,
+            LoginRedirect result = widening.initiate(live, "/orders", NEEDED, NAVIGATION, null,
                     QUOTA_KEY, T0);
 
             PendingAuthorizationRecord pending = consumeBoundRecord(result);
@@ -352,14 +359,14 @@ class SessionWideningTest {
         }
 
         @Test
-        @DisplayName("Should issue the interactive attempt without prompt=none and record it as interactive")
-        void shouldRecordInteractiveAttempt() {
-            LoginRedirect result = widening.initiate(live, "/orders", NEEDED, Widening.Attempt.INTERACTIVE,
-                    NAVIGATION, QUOTA_KEY, T0);
+        @DisplayName("Should bind the widening in a slot the request's cookies do not hold, so a flow in flight keeps its proof")
+        void shouldBindInAFreeSlot() {
+            String flowInFlight = BindingCookieCodec.COOKIE_NAME + "=login-in-flight";
 
-            PendingAuthorizationRecord pending = consumeBoundRecord(result);
-            assertFalse(seamCalls.getFirst().silent(), "the interactive attempt lets the IdP interact");
-            assertEquals(Widening.Attempt.INTERACTIVE, pending.widening().attempt());
+            LoginRedirect result = widening.initiate(live, "/orders", NEEDED, NAVIGATION, flowInFlight, QUOTA_KEY, T0);
+
+            String setCookie = result.setCookieHeaders().getFirst();
+            assertTrue(setCookie.startsWith(BindingCookieCodec.COOKIE_NAMES.get(1) + "="), setCookie);
         }
     }
 
@@ -371,7 +378,7 @@ class SessionWideningTest {
         @EnumSource(Widening.Landing.class)
         @DisplayName("Should record the landing the caller asked for, as a scope widening")
         void shouldRecordLanding(Widening.Landing landing) {
-            LoginRedirect result = widening.initiate(live, "/orders", NEEDED, Widening.Attempt.SILENT, landing,
+            LoginRedirect result = widening.initiate(live, "/orders", NEEDED, landing, null,
                     QUOTA_KEY, T0);
 
             PendingAuthorizationRecord pending = consumeBoundRecord(result);
@@ -384,8 +391,8 @@ class SessionWideningTest {
         @Test
         @DisplayName("Should accept an absent return URL for the opener landing and record the configured default")
         void shouldAcceptAbsentReturnUrlForOpener() {
-            LoginRedirect result = widening.initiate(live, null, NEEDED, Widening.Attempt.SILENT,
-                    Widening.Landing.OPENER, QUOTA_KEY, T0);
+            LoginRedirect result = widening.initiate(live, null, NEEDED, Widening.Landing.OPENER, null, QUOTA_KEY,
+                    T0);
 
             PendingAuthorizationRecord pending = consumeBoundRecord(result);
             assertEquals(Widening.Landing.OPENER, pending.widening().landing());
@@ -397,10 +404,10 @@ class SessionWideningTest {
         @DisplayName("Should carry the opener landing of the silent record into the interactive re-drive")
         void shouldCarryOpenerLandingThroughRedrive() {
             PendingAuthorizationRecord silent = consumeBoundRecord(widening.initiate(live, null, NEEDED,
-                    Widening.Attempt.SILENT, Widening.Landing.OPENER, QUOTA_KEY, T0));
+                    Widening.Landing.OPENER, null, QUOTA_KEY, T0));
 
             PendingAuthorizationRecord interactive = consumeBoundRecord(
-                    widening.redriveInteractive(silent, REDRIVE_QUOTA_KEY, T0));
+                    widening.redriveInteractive(silent, 0, REDRIVE_QUOTA_KEY, T0));
 
             assertAll("the interactive record keeps what the silent record was started for",
                     () -> assertEquals(Widening.Attempt.INTERACTIVE, interactive.widening().attempt()),
@@ -418,7 +425,7 @@ class SessionWideningTest {
                     QUOTA_KEY, T0);
 
             PendingAuthorizationRecord interactive = consumeBoundRecord(
-                    widening.redriveInteractive(silent, REDRIVE_QUOTA_KEY, T0));
+                    widening.redriveInteractive(silent, 0, REDRIVE_QUOTA_KEY, T0));
 
             assertEquals(Widening.Purpose.AUTHENTICATION, interactive.widening().purpose(),
                     "the re-drive never turns an RFC 9470 step-up into a scope widening");
@@ -434,9 +441,9 @@ class SessionWideningTest {
         @DisplayName("Should re-drive a silent record as one interactive attempt with the same URL, scopes and subject")
         void shouldRedriveSilentAsInteractive() {
             PendingAuthorizationRecord silent = consumeBoundRecord(
-                    widening.initiate(live, "/orders", NEEDED, Widening.Attempt.SILENT, NAVIGATION, QUOTA_KEY, T0));
+                    widening.initiate(live, "/orders", NEEDED, NAVIGATION, null, QUOTA_KEY, T0));
 
-            LoginRedirect redrive = widening.redriveInteractive(silent, REDRIVE_QUOTA_KEY, T0.plusSeconds(5));
+            LoginRedirect redrive = widening.redriveInteractive(silent, 0, REDRIVE_QUOTA_KEY, T0.plusSeconds(5));
 
             PendingAuthorizationRecord interactive = consumeBoundRecord(redrive);
             assertEquals(AUTHORIZATION_URL, redrive.authorizationUrl());
@@ -454,15 +461,28 @@ class SessionWideningTest {
         }
 
         @Test
+        @DisplayName("Should bind the interactive attempt in the slot of the consumed silent record")
+        void shouldRedriveInTheConsumedRecordsSlot() {
+            PendingAuthorizationRecord silent = consumeBoundRecord(
+                    widening.initiate(live, "/orders", NEEDED, NAVIGATION, null, QUOTA_KEY, T0));
+
+            LoginRedirect redrive = widening.redriveInteractive(silent, 2, REDRIVE_QUOTA_KEY, T0);
+
+            String setCookie = redrive.setCookieHeaders().getFirst();
+            assertTrue(setCookie.startsWith(BindingCookieCodec.COOKIE_NAMES.get(2) + "="),
+                    "the re-drive takes over its own flow's slot and displaces no other proof: " + setCookie);
+        }
+
+        @Test
         @DisplayName("Should refuse to re-drive an interactive record — the interactive attempt is the last")
         void shouldRefuseToRedriveInteractive() {
-            PendingAuthorizationRecord interactive = consumeBoundRecord(
-                    widening.initiate(live, "/orders", NEEDED, Widening.Attempt.INTERACTIVE, NAVIGATION, QUOTA_KEY,
-                            T0));
+            PendingAuthorizationRecord interactive = PendingAuthorizationRecord.createWidening(flowContext, "/orders",
+                    NEEDED, new Widening(live.sub(), Widening.Attempt.INTERACTIVE, NAVIGATION, Widening.Purpose.SCOPE),
+                    QUOTA_KEY, T0);
 
             assertThrows(IllegalArgumentException.class,
-                    () -> widening.redriveInteractive(interactive, QUOTA_KEY, T0));
-            assertEquals(1, seamCalls.size(), "no second authorization request is built");
+                    () -> widening.redriveInteractive(interactive, 0, QUOTA_KEY, T0));
+            assertTrue(seamCalls.isEmpty(), "no authorization request is built for a last attempt");
         }
 
         @Test
@@ -471,7 +491,7 @@ class SessionWideningTest {
             PendingAuthorizationRecord login = PendingAuthorizationRecord.create(flowContext, "/", NEEDED, QUOTA_KEY,
                     T0);
 
-            assertThrows(IllegalArgumentException.class, () -> widening.redriveInteractive(login, QUOTA_KEY, T0));
+            assertThrows(IllegalArgumentException.class, () -> widening.redriveInteractive(login, 0, QUOTA_KEY, T0));
             assertTrue(seamCalls.isEmpty(), "the seam is never reached for a login record");
         }
     }
@@ -484,7 +504,7 @@ class SessionWideningTest {
         @ValueSource(strings = {"/orders", "/app/page?x=1&y=2", "https://gw.example.com/app"})
         @DisplayName("Should record a same-origin return URL verbatim")
         void shouldRecordSameOriginReturnUrl(String returnUrl) {
-            LoginRedirect result = widening.initiate(live, returnUrl, NEEDED, Widening.Attempt.SILENT, NAVIGATION,
+            LoginRedirect result = widening.initiate(live, returnUrl, NEEDED, NAVIGATION, null,
                     QUOTA_KEY, T0);
 
             assertEquals(returnUrl, consumeBoundRecord(result).returnUrl());
@@ -495,7 +515,7 @@ class SessionWideningTest {
                 "/\t/evil.example.com", "javascript:alert(1)", " "})
         @DisplayName("Should fall back to the configured default for a cross-origin, smuggled or blank return URL")
         void shouldFallBackForOffOrigin(String returnUrl) {
-            LoginRedirect result = widening.initiate(live, returnUrl, NEEDED, Widening.Attempt.SILENT, NAVIGATION,
+            LoginRedirect result = widening.initiate(live, returnUrl, NEEDED, NAVIGATION, null,
                     QUOTA_KEY, T0);
 
             assertEquals(CONFIGURED_DEFAULT, consumeBoundRecord(result).returnUrl());
@@ -504,7 +524,7 @@ class SessionWideningTest {
         @Test
         @DisplayName("Should fall back to the configured default when no return URL is supplied")
         void shouldFallBackForNull() {
-            LoginRedirect result = widening.initiate(live, null, NEEDED, Widening.Attempt.SILENT, NAVIGATION,
+            LoginRedirect result = widening.initiate(live, null, NEEDED, NAVIGATION, null,
                     QUOTA_KEY, T0);
 
             assertEquals(CONFIGURED_DEFAULT, consumeBoundRecord(result).returnUrl());
@@ -518,7 +538,7 @@ class SessionWideningTest {
         @Test
         @DisplayName("Should redirect to the engine authorization URL and set exactly the binding cookie")
         void shouldRedirectWithBindingCookie() {
-            LoginRedirect result = widening.initiate(live, "/orders", NEEDED, Widening.Attempt.SILENT, NAVIGATION,
+            LoginRedirect result = widening.initiate(live, "/orders", NEEDED, NAVIGATION, null,
                     QUOTA_KEY, T0);
 
             assertEquals(AUTHORIZATION_URL, result.authorizationUrl(), "the URL comes from the seam, unchanged");
@@ -535,19 +555,17 @@ class SessionWideningTest {
         @DisplayName("Should reject absent arguments before reaching the seam")
         void shouldRejectNullArguments() {
             assertThrows(NullPointerException.class,
-                    () -> widening.initiate(null, "/orders", NEEDED, Widening.Attempt.SILENT, NAVIGATION, QUOTA_KEY,
+                    () -> widening.initiate(null, "/orders", NEEDED, NAVIGATION, null, QUOTA_KEY,
                             T0));
             assertThrows(NullPointerException.class,
-                    () -> widening.initiate(live, "/orders", null, Widening.Attempt.SILENT, NAVIGATION, QUOTA_KEY,
+                    () -> widening.initiate(live, "/orders", null, NAVIGATION, null, QUOTA_KEY,
                             T0));
             assertThrows(NullPointerException.class,
-                    () -> widening.initiate(live, "/orders", NEEDED, null, NAVIGATION, QUOTA_KEY, T0));
+                    () -> widening.initiate(live, "/orders", NEEDED, null, null, QUOTA_KEY, T0));
             assertThrows(NullPointerException.class,
-                    () -> widening.initiate(live, "/orders", NEEDED, Widening.Attempt.SILENT, null, QUOTA_KEY, T0));
+                    () -> widening.initiate(live, "/orders", NEEDED, NAVIGATION, null, null, T0));
             assertThrows(NullPointerException.class,
-                    () -> widening.initiate(live, "/orders", NEEDED, Widening.Attempt.SILENT, NAVIGATION, null, T0));
-            assertThrows(NullPointerException.class,
-                    () -> widening.initiate(live, "/orders", NEEDED, Widening.Attempt.SILENT, NAVIGATION, QUOTA_KEY,
+                    () -> widening.initiate(live, "/orders", NEEDED, NAVIGATION, null, QUOTA_KEY,
                             null));
             assertTrue(seamCalls.isEmpty(), "the seam is never reached with an absent argument");
         }
@@ -558,7 +576,7 @@ class SessionWideningTest {
             PendingAuthorizationRecord silent = PendingAuthorizationRecord.createWidening(flowContext, "/orders",
                     NEEDED, silentWidening(), QUOTA_KEY, T0);
 
-            assertThrows(NullPointerException.class, () -> widening.redriveInteractive(silent, null, T0));
+            assertThrows(NullPointerException.class, () -> widening.redriveInteractive(silent, 0, null, T0));
             assertTrue(seamCalls.isEmpty(), "the seam is never reached without a quota key");
         }
 
@@ -608,8 +626,8 @@ class SessionWideningTest {
         @Test
         @DisplayName("Should admit a silent widening, its TTL anchored at now")
         void shouldAdmitSilentWidening() {
-            LoginRedirect result = pushingPastExpiry.initiate(live, "/orders", NEEDED, Widening.Attempt.SILENT,
-                    NAVIGATION, QUOTA_KEY, T0);
+            LoginRedirect result = pushingPastExpiry.initiate(live, "/orders", NEEDED, NAVIGATION, null, QUOTA_KEY,
+                    T0);
 
             assertAnchoredAtT0(storedIn(result));
         }
@@ -620,15 +638,15 @@ class SessionWideningTest {
             PendingAuthorizationRecord silent = PendingAuthorizationRecord.createWidening(flowContext, "/orders",
                     NEEDED, silentWidening(), QUOTA_KEY, T0);
 
-            LoginRedirect result = pushingPastExpiry.redriveInteractive(silent, QUOTA_KEY, T0);
+            LoginRedirect result = pushingPastExpiry.redriveInteractive(silent, 0, QUOTA_KEY, T0);
 
             assertAnchoredAtT0(storedIn(result));
         }
 
         private PendingAuthorizationRecord storedIn(LoginRedirect result) {
-            String recordId = bindingCodec.readRecordId(result.setCookieHeaders().getFirst().split(";", 2)[0])
-                    .orElseThrow();
-            return full.consume(recordId, T0).orElseThrow();
+            String recordId = bindingCodec.readBindings(result.setCookieHeaders().getFirst().split(";", 2)[0])
+                    .getFirst().recordId();
+            return full.consume(recordId, flowContext.state(), T0).orElseThrow();
         }
 
         private void assertAnchoredAtT0(PendingAuthorizationRecord stored) {

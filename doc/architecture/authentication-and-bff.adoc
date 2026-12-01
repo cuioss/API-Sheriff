@@ -149,6 +149,13 @@ image::../resources/diagrams/bff-runtime-wiring.svg[BFF runtime wiring: edge dis
   back-channel logout, and transparent refresh drive `token-sheriff-client` and add only
   browser-facing concerns. Token material never lives outside the active `SessionBinding`.
 
+* *Per-flow browser binding.* Every login, widening and step-up binds its pending record to the browser
+  through its own `__Host-` binding cookie, in one of four slots the start request's cookies do not hold
+  (`BindingCookieCodec`). The callback consumes only the record whose `state` it returns among the
+  records its binding cookies prove, in one atomic store step, so flows in flight in one browser
+  complete independently and a mismatched callback consumes nothing
+  (link:../adr/0086-Upstream-signalled_step-up_refreshes_and_replays_a_bodyless_request_once_and_answers_every_other_challenge_with_a_browser_step-up_that_merges_into_the_live_session.adoc[ADR-0086]).
+
 * *Lazy IdP discovery.* When a global `oidc` block with `redirect_uri` and `session.mode` is
   configured, the BFF runtime is assembled at boot and resolves IdP metadata lazily on first engine
   use so the gateway starts without requiring a live IdP.

@@ -15,6 +15,8 @@
  */
 package de.cuioss.sheriff.gateway.bff.pending;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -189,14 +191,31 @@ public final class InMemoryPendingAuthorizationStore implements PendingAuthoriza
     }
 
     @Override
-    public synchronized Optional<PendingAuthorizationRecord> consume(String recordId, Instant now) {
+    public synchronized Optional<PendingAuthorizationRecord> consume(String recordId, String state, Instant now) {
         Objects.requireNonNull(recordId, "recordId");
+        Objects.requireNonNull(state, "state");
         Objects.requireNonNull(now, "now");
-        PendingAuthorizationRecord pending = remove(recordId);
-        if (pending == null || pending.isExpired(now)) {
+        PendingAuthorizationRecord stored = records.get(recordId);
+        if (stored == null) {
             return Optional.empty();
         }
-        return Optional.of(pending);
+        if (stored.isExpired(now)) {
+            remove(recordId);
+            return Optional.empty();
+        }
+        if (!sameState(stored, state)) {
+            // Another flow's callback: this record stays for its own.
+            return Optional.empty();
+        }
+        remove(recordId);
+        return Optional.of(stored);
+    }
+
+    /** Whether {@code state} is the record's own, compared in constant time. */
+    private static boolean sameState(PendingAuthorizationRecord stored, String state) {
+        String own = stored.flowContext().state();
+        return own != null && MessageDigest.isEqual(own.getBytes(StandardCharsets.UTF_8),
+                state.getBytes(StandardCharsets.UTF_8));
     }
 
     /**

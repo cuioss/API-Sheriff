@@ -1030,7 +1030,7 @@ public class GatewayEdgeRouteBffWiringTest {
             PendingAuthorizationRecord pending = PendingAuthorizationRecord.create(flow, RETURN_URL, List.of("openid"),
                     QUOTA_KEY, now);
             pendingStore.store(pending, now);
-            bindingCookieHeader = bindingCodec.toSetCookieHeader(pending.id()).split(";", 2)[0];
+            bindingCookieHeader = bindingCodec.toSetCookieHeader(pending.id(), null).split(";", 2)[0];
 
             runtime = callbackRuntime();
         }
@@ -1078,8 +1078,8 @@ public class GatewayEdgeRouteBffWiringTest {
             assertEquals(400, response.status(),
                     "a duplicated code reaches parse() uncollapsed and is rejected — a first-value-wins "
                             + "projection anywhere between the edge and the endpoint would have let it through");
-            assertTrue(pendingStore.consume(bindingCodec.readRecordId(bindingCookieHeader).orElseThrow(), now)
-                    .isPresent(), "the record is untouched — parse fails before binding resolution");
+            assertTrue(pendingStore.consume(bindingCodec.readBindings(bindingCookieHeader).getFirst().recordId(), state,
+                    now).isPresent(), "the record is untouched — parse fails before binding resolution");
         }
 
         @Test
@@ -1091,8 +1091,8 @@ public class GatewayEdgeRouteBffWiringTest {
             assertEquals(400, response.status(),
                     "a duplicated state is rejected too — state is the parameter the binding check compares, "
                             + "so a collapsed map choosing either occurrence would be exploitable");
-            assertTrue(pendingStore.consume(bindingCodec.readRecordId(bindingCookieHeader).orElseThrow(), now)
-                    .isPresent(), "the record is untouched — parse fails before binding resolution");
+            assertTrue(pendingStore.consume(bindingCodec.readBindings(bindingCookieHeader).getFirst().recordId(), state,
+                    now).isPresent(), "the record is untouched — parse fails before binding resolution");
         }
 
         /**
@@ -2519,8 +2519,8 @@ public class GatewayEdgeRouteBffWiringTest {
             }
 
             @Override
-            public Optional<PendingAuthorizationRecord> consume(String recordId, Instant now) {
-                return delegate.consume(recordId, now);
+            public Optional<PendingAuthorizationRecord> consume(String recordId, String state, Instant now) {
+                return delegate.consume(recordId, state, now);
             }
         };
     }
@@ -2652,8 +2652,8 @@ public class GatewayEdgeRouteBffWiringTest {
                 Clock.systemUTC());
 
         SessionAuthenticationStage sessionStage = stageLoginThroughFlow
-                ? engineFreeSessionStage(binding, (returnUrl, scopes, quotaKey, instant) -> {
-            LoginFlow.LoginRedirect redirect = loginFlow.initiate(returnUrl, scopes, quotaKey, instant);
+                ? engineFreeSessionStage(binding, (returnUrl, scopes, cookieHeader, quotaKey, instant) -> {
+            LoginFlow.LoginRedirect redirect = loginFlow.initiate(returnUrl, scopes, cookieHeader, quotaKey, instant);
             return new SessionAuthenticationStage.LoginChallenge(redirect.authorizationUrl(),
                     redirect.setCookieHeaders());
         })
@@ -2731,7 +2731,7 @@ public class GatewayEdgeRouteBffWiringTest {
      * reserves.
      */
     private static SessionAuthenticationStage engineFreeSessionStage(SessionBinding binding) {
-        return engineFreeSessionStage(binding, (returnUrl, scopes, quotaKey, instant) ->
+        return engineFreeSessionStage(binding, (returnUrl, scopes, cookieHeader, quotaKey, instant) ->
                 new SessionAuthenticationStage.LoginChallenge(LOGIN_CHALLENGE_LOCATION, List.of()));
     }
 
@@ -2743,7 +2743,7 @@ public class GatewayEdgeRouteBffWiringTest {
                         new SessionBinding.BoundSession(session, List.of())),
                 UNCHANGED_SCOPE_REFRESH,
                 login,
-                (live, returnUrl, neededScopes, quotaKey, instant) ->
+                (live, returnUrl, neededScopes, cookieHeader, quotaKey, instant) ->
                         new SessionAuthenticationStage.LoginChallenge(WIDENING_CHALLENGE_LOCATION, List.of()),
                 untrustingQuotaKeys(),
                 SessionAuthenticationStage.OnFailure.REAUTHENTICATE,

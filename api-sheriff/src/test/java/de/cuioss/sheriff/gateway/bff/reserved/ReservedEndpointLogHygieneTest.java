@@ -120,7 +120,7 @@ class ReservedEndpointLogHygieneTest {
                 QUOTA_KEY, NOW);
         pendingStore.store(pending, NOW);
         recordId = pending.id();
-        bindingCookie = pair(bindingCodec.toSetCookieHeader(recordId));
+        bindingCookie = pair(bindingCodec.toSetCookieHeader(recordId, null));
     }
 
     private CallbackEndpoint callback(CodeExchange exchange) {
@@ -217,7 +217,7 @@ class ReservedEndpointLogHygieneTest {
                         PendingAuthorizationRecord.Widening.Purpose.SCOPE),
                 QUOTA_KEY, NOW);
         pendingStore.store(opener, NOW);
-        String openerBinding = pair(bindingCodec.toSetCookieHeader(opener.id()));
+        String openerBinding = pair(bindingCodec.toSetCookieHeader(opener.id(), null));
 
         CallbackOutcome outcome = callback(successfulExchange()).handle("code=" + code + "&state=" + flow.state(),
                 openerBinding + "; " + sessionCookie, QUOTA_KEY, NOW);

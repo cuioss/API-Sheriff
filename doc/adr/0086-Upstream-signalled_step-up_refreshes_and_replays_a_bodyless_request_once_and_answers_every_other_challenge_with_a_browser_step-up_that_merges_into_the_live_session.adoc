@@ -228,6 +228,12 @@ opt-in per route. They share the step-up path and the scope-driven refresh leg a
 * No refusal can loop: the leg adds to each request at most one refresh, one replay and one step-up
   answer, and a challenge nothing can cure is answered terminally and reported once.
 * A refused step-up, at any stage, leaves the session exactly as it was.
+* Several step-ups, or a step-up and a login, in flight in one browser complete independently. Each
+  start binds its own proof in one of four browser-binding slots the start request's cookies do not
+  hold, and a callback consumes only the pending record whose `state` it returns among the records its
+  binding cookies prove, so a callback of one flow neither consumes nor clears another's. The binding
+  stays as strong as before: the cookies prove every record a callback can reach, and a `state` alone
+  selects nothing.
 * The configuration no longer carries switches that read as controls and act on nothing.
 
 === Negative
@@ -255,6 +261,11 @@ opt-in per route. They share the step-up path and the scope-driven refresh leg a
   attempt until the upstream answers or the guard ends it.
 * *The completion page is frameable by the gateway's own origin.* Any same-origin page can frame it
   and receive its one-word outcome. That is the design; the outcome carries no data.
+* *Simultaneous starts share a binding slot.* The slot is chosen from the cookies the start request
+  carried, so two starts sent before either answer reached the browser are bound in the same slot and
+  the later answer replaces the earlier proof; that flow is refused `403` at its callback and consumes
+  nothing. A fifth flow started while four are in flight replaces the first slot's proof the same way.
+  Both are documented for application authors, and `CallbackEndpointTest` pins the first.
 * *The refresh-first replay for a scope inside a narrowed active set is proven at unit level only.*
   `UpstreamStepUpTest`, `GatewayEdgeRouteUpstreamStepUpTest` and `TokenRefreshCoordinatorTest` prove
   it with a scripted refresh seam. Against the integration realm the active and granted sets are

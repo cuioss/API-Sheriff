@@ -337,8 +337,12 @@ public class ReservedPathRules {
      * ({@link ReservedPathRegistry#rawPath}). The registry registers the decoded path, but the browser
      * sends the raw one and the canonical-path guard refuses a raw path carrying an encoded {@code /} or
      * {@code \} before reserved dispatch, so such a path would register an endpoint no request reaches;
-     * the canonical-form review refuses it instead. Any other percent-encoded character is decoded
-     * once and reaches the endpoint, so it is not refused.
+     * the canonical-form review refuses it instead. Any other percent-encoded character is decoded, and
+     * the decoded path the registry registers is held to the same review, so {@code %7E} (a {@code ~})
+     * is admitted while an escape that decodes to a character the shape check or the canonical form
+     * refuses is refused there: {@code %20} (whitespace), {@code %3B} (a {@code ;}), {@code %25} (a
+     * {@code %}), {@code %3F} or {@code %23} (a {@code ?} or {@code #}), and {@code %2E} or
+     * {@code %2E%2E} as a whole segment (a dot segment).
      * <p>
      * Every judged path is matched by exact equality with the canonical request path exactly like every
      * other reserved path, so a path that is not canonical — a {@code //}, a dot segment, a matrix

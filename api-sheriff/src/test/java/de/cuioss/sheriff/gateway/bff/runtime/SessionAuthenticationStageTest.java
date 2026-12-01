@@ -374,7 +374,7 @@ class SessionAuthenticationStageTest {
             Set<String> neededScopes = Set.of("openid", "profile", NEEDED_SCOPE);
             AtomicReference<Collection<String>> requested = new AtomicReference<>();
             SessionAuthenticationStage stage = stage(emptyBinding(), identityRefresh(),
-                    (returnUrl, scopes, quotaKey, now) -> {
+                    (returnUrl, scopes, cookieHeader, quotaKey, now) -> {
                         requested.set(scopes);
                         return new LoginChallenge(LOGIN_LOCATION, List.of(BINDING_COOKIE));
                     });
@@ -392,7 +392,7 @@ class SessionAuthenticationStageTest {
             Set<String> neededScopes = Set.of("openid", NEEDED_SCOPE);
             AtomicReference<Collection<String>> requested = new AtomicReference<>();
             SessionAuthenticationStage stage = stage(bindingWith(session(MEDIATED_TOKEN)), sessionEndedRefresh(),
-                    (returnUrl, scopes, quotaKey, now) -> {
+                    (returnUrl, scopes, cookieHeader, quotaKey, now) -> {
                         requested.set(scopes);
                         return new LoginChallenge(LOGIN_LOCATION, List.of(BINDING_COOKIE));
                     });
@@ -408,7 +408,7 @@ class SessionAuthenticationStageTest {
         void handsQuotaKeyToLoginSeam() {
             AtomicReference<String> quotaKeySeen = new AtomicReference<>();
             SessionAuthenticationStage stage = stage(emptyBinding(), identityRefresh(),
-                    (returnUrl, scopes, quotaKey, now) -> {
+                    (returnUrl, scopes, cookieHeader, quotaKey, now) -> {
                         quotaKeySeen.set(quotaKey);
                         return new LoginChallenge(LOGIN_LOCATION, List.of(BINDING_COOKIE));
                     });
@@ -431,7 +431,7 @@ class SessionAuthenticationStageTest {
         @DisplayName("propagates a saturated pending store's refusal: no 302, no binding cookie")
         void propagatesSaturatedRefusal() {
             SessionAuthenticationStage stage = stage(emptyBinding(), identityRefresh(),
-                    (returnUrl, scopes, quotaKey, now) -> {
+                    (returnUrl, scopes, cookieHeader, quotaKey, now) -> {
                         throw new GatewayException(EventType.PENDING_AUTHORIZATION_SATURATED);
                     });
             PipelineRequest request = sessionRequest(Set.of(), navigationHeaders());
@@ -742,7 +742,7 @@ class SessionAuthenticationStageTest {
         private String recordedReturnUrl(String path, List<QueryParameter> query) {
             AtomicReference<String> recorded = new AtomicReference<>();
             SessionAuthenticationStage stage = stage(emptyBinding(), identityRefresh(),
-                    (returnUrl, scopes, quotaKey, now) -> {
+                    (returnUrl, scopes, cookieHeader, quotaKey, now) -> {
                         recorded.set(returnUrl);
                         return new LoginChallenge(LOGIN_LOCATION, List.of(BINDING_COOKIE));
                     });
@@ -1179,7 +1179,7 @@ class SessionAuthenticationStageTest {
 
     /** A widening seam that fails the test when reached — the request must not be redirected into a widening. */
     static SessionAuthenticationStage.WideningInitiation unreachableWidening() {
-        return (live, returnUrl, neededScopes, quotaKey, now) -> {
+        return (live, returnUrl, neededScopes, cookieHeader, quotaKey, now) -> {
             throw new AssertionError("the widening seam must not be reached");
         };
     }
@@ -1195,7 +1195,8 @@ class SessionAuthenticationStageTest {
     }
 
     static SessionAuthenticationStage.LoginInitiation redirectLogin() {
-        return (returnUrl, scopes, quotaKey, now) -> new LoginChallenge(LOGIN_LOCATION, List.of(BINDING_COOKIE));
+        return (returnUrl, scopes, cookieHeader, quotaKey, now) -> new LoginChallenge(LOGIN_LOCATION,
+                List.of(BINDING_COOKIE));
     }
 
     private static SessionBinding emptyBinding() {

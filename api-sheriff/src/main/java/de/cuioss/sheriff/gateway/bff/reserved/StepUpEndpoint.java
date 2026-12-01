@@ -237,8 +237,8 @@ public final class StepUpEndpoint {
             return StepUpOutcome.redirect(target, List.of());
         }
 
-        LoginRedirect widening = sessionWidening.initiate(live, target, needed, Widening.Attempt.SILENT,
-                Widening.Landing.NAVIGATION, quotaKey, now);
+        LoginRedirect widening = sessionWidening.initiate(live, target, needed, Widening.Landing.NAVIGATION,
+                cookieHeader, quotaKey, now);
         LOGGER.debug("step-up target needs a scope outside the granted set — starting a silent widening");
         return StepUpOutcome.redirect(widening.authorizationUrl(), widening.setCookieHeaders());
     }
@@ -282,7 +282,7 @@ public final class StepUpEndpoint {
             return refused();
         }
         try {
-            return start(session.get(), challengeOf(trigger), quotaKey, now);
+            return start(session.get(), challengeOf(trigger), cookieHeader, quotaKey, now);
         } catch (GatewayException failure) {
             if (failure.getEventType() != EventType.UPSTREAM_ERROR) {
                 throw failure;
@@ -298,18 +298,18 @@ public final class StepUpEndpoint {
      * A refused push propagates as the {@code 502} {@link EventType#UPSTREAM_ERROR} refusal for
      * {@link #handleUpstream} to answer.
      */
-    private StepUpOutcome start(SessionRecord live, UpstreamChallenge challengeRead, String quotaKey,
-            Instant now) {
+    private StepUpOutcome start(SessionRecord live, UpstreamChallenge challengeRead, @Nullable String cookieHeader,
+            String quotaKey, Instant now) {
         return switch (challengeRead) {
             case UpstreamChallenge.InsufficientScope(Set<String> scopes) -> {
-                LoginRedirect widening = sessionWidening.initiate(live, null, scopes, Widening.Attempt.SILENT,
-                        Widening.Landing.OPENER, quotaKey, now);
+                LoginRedirect widening = sessionWidening.initiate(live, null, scopes, Widening.Landing.OPENER,
+                        cookieHeader, quotaKey, now);
                 LOGGER.debug("upstream-signalled step-up for a scope — starting a silent widening");
                 yield StepUpOutcome.redirect(widening.authorizationUrl(), widening.setCookieHeaders());
             }
             case UpstreamChallenge.InsufficientUserAuthentication(StepUpChallenge challenge) -> {
-                StepUpCoordinator.StepUpOutcome stepUp = stepUpCoordinator.coordinate(live, challenge, quotaKey,
-                        now);
+                StepUpCoordinator.StepUpOutcome stepUp = stepUpCoordinator.coordinate(live, challenge, cookieHeader,
+                        quotaKey, now);
                 if (stepUp.isSatisfied()) {
                     LOGGER.debug("upstream-signalled step-up already satisfied by the session — completed");
                     yield StepUpOutcome.page(completionPage.render(StepUpCompletionPage.Outcome.COMPLETED),

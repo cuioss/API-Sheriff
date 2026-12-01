@@ -4127,14 +4127,30 @@ authorization request at all.
   scoped route, or to the step-up path, can therefore make a user's browser *start* a widening, but
   it can only request a set an operator declared, consent stays with the identity provider, and the
   first attempt carries `prompt=none`. `missing_scopes` in the `403` answer is read from boot
-  configuration, and `step_up_url` is the configured path plus the refused request's own path and
-  query, percent-encoded.
+  configuration, and `step_up_url` is the configured path plus the refused request's canonical
+  path, percent-encoded; the request's query is never part of it
+  (link:adr/0081-A_problem_json_extension_member_follows_the_standard_members_and_never_carries_token_material_a_session_identifier_or_raw_request_text.adoc[ADR-0081]).
 * *The step-up path serves a live session only.* It is matched exactly, on the OIDC host, before the
   route table, like the other browser-facing reserved paths. Without a live session it answers `401`
   `application/problem+json` with no redirect to the identity provider, no pending record and no
   cookie, so it is not a second login entry point. That rejection is logged as one fixed-text `DEBUG`
   line that interpolates no value: an anonymous caller can drive no default-level log volume through
   it and can place nothing in the log.
+* *Each flow has its own browser-binding proof.* A login, a widening and a step-up each bind their
+  pending record in one of four `__Host-` binding slots (`__Host-sheriff-binding`,
+  `__Host-sheriff-binding-1` to `-3`) the start request's cookies do not hold, so flows in flight in one
+  browser do not overwrite each other. The callback tries only the record ids its binding cookies
+  carry and consumes a record only when the returned `state` is that record's own, in one atomic,
+  constant-time store step: the cookies prove every record a callback can reach, and a `state` never
+  selects a record on its own. The Lax binding cookies still travel on a cross-site top-level `GET` to
+  the callback. Such a navigation with a mismatched `state` used to consume, and so destroy, the
+  victim's pending record; it now consumes nothing and is refused `403`. The surviving record cannot be
+  probed for, because its `state` is unguessable and it still expires at
+  `PendingAuthorizationRecord.FIXED_TTL`. A success or a refusal clears only the slot of the record it
+  consumed, never another flow's. The bound is what keeps the scheme from growing: a fifth flow started
+  while four are in flight replaces the first slot's proof, and two starts sent before either answer
+  reached the browser carry the same cookies and share a slot; in both cases the displaced flow is
+  refused at its callback and consumes nothing.
 * *The return URL cannot leave the origin.* `returnUrl` is validated by
   `PendingAuthorizationRecord.sameOrigin`, the predicate a login target passes (<<bff-02>>), and an
   absent, cross-origin, scheme-relative or unparseable target is replaced by the boot-checked

@@ -780,16 +780,16 @@ public class BffRuntimeProducer {
         SessionAuthenticationStage sessionStage = new SessionAuthenticationStage(sessionBinding,
                 tokenRefresh,
                 scopeRefresh,
-                (returnUrl, scopes, quotaKey, now) -> {
-                    LoginFlow.LoginRedirect redirect = loginFlow.initiate(returnUrl, scopes, quotaKey, now);
+                (returnUrl, scopes, cookieHeader, quotaKey, now) -> {
+                    LoginFlow.LoginRedirect redirect = loginFlow.initiate(returnUrl, scopes, cookieHeader, quotaKey,
+                            now);
                     return new SessionAuthenticationStage.LoginChallenge(redirect.authorizationUrl(),
                             redirect.setCookieHeaders());
                 },
                 // A navigation to a session route is re-driven back to the URL it asked for.
-                (live, returnUrl, neededScopes, quotaKey, now) -> {
+                (live, returnUrl, neededScopes, cookieHeader, quotaKey, now) -> {
                     LoginFlow.LoginRedirect redirect = sessionWidening.initiate(live, returnUrl, neededScopes,
-                            PendingAuthorizationRecord.Widening.Attempt.SILENT,
-                            PendingAuthorizationRecord.Widening.Landing.NAVIGATION, quotaKey, now);
+                            PendingAuthorizationRecord.Widening.Landing.NAVIGATION, cookieHeader, quotaKey, now);
                     return new SessionAuthenticationStage.LoginChallenge(redirect.authorizationUrl(),
                             redirect.setCookieHeaders());
                 },

@@ -100,13 +100,15 @@ class LoginInitiationEndpointTest {
     private AtomicReference<Collection<String>> requestedScopes;
     private LoginFlow loginFlow;
     private LoginInitiationEndpoint endpoint;
+    /** The transaction context every login of the fixture's seam carries. */
+    private FlowContext flowContext;
 
     @BeforeEach
     void setUp() {
         pendingStore = new InMemoryPendingAuthorizationStore(PENDING_CAPACITY, _ -> {
         });
         bindingCodec = new BindingCookieCodec(PendingAuthorizationRecord.FIXED_TTL);
-        FlowContext flowContext = FlowContext.create(GATEWAY_ORIGIN + "/auth/callback");
+        flowContext = FlowContext.create(GATEWAY_ORIGIN + "/auth/callback");
         AuthorizationCodeFlow.AuthorizationRedirect redirect =
                 new AuthorizationCodeFlow.AuthorizationRedirect(AUTHORIZATION_URL, flowContext);
         authorizeCalls = new AtomicInteger();
@@ -166,9 +168,9 @@ class LoginInitiationEndpointTest {
     /** Consumes the pending record bound by the binding cookie the fresh flow set. */
     private PendingAuthorizationRecord consumeBoundRecord(LoginInitiationOutcome outcome) {
         String cookie = outcome.setCookieHeaders().getFirst().split(";", 2)[0];
-        Optional<String> recordId = bindingCodec.readRecordId(cookie);
-        assertTrue(recordId.isPresent(), "a fresh login sets a binding cookie carrying the record id");
-        return pendingStore.consume(recordId.get(), T0).orElseThrow();
+        List<BindingCookieCodec.Binding> bindings = bindingCodec.readBindings(cookie);
+        assertEquals(1, bindings.size(), "a fresh login sets one binding cookie carrying the record id");
+        return pendingStore.consume(bindings.getFirst().recordId(), flowContext.state(), T0).orElseThrow();
     }
 
     @Nested

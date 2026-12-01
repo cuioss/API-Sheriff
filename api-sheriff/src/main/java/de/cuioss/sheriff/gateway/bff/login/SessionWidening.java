@@ -131,9 +131,10 @@ public final class SessionWidening {
     }
 
     /**
-     * Initiates a widening of {@code live}: requests {@code live.grantedScopes() ∪ neededScopes},
-     * persists a widening pending record carrying the live session's {@code sub} and the attempt, and
-     * redirects the browser to the IdP.
+     * Initiates a widening of {@code live}: requests {@code live.grantedScopes() ∪ neededScopes} with the
+     * {@link Widening.Attempt#SILENT silent} attempt every fresh widening starts with, persists a widening
+     * pending record carrying the live session's {@code sub}, and redirects the browser to the IdP. The
+     * interactive attempt is issued only by {@link #redriveInteractive}.
      *
      * @param live         the live session to widen
      * @param returnUrl    the target the browser returns to after the widening, may be absent; an
@@ -141,10 +142,12 @@ public final class SessionWidening {
      *                     with the {@link Widening.Landing#OPENER} landing is never redirected to a
      *                     return URL, so its caller passes none and the default is recorded
      * @param neededScopes the scopes the route or the upstream needs
-     * @param attempt      the attempt to issue — {@link Widening.Attempt#SILENT} for a fresh widening
      * @param landing      what the callback answers: {@link Widening.Landing#NAVIGATION} re-drives the
      *                     browser to the return URL, {@link Widening.Landing#OPENER} answers the
      *                     completion page
+     * @param cookieHeader the raw {@code Cookie} header of the request starting the widening, may be
+     *                     absent: the binding cookie is set in a slot it does not hold, so a flow already
+     *                     in flight in this browser keeps its proof
      * @param quotaKey     the requester's canonical source, recorded on the pending record for the
      *                     store's per-source cap
      * @param now          the reference instant: the pending record's TTL anchor. The store's purge
@@ -156,10 +159,9 @@ public final class SessionWidening {
      *                                                           records; no binding cookie is set
      */
     public LoginRedirect initiate(SessionRecord live, @Nullable String returnUrl, Set<String> neededScopes,
-            Widening.Attempt attempt, Widening.Landing landing, String quotaKey, Instant now) {
+            Widening.Landing landing, @Nullable String cookieHeader, String quotaKey, Instant now) {
         Objects.requireNonNull(live, "live");
         Objects.requireNonNull(neededScopes, "neededScopes");
-        Objects.requireNonNull(attempt, "attempt");
         Objects.requireNonNull(landing, "landing");
         Objects.requireNonNull(quotaKey, "quotaKey");
         Objects.requireNonNull(now, "now");
@@ -167,8 +169,9 @@ public final class SessionWidening {
         requested.addAll(neededScopes);
         String validatedReturnUrl = returnUrl != null && PendingAuthorizationRecord.sameOrigin(returnUrl, gatewayOrigin)
                 ? returnUrl : defaultReturnUrl;
-        return redirect(new Widening(live.sub(), attempt, landing, Widening.Purpose.SCOPE), validatedReturnUrl,
-                requested, quotaKey, now);
+        Widening widening = new Widening(live.sub(), Widening.Attempt.SILENT, landing, Widening.Purpose.SCOPE);
+        return redirect(widening, validatedReturnUrl, requested,
+                bindingCookieCodec.freeSlot(cookieHeader), quotaKey, now);
     }
 
     /**
@@ -177,20 +180,25 @@ public final class SessionWidening {
      * silent one, and the same subject, landing and purpose — a widening started from the step-up
      * endpoint still answers the completion page after its interactive attempt.
      *
-     * @param silent   the consumed pending record of the silent attempt; must be a widening record
-     *                 whose attempt is {@link Widening.Attempt#SILENT}
-     * @param quotaKey the canonical source of the callback request re-driving the widening, recorded on
-     *                 the new pending record for the store's per-source cap
-     * @param now      the reference instant: the new pending record's TTL anchor. The store's purge uses
-     *                 the admission-time clock reading taken after the push
+     * @param silent      the consumed pending record of the silent attempt; must be a widening record
+     *                    whose attempt is {@link Widening.Attempt#SILENT}
+     * @param bindingSlot the binding slot the consumed record was bound in; the interactive attempt takes
+     *                    it over, so the re-drive never displaces another flow's proof
+     * @param quotaKey    the canonical source of the callback request re-driving the widening, recorded on
+     *                    the new pending record for the store's per-source cap
+     * @param now         the reference instant: the new pending record's TTL anchor. The store's purge uses
+     *                    the admission-time clock reading taken after the push
      * @return the redirect to the IdP authorization URL carrying a new binding {@code Set-Cookie}
-     * @throws IllegalArgumentException when {@code silent} is not the record of a silent widening
+     * @throws IllegalArgumentException when {@code silent} is not the record of a silent widening, or
+     *                                  {@code bindingSlot} is not a binding slot (raised once the
+     *                                  record is stored, before any cookie is set)
      * @throws de.cuioss.sheriff.gateway.events.GatewayException with
      *                                                           {@code PENDING_AUTHORIZATION_SATURATED}
      *                                                           when the pending store is full of live
      *                                                           records; no binding cookie is set
      */
-    public LoginRedirect redriveInteractive(PendingAuthorizationRecord silent, String quotaKey, Instant now) {
+    public LoginRedirect redriveInteractive(PendingAuthorizationRecord silent, int bindingSlot, String quotaKey,
+            Instant now) {
         Objects.requireNonNull(silent, "silent");
         Objects.requireNonNull(quotaKey, "quotaKey");
         Objects.requireNonNull(now, "now");
@@ -201,11 +209,11 @@ public final class SessionWidening {
         // The return URL on the record was same-origin-validated when the silent attempt was issued.
         Widening interactive = new Widening(widening.sub(), Widening.Attempt.INTERACTIVE, widening.landing(),
                 widening.purpose());
-        return redirect(interactive, silent.returnUrl(), silent.requestedScopes(), quotaKey, now);
+        return redirect(interactive, silent.returnUrl(), silent.requestedScopes(), bindingSlot, quotaKey, now);
     }
 
     private LoginRedirect redirect(Widening widening, String returnUrl, Collection<String> requested,
-            String quotaKey, Instant now) {
+            int bindingSlot, String quotaKey, Instant now) {
         AuthorizationCodeFlow.AuthorizationRedirect redirect = authorization.widen(requested,
                 widening.attempt() == Widening.Attempt.SILENT);
         PendingAuthorizationRecord pending = PendingAuthorizationRecord.createWidening(redirect.context(), returnUrl,
@@ -215,7 +223,7 @@ public final class SessionWidening {
         pendingStore.store(pending, clock.instant());
         LOGGER.debug("Initiated %s session widening; pending record persisted, redirecting to the IdP",
                 widening.attempt());
-        List<String> setCookies = List.of(bindingCookieCodec.toSetCookieHeader(pending.id()));
+        List<String> setCookies = List.of(bindingCookieCodec.toSetCookieHeader(bindingSlot, pending.id()));
         return new LoginRedirect(redirect.authorizationUrl(), setCookies);
     }
 

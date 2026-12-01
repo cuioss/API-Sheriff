@@ -103,15 +103,17 @@ class StepUpCoordinatorTest {
                 STEP_UP_SCOPES, CLOCK);
     }
 
+    /** The transaction context of the re-drive {@link #reDrivingCoordinator()} builds. */
+    private final FlowContext reDriveContext = FlowContext.create(GATEWAY_ORIGIN + "/auth/callback");
+
     private StepUpCoordinator reDrivingCoordinator() {
-        StepUpHandler.StepUpRequest request = new StepUpHandler.StepUpRequest(STEP_UP_URL,
-                FlowContext.create(GATEWAY_ORIGIN + "/auth/callback"));
+        StepUpHandler.StepUpRequest request = new StepUpHandler.StepUpRequest(STEP_UP_URL, reDriveContext);
         return coordinator((s, c, now) -> Optional.empty(), c -> request);
     }
 
     private String recordIdFrom(StepUpOutcome outcome) {
         String cookieHeader = outcome.setCookieHeaders().getFirst().split(";", 2)[0];
-        return bindingCodec.readRecordId(cookieHeader).orElseThrow();
+        return bindingCodec.readBindings(cookieHeader).getFirst().recordId();
     }
 
     /**
@@ -136,9 +138,9 @@ class StepUpCoordinatorTest {
             return request;
         }, full, bindingCodec, CONFIGURED_DEFAULT, STEP_UP_SCOPES, clock);
 
-        StepUpOutcome outcome = coordinator.coordinate(session(null), challenge(), QUOTA_KEY, NOW);
+        StepUpOutcome outcome = coordinator.coordinate(session(null), challenge(), null, QUOTA_KEY, NOW);
 
-        PendingAuthorizationRecord stored = full.consume(recordIdFrom(outcome), NOW).orElseThrow();
+        PendingAuthorizationRecord stored = full.consume(recordIdFrom(outcome), context.state(), NOW).orElseThrow();
         assertAll("admitted at the post-push reading, anchored at the caller's now",
                 () -> assertEquals(NOW, stored.createdAt(), "the push latency does not move the TTL anchor"),
                 () -> assertEquals(NOW.plus(PendingAuthorizationRecord.FIXED_TTL), stored.expiresAt()));
@@ -190,7 +192,7 @@ class StepUpCoordinatorTest {
                         throw new IllegalStateException("re-drive must not be attempted when the challenge is met");
                     });
 
-            StepUpOutcome outcome = coordinator.coordinate(satisfying, challenge(), QUOTA_KEY, NOW);
+            StepUpOutcome outcome = coordinator.coordinate(satisfying, challenge(), null, QUOTA_KEY, NOW);
 
             assertAll("no browser re-drive is owed",
                     () -> assertTrue(outcome.isSatisfied()),
@@ -214,7 +216,7 @@ class StepUpCoordinatorTest {
                 throw new IllegalStateException("never reached");
             });
 
-            coordinator.coordinate(live, challenge, QUOTA_KEY, NOW);
+            coordinator.coordinate(live, challenge, null, QUOTA_KEY, NOW);
 
             assertEquals(List.of(live, challenge, NOW), judged,
                     "the check sees the live session, the challenge and the caller's now, once");
@@ -230,8 +232,8 @@ class StepUpCoordinatorTest {
         void shouldReDriveWhenSilentFails() {
             StepUpCoordinator coordinator = reDrivingCoordinator();
 
-            StepUpOutcome outcome = coordinator.coordinate(session("urn:example:silver"), challenge(), QUOTA_KEY,
-                    NOW);
+            StepUpOutcome outcome = coordinator.coordinate(session("urn:example:silver"), challenge(), null,
+                    QUOTA_KEY, NOW);
 
             assertFalse(outcome.isSatisfied());
             assertEquals(StepUpOutcome.Kind.RE_DRIVE, outcome.kind());
@@ -244,10 +246,10 @@ class StepUpCoordinatorTest {
         void shouldPersistAWideningRecordOfTheLiveSession() {
             StepUpCoordinator coordinator = reDrivingCoordinator();
 
-            StepUpOutcome outcome = coordinator.coordinate(session("urn:example:silver"), challenge(), QUOTA_KEY,
-                    NOW);
+            StepUpOutcome outcome = coordinator.coordinate(session("urn:example:silver"), challenge(), null,
+                    QUOTA_KEY, NOW);
 
-            PendingAuthorizationRecord pending = pendingStore.consume(recordIdFrom(outcome), NOW).orElseThrow();
+            PendingAuthorizationRecord pending = pendingStore.consume(recordIdFrom(outcome), reDriveContext.state(), NOW).orElseThrow();
             assertAll("the callback merges into the live session and answers the completion page",
                     () -> assertEquals(new Widening(SUBJECT, Widening.Attempt.INTERACTIVE, Widening.Landing.OPENER,
                                     Widening.Purpose.AUTHENTICATION), pending.widening(),
@@ -266,9 +268,9 @@ class StepUpCoordinatorTest {
                     .expiresAt(NOW.plusSeconds(28800)).activeScopes(Set.of("openid", "profile", "email", "orders:read"))
                     .build();
 
-            StepUpOutcome outcome = coordinator.coordinate(scopedSession, challenge(), QUOTA_KEY, NOW);
+            StepUpOutcome outcome = coordinator.coordinate(scopedSession, challenge(), null, QUOTA_KEY, NOW);
 
-            PendingAuthorizationRecord pending = pendingStore.consume(recordIdFrom(outcome), NOW).orElseThrow();
+            PendingAuthorizationRecord pending = pendingStore.consume(recordIdFrom(outcome), reDriveContext.state(), NOW).orElseThrow();
             assertEquals(Set.copyOf(STEP_UP_SCOPES), pending.requestedScopes(),
                     "the step-up request is built from the static oidc.scopes, so that is the set it records — "
                             + "not the session's active set (accepted by ADR-0086)");
@@ -296,7 +298,7 @@ class StepUpCoordinatorTest {
             StepUpChallenge challenge = challenge();
 
             GatewayException thrown = assertThrows(GatewayException.class,
-                    () -> coordinator.coordinate(session, challenge, QUOTA_KEY, NOW));
+                    () -> coordinator.coordinate(session, challenge, null, QUOTA_KEY, NOW));
 
             assertSame(refusal, thrown, "the refusal reaches the caller as it was raised — no outcome, so no Set-Cookie");
             assertEquals(0, pendingStore.size(), "nothing is stored for a request that was never pushed");
@@ -306,7 +308,7 @@ class StepUpCoordinatorTest {
         @DisplayName("Should store exactly one pending record when the seam yields a request (matched control)")
         void shouldStoreOneRecordWhenTheSeamYieldsARequest() {
             StepUpOutcome outcome =
-                    reDrivingCoordinator().coordinate(session("urn:example:silver"), challenge(), QUOTA_KEY, NOW);
+                    reDrivingCoordinator().coordinate(session("urn:example:silver"), challenge(), null, QUOTA_KEY, NOW);
 
             assertEquals(1, pendingStore.size(), "the store does count a record, so the zero above is observed");
             assertEquals(1, outcome.setCookieHeaders().size(), "and the re-drive carries the binding cookie");
@@ -325,13 +327,13 @@ class StepUpCoordinatorTest {
             var validChallenge = challenge();
 
             assertThrows(NullPointerException.class,
-                    () -> coordinator.coordinate(null, validChallenge, QUOTA_KEY, NOW));
+                    () -> coordinator.coordinate(null, validChallenge, null, QUOTA_KEY, NOW));
             assertThrows(NullPointerException.class,
-                    () -> coordinator.coordinate(validSession, null, QUOTA_KEY, NOW));
+                    () -> coordinator.coordinate(validSession, null, null, QUOTA_KEY, NOW));
             assertThrows(NullPointerException.class,
-                    () -> coordinator.coordinate(validSession, validChallenge, null, NOW));
+                    () -> coordinator.coordinate(validSession, validChallenge, null, null, NOW));
             assertThrows(NullPointerException.class,
-                    () -> coordinator.coordinate(validSession, validChallenge, QUOTA_KEY, null));
+                    () -> coordinator.coordinate(validSession, validChallenge, null, QUOTA_KEY, null));
         }
 
         @Test

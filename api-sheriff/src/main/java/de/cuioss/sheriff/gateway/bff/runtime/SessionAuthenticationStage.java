@@ -370,7 +370,8 @@ public final class SessionAuthenticationStage {
             Set<String> missing, Instant now) {
         if (acceptsHtml(request)) {
             LoginChallenge challenge = wideningInitiation.initiate(session, returnUrl(request),
-                    route.neededScopes(), pendingQuotaKeys.quotaKeyOf(request), now);
+                    route.neededScopes(), request.firstHeader(COOKIE_HEADER).orElse(null),
+                    pendingQuotaKeys.quotaKeyOf(request), now);
             request.responseHeaders().put(LOCATION_HEADER, challenge.location());
             emitSetCookies(request, challenge.setCookieHeaders());
             request.shortCircuit(FOUND);
@@ -452,8 +453,9 @@ public final class SessionAuthenticationStage {
         if (acceptsHtml(request)) {
             // The login requests exactly what this route needs — the one boot-derived neededScopes the
             // bearer check also reads — so requesting and checking can never drift apart.
+            // The request's own cookies: a flow already in flight in this browser keeps its binding proof.
             LoginChallenge challenge = loginInitiation.initiate(returnUrl(request), route.neededScopes(),
-                    pendingQuotaKeys.quotaKeyOf(request), now);
+                    request.firstHeader(COOKIE_HEADER).orElse(null), pendingQuotaKeys.quotaKeyOf(request), now);
             request.responseHeaders().put(LOCATION_HEADER, challenge.location());
             emitSetCookies(request, challenge.setCookieHeaders());
             request.shortCircuit(FOUND);
@@ -713,16 +715,19 @@ public final class SessionAuthenticationStage {
          *
          * @param returnUrl the post-login return target (the path the browser was navigating to, plus
          *                  its raw query verbatim when it carried one)
-         * @param scopes    the scope set the login requests — the selected route's
-         *                  {@link Route#neededScopes() neededScopes}
-         * @param quotaKey  the request's quota key ({@link PendingQuotaKeys}), the key the pending
-         *                  record is counted under
-         * @param now       the reference instant (the pending record's TTL anchor)
+         * @param scopes       the scope set the login requests — the selected route's
+         *                     {@link Route#neededScopes() neededScopes}
+         * @param cookieHeader the request's raw {@code Cookie} header, may be absent — the binding cookie
+         *                     is set in a slot it does not hold
+         * @param quotaKey     the request's quota key ({@link PendingQuotaKeys}), the key the pending
+         *                     record is counted under
+         * @param now          the reference instant (the pending record's TTL anchor)
          * @return the redirect target and the browser-binding {@code Set-Cookie}
          * @throws GatewayException with {@link EventType#PENDING_AUTHORIZATION_SATURATED} when the
          *                          pending store is full of live records
          */
-        LoginChallenge initiate(String returnUrl, Collection<String> scopes, String quotaKey, Instant now);
+        LoginChallenge initiate(String returnUrl, Collection<String> scopes, @Nullable String cookieHeader,
+                String quotaKey, Instant now);
     }
 
     /**
@@ -745,6 +750,8 @@ public final class SessionAuthenticationStage {
          * @param returnUrl    the target the browser returns to after the widening (the path it was
          *                     navigating to, plus its raw query verbatim when it carried one)
          * @param neededScopes the selected route's {@link Route#neededScopes() neededScopes}
+         * @param cookieHeader the request's raw {@code Cookie} header, may be absent — the binding cookie
+         *                     is set in a slot it does not hold
          * @param quotaKey     the request's quota key ({@link PendingQuotaKeys}), the key the pending
          *                     record is counted under
          * @param now          the reference instant (the pending record's TTL anchor)
@@ -752,8 +759,8 @@ public final class SessionAuthenticationStage {
          * @throws GatewayException with {@link EventType#PENDING_AUTHORIZATION_SATURATED} when the
          *                          pending store is full of live records
          */
-        LoginChallenge initiate(SessionRecord live, String returnUrl, Set<String> neededScopes, String quotaKey,
-                Instant now);
+        LoginChallenge initiate(SessionRecord live, String returnUrl, Set<String> neededScopes,
+                @Nullable String cookieHeader, String quotaKey, Instant now);
     }
 
     /**
@@ -761,7 +768,8 @@ public final class SessionAuthenticationStage {
      * and the browser-binding {@code Set-Cookie} header(s) to emit. Token material never appears here.
      *
      * @param location         the IdP authorization URL to redirect the browser to
-     * @param setCookieHeaders the browser-binding {@code Set-Cookie} header values (the single binding cookie)
+     * @param setCookieHeaders the browser-binding {@code Set-Cookie} header values (the binding cookie of
+     *                         this flow's slot)
      * @author API Sheriff Team
      * @since 1.0
      */

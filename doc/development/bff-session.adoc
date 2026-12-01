@@ -42,7 +42,10 @@ All BFF code is in the `api-sheriff` module under `de.cuioss.sheriff.gateway`:
 
 | `bff.pending`
 | The pre-session transaction: `PendingAuthorizationRecord`/`Store` and `BindingCookieCodec` -- the
-  browser-binding cookie that ties an in-flight login to one browser until the callback lands.
+  browser-binding cookies that tie each in-flight login, widening or step-up to one browser until its
+  callback lands. A browser holds one proof per flow, in one of four slots the start request's cookies
+  do not hold, so every start site takes the request's `Cookie` header; the store consumes a record
+  only for its own `state`, so a callback never consumes another flow's record.
 
 | `bff.client`
 | `ClientSigningKey` -- one signing key of the confidential client, provided from a PEM file or

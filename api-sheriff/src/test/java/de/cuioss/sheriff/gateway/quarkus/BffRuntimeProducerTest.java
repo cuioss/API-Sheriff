@@ -2918,7 +2918,7 @@ class BffRuntimeProducerTest {
 
             StubIdentityProvider.ReceivedRequest pushed = receivedBy(
                     StubIdentityProvider.Endpoint.PUSHED_AUTHORIZATION_REQUEST,
-                    () -> coordinated.set(runtime.stepUpCoordinator().coordinate(session, challenge, QUOTA_KEY, NOW)));
+                    () -> coordinated.set(runtime.stepUpCoordinator().coordinate(session, challenge, null, QUOTA_KEY, NOW)));
 
             StepUpCoordinator.StepUpOutcome outcome = coordinated.get();
             Map<String, String> form = pushed.form();
@@ -3983,7 +3983,7 @@ class BffRuntimeProducerTest {
                     () -> redirected.set(login(runtime, "/")));
             StubIdentityProvider.ReceivedRequest stepUpPush = receivedBy(
                     StubIdentityProvider.Endpoint.PUSHED_AUTHORIZATION_REQUEST,
-                    () -> coordinated.set(runtime.stepUpCoordinator().coordinate(session, challenge, QUOTA_KEY, NOW)));
+                    () -> coordinated.set(runtime.stepUpCoordinator().coordinate(session, challenge, null, QUOTA_KEY, NOW)));
 
             assertPresentsTheBasicCredentialOnly(fixture, loginPush, "the pushed request of the login");
             assertPresentsTheBasicCredentialOnly(fixture, stepUpPush, "the pushed request of the step-up");
@@ -5850,7 +5850,7 @@ class BffRuntimeProducerTest {
             SessionRecord session = session(GOLD, NOW.minusSeconds(60), NOW.plus(Duration.ofHours(1)));
 
             StepUpCoordinator.StepUpOutcome outcome = runtime.stepUpCoordinator().coordinate(session,
-                    new StepUpChallenge(GOLD, MAX_AGE), QUOTA_KEY, NOW);
+                    new StepUpChallenge(GOLD, MAX_AGE), null, QUOTA_KEY, NOW);
 
             assertAll("no browser re-drive is owed for a session that already satisfies the challenge",
                     () -> assertTrue(outcome.isSatisfied(), "the runtime's coordinator judges the session itself"),

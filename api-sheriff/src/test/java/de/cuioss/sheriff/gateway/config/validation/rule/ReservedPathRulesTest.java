@@ -966,7 +966,7 @@ class ReservedPathRulesTest {
          */
         @ParameterizedTest(name = "{0}: {1}")
         @MethodSource("percentEncodedNonSeparatorsInAUriValuedKey")
-        @DisplayName("Should admit a percent-encoded character that is not a separator in a URI-valued key")
+        @DisplayName("Should admit a non-separator escape whose decoded path is canonical in a URI-valued key")
         void shouldAdmitAPercentEncodedNonSeparatorInAUriValuedKey(CallbackOrLogoutKey key, String path) {
             assertEquals(List.of(), refusalsAt(key, path, CANONICAL_REFUSAL),
                     () -> key.key + " " + path + " booted before the raw-path review and still must");

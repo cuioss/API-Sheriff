@@ -125,15 +125,19 @@ class StepUpEndpointTest {
     private StepUpCoordinator stepUpCoordinator;
     private StepUpCompletionPage completionPage;
     private StepUpEndpoint endpoint;
+    /** The transaction context every widening of the fixture's seam carries. */
+    private FlowContext wideningContext;
+    /** The transaction context of the last RFC 9470 re-drive the fixture's coordinator built, if any. */
+    private FlowContext stepUpContext;
 
     @BeforeEach
     void setUp() {
         pendingStore = new InMemoryPendingAuthorizationStore(PENDING_CAPACITY, _ -> {
         });
         bindingCodec = new BindingCookieCodec(PendingAuthorizationRecord.FIXED_TTL);
-        FlowContext flowContext = FlowContext.create(GATEWAY_ORIGIN + "/auth/callback");
+        wideningContext = FlowContext.create(GATEWAY_ORIGIN + "/auth/callback");
         AuthorizationCodeFlow.AuthorizationRedirect redirect =
-                new AuthorizationCodeFlow.AuthorizationRedirect(AUTHORIZATION_URL, flowContext);
+                new AuthorizationCodeFlow.AuthorizationRedirect(AUTHORIZATION_URL, wideningContext);
         seamCalls = new ArrayList<>();
         pushRefused = false;
         sessionWidening = new SessionWidening((scopes, silent) -> {
@@ -158,8 +162,8 @@ class StepUpEndpointTest {
                     if (pushRefused) {
                         throw pushRefusal();
                     }
-                    return new StepUpHandler.StepUpRequest(STEP_UP_AUTHORIZATION_URL,
-                            FlowContext.create(GATEWAY_ORIGIN + "/auth/callback"));
+                    stepUpContext = FlowContext.create(GATEWAY_ORIGIN + "/auth/callback");
+                    return new StepUpHandler.StepUpRequest(STEP_UP_AUTHORIZATION_URL, stepUpContext);
                 }, pendingStore, bindingCodec, CONFIGURED_DEFAULT, OIDC_SCOPES, Clock.fixed(T0, ZoneOffset.UTC));
         completionPage = new StepUpCompletionPage(GATEWAY_ORIGIN);
         endpoint = new StepUpEndpoint(sessionWidening, sessionBinding, returnTargetScopes(), GATEWAY_ORIGIN,
@@ -220,9 +224,13 @@ class StepUpEndpointTest {
     /** Consumes the pending record bound by the binding cookie the widening set. */
     private PendingAuthorizationRecord consumeBoundRecord(StepUpOutcome outcome) {
         String cookie = outcome.setCookieHeaders().getFirst().split(";", 2)[0];
-        Optional<String> recordId = bindingCodec.readRecordId(cookie);
-        assertTrue(recordId.isPresent(), "a widening sets a binding cookie carrying the record id");
-        return pendingStore.consume(recordId.get(), T0).orElseThrow();
+        List<BindingCookieCodec.Binding> bindings = bindingCodec.readBindings(cookie);
+        assertEquals(1, bindings.size(), "a widening sets one binding cookie carrying the record id");
+        String recordId = bindings.getFirst().recordId();
+        return pendingStore.consume(recordId, wideningContext.state(), T0)
+                .or(() -> stepUpContext == null ? Optional.empty()
+                        : pendingStore.consume(recordId, stepUpContext.state(), T0))
+                .orElseThrow();
     }
 
     @Nested

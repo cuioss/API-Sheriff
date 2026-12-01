@@ -267,13 +267,12 @@ class SessionScopeTruthfulnessFlowTest {
         return new SessionAuthenticationStage(binding,
                 BffRuntimeProducer.nearExpiryRefresh(coordinator),
                 BffRuntimeProducer.scopeRefresh(coordinator),
-                (returnUrl, scopes, quotaKey, now) -> {
+                (returnUrl, scopes, cookieHeader, quotaKey, now) -> {
                     throw new AssertionError("a live session must never be sent into a fresh login");
                 },
-                (live, returnUrl, neededScopes, quotaKey, now) -> {
+                (live, returnUrl, neededScopes, cookieHeader, quotaKey, now) -> {
                     LoginFlow.LoginRedirect redirect = sessionWidening.initiate(live, returnUrl, neededScopes,
-                            PendingAuthorizationRecord.Widening.Attempt.SILENT,
-                            PendingAuthorizationRecord.Widening.Landing.NAVIGATION, quotaKey, now);
+                            PendingAuthorizationRecord.Widening.Landing.NAVIGATION, cookieHeader, quotaKey, now);
                     return new SessionAuthenticationStage.LoginChallenge(redirect.authorizationUrl(),
                             redirect.setCookieHeaders());
                 },

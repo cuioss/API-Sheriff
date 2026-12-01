@@ -174,13 +174,16 @@ public final class StepUpCoordinator {
      * else re-drives the auth-code flow with the challenge's elevated parameters for a merge into the
      * live session.
      *
-     * @param session   the live session whose upstream call was challenged
-     * @param challenge the parsed RFC 9470 challenge
-     * @param quotaKey  the requester's canonical source, recorded on the re-drive pending record for the
-     *                  store's per-source cap
-     * @param now       the reference instant: the re-drive pending record's TTL anchor and the instant
-     *                  the session's {@code auth_time} is judged against {@code max_age} at. The store's
-     *                  purge uses the admission-time clock reading taken after the step-up push returned
+     * @param session      the live session whose upstream call was challenged
+     * @param challenge    the parsed RFC 9470 challenge
+     * @param cookieHeader the raw {@code Cookie} header of the request starting the step-up, may be absent:
+     *                     the binding cookie is set in a slot it does not hold, so a flow already in flight
+     *                     in this browser keeps its proof
+     * @param quotaKey     the requester's canonical source, recorded on the re-drive pending record for the
+     *                     store's per-source cap
+     * @param now          the reference instant: the re-drive pending record's TTL anchor and the instant
+     *                     the session's {@code auth_time} is judged against {@code max_age} at. The store's
+     *                     purge uses the admission-time clock reading taken after the step-up push returned
      * @return {@link StepUpOutcome#satisfied(SessionRecord) satisfied}, with no pending record stored and
      *         no cookie, when the session already meets the challenge; otherwise
      *         {@link StepUpOutcome#reDrive(String, List) reDrive} carrying the redirect and the
@@ -190,8 +193,8 @@ public final class StepUpCoordinator {
      *                                                           when a re-drive finds the pending store
      *                                                           full of live records
      */
-    public StepUpOutcome coordinate(SessionRecord session, StepUpChallenge challenge, String quotaKey,
-            Instant now) {
+    public StepUpOutcome coordinate(SessionRecord session, StepUpChallenge challenge, @Nullable String cookieHeader,
+            String quotaKey, Instant now) {
         Objects.requireNonNull(session, "session");
         Objects.requireNonNull(challenge, "challenge");
         Objects.requireNonNull(quotaKey, "quotaKey");
@@ -218,7 +221,7 @@ public final class StepUpCoordinator {
         // records that expired during the push do not count against the capacity.
         pendingStore.store(pending, clock.instant());
         LOGGER.debug("Step-up challenge requires re-authentication — re-driving the auth-code flow");
-        List<String> setCookies = List.of(bindingCookieCodec.toSetCookieHeader(pending.id()));
+        List<String> setCookies = List.of(bindingCookieCodec.toSetCookieHeader(pending.id(), cookieHeader));
         return StepUpOutcome.reDrive(request.authorizationUrl(), setCookies);
     }
 

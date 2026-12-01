@@ -377,7 +377,8 @@ class SessionAuthenticationStageScopeEnforcementTest {
         @DisplayName("propagates a saturated pending store's refusal of the widening: no 302, no binding cookie")
         void propagatesSaturatedWideningRefusal() {
             SessionRecord live = session(SESSION_TOKEN, Set.of(OPENID), Set.of(OPENID));
-            SessionAuthenticationStage.WideningInitiation refusing = (session, returnUrl, needed, quotaKey, now) -> {
+            SessionAuthenticationStage.WideningInitiation refusing = (session, returnUrl, needed, cookieHeader,
+                    quotaKey, now) -> {
                 throw new GatewayException(EventType.PENDING_AUTHORIZATION_SATURATED);
             };
             SessionAuthenticationStage stage = stage(bindingWith(live), unreachableScopeRefresh(), refusing);
@@ -668,8 +669,8 @@ class SessionAuthenticationStageScopeEnforcementTest {
         private final List<String> quotaKeys = new ArrayList<>();
 
         @Override
-        public LoginChallenge initiate(SessionRecord live, String returnUrl, Set<String> needed, String quotaKey,
-                Instant now) {
+        public LoginChallenge initiate(SessionRecord live, String returnUrl, Set<String> needed,
+                @Nullable String cookieHeader, String quotaKey, Instant now) {
             liveSessions.add(live);
             returnUrls.add(returnUrl);
             neededScopes.add(Set.copyOf(needed));

@@ -1249,7 +1249,7 @@ class GatewayEdgeRouteTest {
             String bindingSetCookie = new BindingCookieCodec(PendingAuthorizationRecord.FIXED_TTL)
                     .toSetCookieHeader(PendingAuthorizationRecord.create(
                             FlowContext.create("https://gw.example.com/auth/callback"), "/", List.of("openid"),
-                            "192.0.2.10", Instant.now()).id());
+                            "192.0.2.10", Instant.now()).id(), null);
             String bindingPair = bindingSetCookie.substring(0, bindingSetCookie.indexOf(';'));
             String activityPair = activityCodec.cookieName() + "="
                     + activityCodec.sign(sessionIdentity, Instant.now());
@@ -1272,6 +1272,42 @@ class GatewayEdgeRouteTest {
                     () -> assertTrue(carveOut.maxHeaderValueLength() - cookieHeaderValue.length() >= 256,
                             "and at least half of the 512-byte headroom is left for the proxied applications' "
                                     + "own cookies: " + (carveOut.maxHeaderValueLength() - cookieHeaderValue.length())));
+        }
+
+        /**
+         * A browser with several flows in flight holds one binding cookie per flow, up to every binding slot.
+         * This case holds the full-budget session cookie, all {@value BindingCookieCodec#SLOT_COUNT} binding
+         * cookies and the activity cookie together against the default cookie-mode cap: the most the gateway's
+         * own cookies can ever send at once still passes, so concurrent flows never make a request too large.
+         */
+        @Test
+        @DisplayName("the default cookie cap admits a full-budget session cookie with every binding slot held and the activity cookie")
+        void defaultCookieCapAdmitsEveryBindingSlotTogether() {
+            byte[] activityKey = new byte[32];
+            Arrays.fill(activityKey, (byte) 0x44);
+            SessionActivityCookieCodec activityCodec = new SessionActivityCookieCodec(
+                    SessionCookieCodec.DEFAULT_COOKIE_NAME, new SecretKeySpec(activityKey, "AES"), (byte) 2);
+            String sessionIdentity = Base64.getUrlEncoder().withoutPadding().encodeToString(new byte[16]);
+            BindingCookieCodec bindingCodec = new BindingCookieCodec(PendingAuthorizationRecord.FIXED_TTL);
+            List<String> pairs = new ArrayList<>();
+            pairs.add(SessionCookieCodec.DEFAULT_COOKIE_NAME + "="
+                    + "v".repeat(SealedSessionCookieCodec.DEFAULT_COOKIE_VALUE_BUDGET));
+            for (int slot = 0; slot < BindingCookieCodec.SLOT_COUNT; slot++) {
+                String bindingSetCookie = bindingCodec.toSetCookieHeader(slot, PendingAuthorizationRecord.create(
+                        FlowContext.create("https://gw.example.com/auth/callback"), "/", List.of("openid"),
+                        "192.0.2.10", Instant.now()).id());
+                pairs.add(bindingSetCookie.substring(0, bindingSetCookie.indexOf(';')));
+            }
+            pairs.add(activityCodec.cookieName() + "=" + activityCodec.sign(sessionIdentity, Instant.now()));
+            String cookieHeaderValue = String.join("; ", pairs);
+
+            SecurityConfiguration carveOut = SecurityPostures.cookieHeaderConfigurationFor(
+                    cookieModeGateway(), activeCookieRuntime(), SecurityProfile.STRICT.preset());
+
+            assertNotNull(carveOut, "an active cookie-mode BFF gets a carve-out");
+            assertTrue(cookieHeaderValue.length() <= carveOut.maxHeaderValueLength(),
+                    "the header of " + cookieHeaderValue.length() + " characters with every binding slot held passes "
+                            + "the cap of " + carveOut.maxHeaderValueLength());
         }
 
         /**
