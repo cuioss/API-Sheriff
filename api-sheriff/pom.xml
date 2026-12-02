@@ -92,9 +92,10 @@
             <groupId>io.quarkus</groupId>
             <artifactId>quarkus-micrometer-registry-prometheus</artifactId>
         </dependency>
-        <!-- SmallRye Fault Tolerance: programmatic Guard/TypedGuard + CircuitBreakerMaintenance
-             for the resilience guard table of RouteAssembler, keyed per resilience shape (upstream
-             target + retry setting), not per upstream (Quarkus-BOM-managed) -->
+        <!-- SmallRye Fault Tolerance: the programmatic Guard API for the retry and the timeout of each
+             upstream guard in RouteAssembler's guard cache, keyed per resilience shape (upstream target
+             + retry setting), not per upstream. The circuit breaker between them is the gateway's own
+             UpstreamCircuitBreaker and is registered nowhere (ADR-0064, ADR-0087). Quarkus-BOM-managed. -->
         <dependency>
             <groupId>io.quarkus</groupId>
             <artifactId>quarkus-smallrye-fault-tolerance</artifactId>
@@ -111,14 +112,11 @@
             <artifactId>quarkus-qute</artifactId>
         </dependency>
 
-        <!-- Token Sheriff: client engine + Quarkus extensions (versions managed by token-sheriff-bom) -->
+        <!-- Token Sheriff: the client engine and the token-validation Quarkus extension (versions managed
+             by token-sheriff-bom) -->
         <dependency>
             <groupId>de.cuioss.sheriff.token</groupId>
             <artifactId>token-sheriff-client</artifactId>
-        </dependency>
-        <dependency>
-            <groupId>de.cuioss.sheriff.token</groupId>
-            <artifactId>token-sheriff-client-quarkus</artifactId>
         </dependency>
         <dependency>
             <groupId>de.cuioss.sheriff.token</groupId>

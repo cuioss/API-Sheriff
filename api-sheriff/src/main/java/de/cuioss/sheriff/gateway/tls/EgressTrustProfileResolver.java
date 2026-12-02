@@ -78,7 +78,8 @@ import jakarta.inject.Inject;
  * the same failure one step worse. Such a bucket <em>does</em> carry trust options — the runtime
  * binds it to a trust-everything {@link TrustOptions} — so it would slip past the anchor-free check,
  * and every terminated upstream dial would then accept <em>any</em> certificate. A named profile
- * means <em>these anchors</em>; it never means <em>no verification at all</em>.
+ * means <em>these anchors</em>; it never means <em>no verification at all</em>. The refusal is the
+ * {@link TrustAllProfileGuard} the JWKS sibling runs as well.
  * <p>
  * An {@code egress_tls} block that omits {@code upstream_tls_profile} never reaches this class: the
  * caller skips resolution entirely, no {@code setTrustOptions} call is made, and the clients keep the
@@ -127,14 +128,10 @@ public class EgressTrustProfileResolver {
                                 + "quarkus.tls." + tlsProfile + ".trust-store.*"));
         // Checked BEFORE the anchor-free guard below: a trust-all bucket carries trust options, so it
         // would otherwise pass that guard and yield clients accepting any upstream certificate.
-        if (configuration.isTrustAll()) {
-            throw new GatewayException(EventType.CONFIG_INVALID,
-                    "gateway.yaml names egress_tls.upstream_tls_profile '" + tlsProfile
-                            + "' but that profile sets quarkus.tls." + tlsProfile + ".trust-all — every "
-                            + "terminated upstream dial would accept any certificate, so a machine on "
-                            + "the path to the upstream could impersonate it; bind the profile to real "
-                            + "anchors via quarkus.tls." + tlsProfile + ".trust-store.*");
-        }
+        TrustAllProfileGuard.refuseTrustAll(configuration,
+                "gateway.yaml names egress_tls.upstream_tls_profile '" + tlsProfile + "'", tlsProfile,
+                "every terminated upstream dial would accept any certificate, so a machine on the path to the "
+                        + "upstream could impersonate it");
         TrustOptions trustOptions;
         try {
             trustOptions = configuration.getTrustStoreOptions();

@@ -295,9 +295,8 @@ import org.jspecify.annotations.Nullable;
  * and no jitter is applied. The discovery-dependent {@code end_session_endpoint} is read by the logout
  * leg per request, after the local session has been ended: a provider that publishes none, or metadata
  * that cannot be obtained, leaves the logout a local one that lands on {@code final_redirect}. The
- * resolver itself is not a bean — the token-sheriff-client extension refuses to boot an application
- * that injects one without its own {@code sheriff.client.discovery-cache.*} keys — so the producer
- * publishes a gateway-owned {@link GatewayReadinessCheck.DiscoveryState} view over it, and the readiness
+ * resolver itself is not a bean; the producer publishes a gateway-owned
+ * {@link GatewayReadinessCheck.DiscoveryState} view over it, and the readiness
  * probe reads the resolver's non-fetching state under {@code oidc_discovery}; boot never resolves, so a
  * fresh runtime reports {@code not-attempted}. A bearer-only gateway has no resolver.
  * <p>
@@ -499,13 +498,10 @@ public class BffRuntimeProducer {
      * readiness probe reports under {@code oidc_discovery}.
      * <p>
      * The view is a gateway-owned type on purpose, and the engine {@link CachingDiscoveryResolver} is
-     * deliberately <em>not</em> published as a bean. The token-sheriff-client Quarkus extension ships its
-     * own producer of that type, configured from its {@code sheriff.client.discovery-cache.*} keys, and
-     * refuses to start any application that declares an injection point of it — whatever the qualifier,
-     * {@link jakarta.enterprise.inject.Instance} included — unless those keys are set. Publishing the
-     * resolver would therefore either stop the boot or turn the fixed cache values (ADR-0084) into
-     * extension configuration keys. The view exposes the resolver's state alone, never its last-failure
-     * cause or last-success instant (ADR-0079).
+     * deliberately <em>not</em> published as a bean: a bean of the resolver would hand every injection
+     * point the means to resolve the metadata and to read the resolver's last-failure cause and
+     * last-success instant. The view exposes the resolver's state alone (ADR-0079), and the resolver's
+     * cache values stay fixed by the gateway (ADR-0084).
      * <p>
      * {@link Singleton} because the view is fixed once the resolver is chosen. Producing it never
      * resolves the metadata and never builds the runtime. A bearer-only gateway has no resolver: callers

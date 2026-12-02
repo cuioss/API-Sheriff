@@ -79,16 +79,44 @@ public final class TcpPeerGate {
      * A boot-parsed CIDR range: the network prefix bytes and the significant-bit count. Matching is
      * address-family aware — an IPv4 candidate never matches an IPv6 range and vice versa.
      * <p>
+     * {@link #parse(String)} is the one reading of a {@code forwarded.trusted_proxies} entry: the gate
+     * matches peers with it at runtime, and the boot validator
+     * ({@code config.validation.rule.EdgeRules}) judges the same entries through it, so an entry boots
+     * exactly when the gate can read it.
+     * <p>
      * The network address is held as an immutable {@link List} of bytes rather than a raw
      * {@code byte[]} so the record's generated {@code equals} / {@code hashCode} / {@code toString}
      * are content-aware (an array component would compare by identity, which is misleading).
      *
-     * @param network      the network address bytes (4 for IPv4, 16 for IPv6)
+     * @param network      the network address bytes (4 for IPv4, 16 for IPv6), as written — the host
+     *                     bits are not cleared
      * @param prefixLength the number of significant leading bits
+     * @since 1.0
      */
-    private record Cidr(List<Byte> network, int prefixLength) {
+    public record Cidr(List<Byte> network, int prefixLength) {
 
-        static Cidr parse(String cidr) {
+        /**
+         * @param network      the network address bytes (4 for IPv4, 16 for IPv6)
+         * @param prefixLength the number of significant leading bits, {@code 0} to the address width
+         */
+        public Cidr {
+            network = List.copyOf(network);
+            if (prefixLength < 0 || prefixLength > network.size() * 8) {
+                throw new IllegalArgumentException("CIDR prefix out of range: " + prefixLength);
+            }
+        }
+
+        /**
+         * Parses an {@code address/prefix} entry. Spaces around the address and around the prefix are
+         * ignored; the address must be an IP literal, and the prefix a decimal number from {@code 0} to the
+         * address width.
+         *
+         * @param cidr the entry, for example {@code 10.0.0.0/8} or {@code fd00::/8}
+         * @return the parsed range
+         * @throws IllegalArgumentException when the entry has no {@code /}, its address is not an IP
+         *                                  literal, or its prefix is not a number in range
+         */
+        public static Cidr parse(String cidr) {
             Objects.requireNonNull(cidr, "cidr");
             int slash = cidr.indexOf('/');
             if (slash < 0) {
@@ -102,7 +130,30 @@ public final class TcpPeerGate {
             return new Cidr(toImmutableByteList(networkBytes), prefixLength);
         }
 
-        boolean contains(InetAddress candidate) {
+        /**
+         * @return the width of the range's address family in bits: {@code 32} for IPv4, {@code 128} for IPv6
+         */
+        public int addressBits() {
+            return network.size() * 8;
+        }
+
+        /**
+         * @return a copy of the network address bytes, as written
+         */
+        public byte[] networkBytes() {
+            byte[] bytes = new byte[network.size()];
+            for (int i = 0; i < bytes.length; i++) {
+                bytes[i] = network.get(i);
+            }
+            return bytes;
+        }
+
+        /**
+         * @param candidate the address to test
+         * @return {@code true} when the candidate is of the range's address family and its leading
+         *         {@link #prefixLength()} bits equal the range's
+         */
+        public boolean contains(InetAddress candidate) {
             byte[] address = candidate.getAddress();
             if (address.length != network.size()) {
                 return false;

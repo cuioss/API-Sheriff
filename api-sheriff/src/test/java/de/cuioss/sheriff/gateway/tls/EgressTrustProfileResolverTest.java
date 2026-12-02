@@ -128,8 +128,14 @@ class EgressTrustProfileResolverTest {
                         + thrown.getMessage());
     }
 
+    /**
+     * The refusal comes from the shared {@link TrustAllProfileGuard}, worded in its one shape: this leg's
+     * subject, the {@code trust-all} key of the named profile, this leg's consequence, and the remedy
+     * pointing at the profile's trust-store keys. The bucket carries trust options, so without the guard
+     * it would pass the anchor-free check and resolve.
+     */
     @Test
-    @DisplayName("a profile that disables verification is refused, not accepted as material")
+    @DisplayName("a profile that disables verification is refused through the shared trust-all guard")
     void trustAllProfileFailsFast() {
         EgressTrustProfileResolver resolver =
                 resolverFor(new StubTlsConfiguration(null, trustOptions(), true));
@@ -138,10 +144,15 @@ class EgressTrustProfileResolverTest {
 
         assertEquals(EventType.CONFIG_INVALID, thrown.getEventType());
         String message = thrown.getMessage();
-        assertTrue(message.contains("trust-all"),
-                () -> "the diagnostic must name the key that disabled verification, got: " + message);
-        assertTrue(message.contains("accept any certificate"),
-                () -> "the diagnostic must name what trust-all actually does, got: " + message);
+        assertAll("the shared refusal, worded for the egress leg",
+                () -> assertTrue(message.startsWith("gateway.yaml names egress_tls.upstream_tls_profile '" + profile
+                                + "' but that profile sets quarkus.tls." + profile + ".trust-all — "),
+                        () -> "the refusal names the declaring key and the trust-all key, got: " + message),
+                () -> assertTrue(message.contains("every terminated upstream dial would accept any certificate"),
+                        () -> "the refusal names what trust-all does on this leg, got: " + message),
+                () -> assertTrue(message.endsWith("; bind the profile to real anchors via quarkus.tls." + profile
+                                + ".trust-store.*"),
+                        () -> "the refusal names the remedy for the profile, got: " + message));
     }
 
     @Test

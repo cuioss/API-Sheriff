@@ -34,9 +34,8 @@ import org.junit.jupiter.api.Test;
  * Boots the whole application with an active BFF runtime and proves the readiness probe reaches the
  * runtime's discovery state through the container — the BFF half of {@link DiscoveryResolverBootTest}.
  * <p>
- * Booting alone is not enough here: the probe resolves the discovery state lazily, so a second bean of
- * the same type (the token-sheriff-client extension ships a producer for the engine
- * {@code CachingDiscoveryResolver}) would surface only when the probe asks for it. The test therefore
+ * Booting alone is not enough here: the probe resolves the discovery state lazily, so a wiring defect
+ * would surface only when the probe asks for it. The test therefore
  * calls the probe and pins the {@code oidc_discovery} datum: boot resolves no provider metadata, so a
  * fresh runtime reports {@code not-attempted} (ADR-0079). The fixture under {@code config/cookieboot}
  * declares a cookie-mode {@code oidc} block whose discovery is never fetched, so no identity provider is

@@ -42,10 +42,9 @@ The mechanism has three parts:
   when it throws. `status()` reads an in-memory snapshot, so a read never triggers a fetch and never
   waits for one. The producer publishes the resolver's state as a CDI bean of the gateway-owned type
   `GatewayReadinessCheck.DiscoveryState`, which carries `state()` and nothing else. It does not
-  publish the resolver itself: the token-sheriff-client Quarkus extension ships its own producer of
-  `CachingDiscoveryResolver` and refuses to start an application that declares an injection point of
-  that type, qualified or through `Instance`, unless the extension's `sheriff.client.discovery-cache.*`
-  keys are set. Those keys would make the fixed cache values of ADR-0084 configuration.
+  publish the resolver itself: a bean of the resolver would hand every injection point the means to
+  resolve the metadata and to read the last-failure cause and last-success instant this datum keeps
+  out of the probe.
 * *One datum on both verdicts.* `GatewayReadinessCheck` reads the view's `state()` on every probe call.
   On a gateway with an active BFF runtime, in server or cookie session mode, it adds two data: `oidc`,
   the session mode, and `oidc_discovery`, the state token. It adds them before it reaches the verdict,

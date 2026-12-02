@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.stream.IntStream;
 
+import de.cuioss.sheriff.gateway.http.GatewayCookies;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -167,26 +168,12 @@ public final class BindingCookieCodec {
      * @return the bindings, one per slot held with a non-empty value; empty when there is none
      */
     public List<Binding> readBindings(@Nullable String cookieHeader) {
-        if (cookieHeader == null || cookieHeader.isBlank()) {
-            return List.of();
-        }
-        String[] values = new String[SLOT_COUNT];
-        for (String pair : cookieHeader.split(";")) {
-            String trimmed = pair.trim();
-            int equals = trimmed.indexOf('=');
-            if (equals <= 0) {
-                continue;
-            }
-            int slot = COOKIE_NAMES.indexOf(trimmed.substring(0, equals));
-            if (slot >= 0 && values[slot] == null) {
-                values[slot] = trimmed.substring(equals + 1);
-            }
-        }
         List<Binding> bindings = new ArrayList<>();
         for (int slot = 0; slot < SLOT_COUNT; slot++) {
-            if (values[slot] != null && !values[slot].isEmpty()) {
-                bindings.add(new Binding(slot, values[slot]));
-            }
+            int held = slot;
+            GatewayCookies.requestCookieValue(cookieHeader, COOKIE_NAMES.get(slot))
+                    .filter(value -> !value.isEmpty())
+                    .ifPresent(value -> bindings.add(new Binding(held, value)));
         }
         return List.copyOf(bindings);
     }

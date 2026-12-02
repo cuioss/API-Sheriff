@@ -20,6 +20,7 @@ import javax.net.ssl.SSLContext;
 import de.cuioss.sheriff.gateway.config.model.IssuerConfig;
 import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.events.GatewayException;
+import de.cuioss.sheriff.gateway.tls.TrustAllProfileGuard;
 import io.quarkus.tls.TlsConfiguration;
 import io.quarkus.tls.TlsConfigurationRegistry;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -83,7 +84,8 @@ import jakarta.inject.Inject;
  * above, and the resulting {@link SSLContext} accepts <em>any</em> certificate. A machine on the
  * path to the IdP could then serve its own JWKS, and every signing key the gateway validates bearer
  * tokens against would be the attacker's. A named profile means <em>these anchors</em>; it never
- * means <em>no verification at all</em>.
+ * means <em>no verification at all</em>. The refusal is the {@link TrustAllProfileGuard} the egress
+ * sibling runs as well.
  * <p>
  * An issuer that omits {@code tls_profile}, and an {@code egress_tls} block that omits
  * {@code oidc_tls_profile}, never reach this class: the caller skips resolution entirely, so that
@@ -170,12 +172,7 @@ public class JwksTrustProfileResolver {
                                 + "quarkus.tls." + tlsProfile + ".trust-store.*"));
         // Checked BEFORE the anchor-free guard below: a trust-all bucket carries trust options, so
         // it would otherwise pass that guard and yield a context accepting any certificate.
-        if (configuration.isTrustAll()) {
-            throw new GatewayException(EventType.CONFIG_INVALID,
-                    subject + " but that profile sets quarkus.tls." + tlsProfile + ".trust-all — the "
-                            + trustAllConsequence + "; bind the profile to real "
-                            + "anchors via quarkus.tls." + tlsProfile + ".trust-store.*");
-        }
+        TrustAllProfileGuard.refuseTrustAll(configuration, subject, tlsProfile, "the " + trustAllConsequence);
         if (configuration.getTrustStore() == null && configuration.getTrustStoreOptions() == null) {
             throw new GatewayException(EventType.CONFIG_INVALID,
                     subject + " but that profile carries no trust material — it would verify the "

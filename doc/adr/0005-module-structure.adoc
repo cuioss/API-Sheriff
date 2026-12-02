@@ -22,7 +22,7 @@ Superseded by link:0062-Platform_mechanisms_are_preferred_over_hand-rolled_equiv
 
 API Sheriff's production code lives in a single deployable Quarkus module (`api-sheriff`), alongside the `integration-tests` and `benchmarks` coordinator modules. As the request pipeline lands, that module gains a substantial body of logic that is not inherently Quarkus-specific: the immutable configuration model and validators, the event and counter system, the route table and matchers, the forward policy, and the boot-time assembly of per-route runtime objects. Only a thin outer layer is genuinely framework-bound: the CDI producers and observers, the Vert.x HTTP edge, the MicroProfile Config plumbing, and the Micrometer and SmallRye Health wiring.
 
-This raises a question the CUI ecosystem has already answered once. Should the framework-agnostic logic move into a separate plain-Java core module, with a thin `-quarkus` binding module on top? `token-sheriff-validation` / `token-sheriff-validation-quarkus` and `token-sheriff-client` / `token-sheriff-client-quarkus` use exactly that split (`CLIENT-21`: the engine is pure Java, framework bindings sit outside it).
+This raises a question the CUI ecosystem has already answered once. Should the framework-agnostic logic move into a separate plain-Java core module, with a thin `-quarkus` binding module on top? `token-sheriff-validation` / `token-sheriff-validation-quarkus` use exactly that split, and `token-sheriff-client` follows the same principle (`CLIENT-21`: the engine is pure Java, framework bindings sit outside it).
 
 The heaviest framework-agnostic logic API Sheriff relies on, offline JWT validation and the entire OIDC confidential-client flow, already lives in those upstream pure-Java modules. API Sheriff consumes them and does not re-implement them. The hard parts therefore already honour the pure-core principle. What remains in the `api-sheriff` module is mostly configuration modelling plus framework glue.
 
@@ -48,7 +48,7 @@ An ArchUnit rule (the Java arch-gate) asserts that the framework-agnostic packag
 
 === Extract a separate plain-Java core module with a thin `-quarkus` binding module now
 
-This is the split `token-sheriff-validation` / `token-sheriff-validation-quarkus` and `token-sheriff-client` / `token-sheriff-client-quarkus` use. It would give the boundary a compile-time guarantee.
+This is the split `token-sheriff-validation` / `token-sheriff-validation-quarkus` uses. It would give the boundary a compile-time guarantee.
 
 *Rejected because* a second Maven module would add a reactor node, a published artifact and a dependency edge for zero current reuse: cost without payoff. The pure-Java engines the gateway needs are already separate upstream modules, and API Sheriff's own code is predominantly configuration plus framework glue, the part that least benefits from its own module. This record is explicitly a "not yet", not a "never".
 

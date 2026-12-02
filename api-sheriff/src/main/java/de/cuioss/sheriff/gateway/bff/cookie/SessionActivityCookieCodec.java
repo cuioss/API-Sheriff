@@ -27,6 +27,7 @@ import java.util.Optional;
 import javax.crypto.Mac;
 import javax.crypto.SecretKey;
 
+import de.cuioss.sheriff.gateway.http.GatewayCookies;
 import de.cuioss.tools.logging.CuiLogger;
 import org.jspecify.annotations.Nullable;
 
@@ -226,18 +227,9 @@ public final class SessionActivityCookieCodec {
     public Optional<Instant> read(@Nullable String cookieHeader, String sessionIdentity, Instant now) {
         Objects.requireNonNull(sessionIdentity, PARAM_SESSION_IDENTITY);
         Objects.requireNonNull(now, "now");
-        if (cookieHeader == null || cookieHeader.isBlank()) {
-            return Optional.empty();
-        }
-        for (String pair : cookieHeader.split(";")) {
-            String trimmed = pair.trim();
-            int equals = trimmed.indexOf('=');
-            if (equals > 0 && cookieName.equals(trimmed.substring(0, equals))) {
-                String value = trimmed.substring(equals + 1);
-                return value.isEmpty() ? Optional.empty() : verify(value, sessionIdentity, now);
-            }
-        }
-        return Optional.empty();
+        return GatewayCookies.requestCookieValue(cookieHeader, cookieName)
+                .filter(value -> !value.isEmpty())
+                .flatMap(value -> verify(value, sessionIdentity, now));
     }
 
     /**
