@@ -49,11 +49,14 @@ committed pass, and holds for all but one file.*
   pass, as <<formatter-converges-in-one-pass>> predicts.
 * *The committed record hunk.* `AuthConfig.java` is committed in the column-0 form the gate writes
   (<<record-header-de-indent>>), on the branch that carries this page's revision.
-* *Gate run 3* (`verify -Ppre-commit` on the tree with that file committed) is the idempotence check
-  the fixed-point claim rests on; its typed measurement line is recorded here once it has run.
+* *Gate run 3* (`verify -Ppre-commit`, 1086 s, exit 0, on the tree with that file committed, HEAD
+  `9e468c56`) is the idempotence check the fixed-point claim rests on. `git status --porcelain`
+  afterwards was empty.
 
 Typed measurement line for gate run 2: *dirty tree: 1 file, of kind record-parameter de-indent
 (`AuthConfig.java`)*.
+
+Typed measurement line for gate run 3: *clean tree*.
 
 *The shape of the import-order drift, so the next contributor recognizes it.* The committed sources
 carried a *double* blank line between two import groups -- for example between the `java.*` block and
