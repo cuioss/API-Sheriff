@@ -42,6 +42,7 @@ import de.cuioss.sheriff.gateway.config.load.EnvSecretResolver;
 import de.cuioss.sheriff.gateway.config.model.EndpointConfig;
 import de.cuioss.sheriff.gateway.config.model.ResolvedTopology;
 import de.cuioss.sheriff.gateway.config.model.ResolvedUpstream;
+import de.cuioss.sheriff.gateway.config.validation.rule.RuleSupport;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -226,8 +227,10 @@ public final class TopologyResolver {
             }
             String value = fileAliases.get(alias);
             if (value == null) {
+                // The alias is the endpoint's base_url as written: the schema bounds it to a string and
+                // nothing else, so it is echoed through the boot refusals' one escaper (CWE-117).
                 fail(alias, "Unresolved topology alias '%s' referenced by enabled endpoint '%s'"
-                        .formatted(alias, endpoint.id()));
+                        .formatted(RuleSupport.renderForMessage(alias), RuleSupport.renderForMessage(endpoint.id())));
                 return;
             }
             resolveAndDecompose(alias, value);

@@ -353,6 +353,11 @@ them from the image, and there is no mechanism by which an image reports its own
 | the *application* path
 | Route selection matches the raw inbound path; the two are configured independently.
 
+| `oidc.client_authentication.jwks_path`, when the BFF is configured
+| the *application* path
+| Its default, `/bff/jwks`, carries no context path, and nothing refuses it -- see
+  <<_the_client_jwks_path_default_does_not_move>>.
+
 | Ingress / reverse-proxy rules, and any client base URL
 | the *application* path
 | Outside the artifact entirely.
@@ -409,6 +414,10 @@ Runbook].
 | Host-side probe wiring is not derived
 | Compose labels, scrape configs and probe URLs are declarations by the *deployment*. See
   <<_the_host_side_what_derives_the_path_and_what_cannot>>.
+
+| The client JWKS path default stays at the root
+| An omitted `oidc.client_authentication.jwks_path` resolves to `/bff/jwks`, outside `/gw`. See
+  <<_the_client_jwks_path_default_does_not_move>>.
 |===
 
 [[_route_selection_matches_the_raw_path]]
@@ -445,6 +454,37 @@ sees requests that fall *within* the configured context path. For a build carryi
 *This is a documented consequence of choosing a non-root path, not a defect.* The gateway does not
 serve anything at a prefix the deployment said it does not occupy. A deployment that wants a uniform
 error shape at the edge owns that at its ingress, where it already owns the prefix.
+
+[[_the_client_jwks_path_default_does_not_move]]
+=== The client JWKS path default does not move
+
+`oidc.client_authentication.jwks_path` is the one reserved OIDC path with a default: omitted, it
+resolves to `/bff/jwks`. Like every reserved path, it is matched exactly against the request path the
+gateway sees, prefix included. The default is a fixed value, though, so it carries no context path.
+On a `/gw` build a request for `/bff/jwks` is off context and never reaches the gateway, and no
+request reaches the reserved endpoint either.
+
+It matters when the gateway authenticates to the identity provider with `private_key_jwt`, the mode
+selected by an absent `oidc.client_secret`. The identity provider fetches the gateway's key set from
+the URL registered for it. With the default left in place, that fetch reaches no key set, and the
+client assertion of every login cannot be verified.
+
+*Nothing refuses this at boot.* The context path is fixed when the artifact is built, and the
+configuration validator reads only the configuration directory, so it cannot know which prefix the
+build carries.
+The default is therefore kept as it is, and the remedy is a declaration, exactly as for
+`path_prefix`:
+
+[source,yaml]
+----
+oidc:
+  client_authentication:
+    jwks_path: /gw/bff/jwks   # <-- the context path, then the reserved path
+----
+
+Register the same URL at the identity provider. The reserved OIDC paths you declare yourself --
+`oidc.redirect_uri`, `oidc.login.path`, `oidc.logout.path` and the others -- carry the prefix the
+same way. They have no default, so there is no default to forget.
 
 [[_when_the_third_key_acts]]
 === When the third key acts
