@@ -85,7 +85,9 @@ import org.jspecify.annotations.Nullable;
  *       {@code oidc=<mode>} datum and an {@code oidc_discovery} datum read through the non-fetching
  *       {@link DiscoveryState} view of the runtime's one engine {@link CachingDiscoveryResolver}:
  *       {@code not-attempted} (no engine use has asked for the provider metadata yet), {@code resolved}
- *       (the most recent resolution produced it) or {@code failed} (the most recent resolution threw).
+ *       (the most recent resolution produced it) or {@code failed} (the most recent resolution threw, or
+ *       the state could not be read at all — a throwing read is caught and redacted, never escaping
+ *       the probe and never changing the verdict).
  *       The probe sends no network request; discovery stays lazy, so a fresh instance reports
  *       {@code not-attempted}. The datum is the resolver's state alone: the probe never reads the
  *       status's last-failure cause or last-success instant (ADR-0079). <strong>The datum never changes the UP/DOWN
@@ -131,7 +133,10 @@ public class GatewayReadinessCheck implements HealthCheck {
     static final String DISCOVERY_NOT_ATTEMPTED = "not-attempted";
     /** The most recent provider-metadata resolution produced the metadata. */
     static final String DISCOVERY_RESOLVED = "resolved";
-    /** The most recent provider-metadata resolution failed. */
+    /**
+     * The most recent provider-metadata resolution failed, or the resolver's state could not be read
+     * at all, in which case the read failure is caught and redacted to this token.
+     */
     static final String DISCOVERY_FAILED = "failed";
 
     /**
@@ -225,7 +230,7 @@ public class GatewayReadinessCheck implements HealthCheck {
             // reported beside the verdict and never feeds it: a provider-metadata outage stops the
             // identity-provider legs only, not the bearer-only and public routes.
             builder.withData(DATA_OIDC, bffMode)
-                    .withData(DATA_OIDC_DISCOVERY, discoveryToken(discoveryState.get().state()));
+                    .withData(DATA_OIDC_DISCOVERY, discoveryDatum());
         }
 
         TokenValidationConfig tokenValidation = gatewayConfig.tokenValidation();
@@ -302,6 +307,34 @@ public class GatewayReadinessCheck implements HealthCheck {
             return null;
         }
         return session.isCookieMode() ? OidcConfig.Session.MODE_COOKIE : OidcConfig.Session.MODE_SERVER;
+    }
+
+    /**
+     * Reads the {@code oidc_discovery} token through the non-fetching {@link DiscoveryState} view, inside
+     * a redacting catch of its own.
+     * <p>
+     * The read is not free of failure: resolving the view builds the runtime's back channel on first
+     * use, and a refused back-channel posture throws there — again on every later call. Escaping this
+     * probe, that exception would be rendered by SmallRye's own check-failure handling, with its message,
+     * on a payload served by an interface that may be plain HTTP, and it would turn the verdict
+     * {@code DOWN}, which the datum must never do (ADR-0079). The failure is therefore caught here and
+     * reported as {@value #DISCOVERY_FAILED}: a resolver that cannot be read is one every engine leg fails
+     * to resolve the provider metadata through, so logins fail exactly as after a failed resolution. The
+     * cause goes to the {@code DEBUG} log only; the verdict is untouched.
+     *
+     * @return the fixed {@code oidc_discovery} token
+     */
+    private String discoveryDatum() {
+        // The view's failure types are not part of its contract, and the probe must answer with a fixed
+        // token whatever the read throws — so the catch is deliberately broad.
+        // cui-rewrite:disable InvalidExceptionUsageRecipe
+        try {
+            return discoveryToken(discoveryState.get().state());
+        } catch (RuntimeException failure) {
+            LOGGER.debug(failure, "Readiness could not read the OIDC provider-metadata state; reporting oidc_discovery '%s'",
+                    DISCOVERY_FAILED);
+            return DISCOVERY_FAILED;
+        }
     }
 
     /**

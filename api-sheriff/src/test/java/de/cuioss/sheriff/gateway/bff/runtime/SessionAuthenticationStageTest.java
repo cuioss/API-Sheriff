@@ -558,6 +558,104 @@ class SessionAuthenticationStageTest {
         }
     }
 
+    /**
+     * Both answers the stage chooses by the request's {@code Accept} — the unauthenticated challenge and
+     * the missing-scope answer — name {@code Accept} in {@code Vary}, whichever variant is chosen, so a
+     * shared cache cannot hand a browser's redirect to an API client or the reverse. An answer that is
+     * not chosen by {@code Accept} gets no {@code Accept} in its {@code Vary}.
+     */
+    @Nested
+    @DisplayName("Vary: Accept on the Accept-negotiated answers")
+    class VaryAccept {
+
+        private static final String VARY = "Vary";
+        private static final String ACCEPT = "Accept";
+
+        @Test
+        @DisplayName("the unauthenticated navigation's 302 into login names Accept in Vary")
+        void loginRedirectVariesOnAccept() {
+            SessionAuthenticationStage stage = stage(emptyBinding(), identityRefresh(), redirectLogin());
+            PipelineRequest request = sessionRequest(Set.of(), navigationHeaders());
+
+            stage.process(request);
+
+            assertEquals(Optional.of(302), request.shortCircuitStatus(), "precondition: the navigation is redirected");
+            assertEquals(ACCEPT, request.responseHeaders().get(VARY));
+        }
+
+        @Test
+        @DisplayName("the unauthenticated API call's 401 names Accept in Vary")
+        void unauthenticatedRefusalVariesOnAccept() {
+            SessionAuthenticationStage stage = stage(emptyBinding(), identityRefresh(), redirectLogin());
+            PipelineRequest request = sessionRequest(Set.of(), xhrHeaders());
+
+            GatewayException thrown = assertThrows(GatewayException.class, () -> stage.process(request));
+
+            assertEquals(EventType.TOKEN_MISSING, thrown.getEventType(), "precondition: the API call is refused 401");
+            assertEquals(ACCEPT, request.responseHeaders().get(VARY));
+        }
+
+        @Test
+        @DisplayName("the missing-scope navigation's 302 into a widening names Accept in Vary")
+        void wideningRedirectVariesOnAccept() {
+            SessionAuthenticationStage stage = new SessionAuthenticationStage(bindingWith(session(MEDIATED_TOKEN)),
+                    identityRefresh(), unreachableScopeRefresh(), redirectLogin(),
+                    (live, returnUrl, neededScopes, cookieHeader, quotaKey, now) ->
+                            new LoginChallenge(LOGIN_LOCATION, List.of(BINDING_COOKIE)),
+                    untrustingQuotaKeys(), OnFailure.REAUTHENTICATE, null, CLOCK);
+            PipelineRequest request = sessionRequest(Set.of(NEEDED_SCOPE), navigationHeaders());
+
+            stage.process(request);
+
+            assertEquals(Optional.of(302), request.shortCircuitStatus(), "precondition: the navigation is widened");
+            assertEquals(ACCEPT, request.responseHeaders().get(VARY));
+        }
+
+        @Test
+        @DisplayName("the missing-scope API call's 403 names Accept in Vary")
+        void missingScopeRefusalVariesOnAccept() {
+            SessionAuthenticationStage stage = stage(bindingWith(session(MEDIATED_TOKEN)), identityRefresh(),
+                    redirectLogin());
+            PipelineRequest request = sessionRequest(Set.of(NEEDED_SCOPE), xhrHeaders());
+
+            GatewayException thrown = assertThrows(GatewayException.class, () -> stage.process(request));
+
+            assertEquals(EventType.SCOPE_MISSING, thrown.getEventType(), "precondition: the API call is refused 403");
+            assertEquals(ACCEPT, request.responseHeaders().get(VARY));
+        }
+
+        @Test
+        @DisplayName("Accept joins a Vary the request already announces rather than replacing it")
+        void acceptIsMergedIntoAnAnnouncedVary() {
+            SessionAuthenticationStage stage = stage(emptyBinding(), identityRefresh(), redirectLogin());
+            PipelineRequest request = sessionRequest(Set.of(), navigationHeaders());
+            request.responseHeaders().put(VARY, "Origin");
+
+            stage.process(request);
+
+            assertEquals("Origin, " + ACCEPT, request.responseHeaders().get(VARY));
+        }
+
+        @Test
+        @DisplayName("an answer not chosen by Accept names no Accept in Vary: a let-through request and a rejected refresh")
+        void answersNotChosenByAcceptDoNotVaryOnIt() {
+            SessionAuthenticationStage relaying = stage(bindingWith(session(MEDIATED_TOKEN)), identityRefresh(),
+                    redirectLogin());
+            SessionAuthenticationStage rejecting = stage(bindingWith(session(MEDIATED_TOKEN)), sessionEndedRefresh(),
+                    redirectLogin(), OnFailure.REJECT);
+            PipelineRequest relayed = sessionRequest(Set.of(), navigationHeaders());
+            PipelineRequest rejected = sessionRequest(Set.of(), navigationHeaders());
+
+            relaying.process(relayed);
+            assertThrows(GatewayException.class, () -> rejecting.process(rejected));
+
+            assertAll("only a negotiated answer varies on Accept",
+                    () -> assertNull(relayed.responseHeaders().get(VARY), "the relayed request is not negotiated"),
+                    () -> assertNull(rejected.responseHeaders().get(VARY),
+                            "on_failure: reject answers 401 whatever the request accepts"));
+        }
+    }
+
     @Nested
     @DisplayName("Refresh-failure dispositions and on_failure")
     class RefreshFailureDispositions {

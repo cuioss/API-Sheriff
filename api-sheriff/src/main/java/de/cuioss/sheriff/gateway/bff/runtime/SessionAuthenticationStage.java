@@ -36,6 +36,7 @@ import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.events.GatewayException;
 import de.cuioss.sheriff.gateway.pipeline.PipelineRequest;
 import de.cuioss.sheriff.gateway.pipeline.QueryParameter;
+import de.cuioss.sheriff.gateway.pipeline.SecurityHeadersStage;
 import de.cuioss.sheriff.gateway.routing.Route;
 import de.cuioss.tools.logging.CuiLogger;
 import org.jspecify.annotations.Nullable;
@@ -123,6 +124,14 @@ import org.jspecify.annotations.Nullable;
  * the {@link LoginInitiation} seam (short-circuiting the pipeline), requesting the selected route's
  * {@link Route#neededScopes() neededScopes}; anything else (an XHR / API call)
  * gets {@code 401} {@code application/problem+json} via {@link EventType#TOKEN_MISSING}.
+ * <p>
+ * <strong>Both negotiated answers name {@code Accept} in {@code Vary}.</strong> The unauthenticated
+ * challenge and the missing-scope answer below are each chosen by the request's {@code Accept}, so the
+ * stage merges {@code Accept} into the response's {@code Vary}
+ * ({@link SecurityHeadersStage#addVary}) before it reads the header: the redirect and the problem
+ * document alike carry it, and a shared cache cannot hand a browser's {@code 302} to an API client or
+ * the reverse. A refresh failure answered under {@link OnFailure#REJECT} is not negotiated and gets no
+ * {@code Accept} in its {@code Vary}.
  * <p>
  * <strong>A refused login or widening start.</strong> Both navigation redirects store a pending
  * record counted under the request's quota key, which the stage derives through
@@ -367,6 +376,8 @@ public final class SessionAuthenticationStage {
      */
     private void widenOrRefuse(PipelineRequest request, Route route, SessionRecord session,
             Set<String> missing, Instant now) {
+        // The redirect and the 403 are chosen by Accept, so both name it in Vary.
+        SecurityHeadersStage.addVary(request, ACCEPT_HEADER);
         if (acceptsHtml(request)) {
             LoginChallenge challenge = wideningInitiation.initiate(session, returnUrl(request),
                     route.neededScopes(), request.firstHeader(COOKIE_HEADER).orElse(null),
@@ -449,6 +460,8 @@ public final class SessionAuthenticationStage {
     }
 
     private void challengeUnauthenticated(PipelineRequest request, Route route, Instant now) {
+        // The redirect and the 401 are chosen by Accept, so both name it in Vary.
+        SecurityHeadersStage.addVary(request, ACCEPT_HEADER);
         if (acceptsHtml(request)) {
             // The login requests exactly what this route needs — the one boot-derived neededScopes the
             // bearer check also reads — so requesting and checking can never drift apart.

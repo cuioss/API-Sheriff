@@ -41,6 +41,7 @@ import de.cuioss.tools.logging.CuiLogger;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
+import jakarta.enterprise.inject.Disposes;
 import jakarta.enterprise.inject.Produces;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
@@ -206,6 +207,22 @@ public class TokenValidatorProducer {
         TokenValidator validator = TokenValidator.builder().issuerConfigs(issuers).build();
         keySetStatus.set(new IssuerKeySetStatus(keySets));
         return validator;
+    }
+
+    /**
+     * Closes the gateway validator when its application context is destroyed, which releases what the
+     * validator holds — the issuers' {@link RetryingJwksLoader}s with their library loaders' background
+     * refresh executors among it.
+     * <p>
+     * Nothing else closes it. The {@code token-sheriff-validation-quarkus} extension closes only the
+     * unqualified validator its own producer builds, and a CDI disposer is bound to the producer
+     * method of its own bean class, so no extension can dispose of the {@link GatewayValidator}
+     * instance produced here.
+     *
+     * @param validator the gateway validator instance being destroyed
+     */
+    void closeGatewayTokenValidator(@Disposes @GatewayValidator TokenValidator validator) {
+        validator.close();
     }
 
     /**

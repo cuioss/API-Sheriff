@@ -19,6 +19,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Parameter;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -32,6 +34,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -63,6 +66,7 @@ import de.cuioss.sheriff.token.validation.test.InMemoryKeyMaterialHandler;
 import de.cuioss.sheriff.token.validation.test.TestTokenHolder;
 import de.cuioss.sheriff.token.validation.test.generator.TestTokenGenerators;
 import de.cuioss.test.generator.junit.EnableGeneratorController;
+import jakarta.enterprise.inject.Disposes;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -1143,6 +1147,108 @@ class TokenValidatorProducerTest {
             // Act & Assert — forcing assembly of a validly-configured validator must not fail startup
             assertDoesNotThrow(() -> producer.onStartup(null, validator),
                     "forcing eager assembly of a valid validator must not abort startup");
+        }
+    }
+
+    /**
+     * The gateway validator is closed when its context is destroyed. Nothing else closes it: the
+     * validation extension closes only the unqualified validator its own producer builds, and a CDI
+     * disposer is bound to the producer method of its own bean class — so the disposer must be declared
+     * here, on the {@link GatewayValidator} qualifier, and must close what it is handed.
+     */
+    @Nested
+    @DisplayName("closeGatewayTokenValidator — the CDI disposer of the gateway validator")
+    class Disposal {
+
+        @TempDir
+        Path jwksDir;
+
+        @Test
+        @DisplayName("is declared as the disposer of the @GatewayValidator validator")
+        void isTheDisposerOfTheGatewayValidator() throws NoSuchMethodException {
+            Method disposer = TokenValidatorProducer.class.getDeclaredMethod("closeGatewayTokenValidator",
+                    TokenValidator.class);
+
+            Parameter disposed = disposer.getParameters()[0];
+
+            assertAll("the container calls it for the gateway validator, and only for that one",
+                    () -> assertTrue(disposed.isAnnotationPresent(Disposes.class),
+                            "the parameter is the disposed parameter, so the container calls the method"),
+                    () -> assertTrue(disposed.isAnnotationPresent(GatewayValidator.class),
+                            "it disposes of the qualified gateway validator this class produces"));
+        }
+
+        @Test
+        @DisplayName("closes the validator it is handed, which closes the issuer loader the validator holds")
+        void closesTheValidatorAndItsLoader() throws IOException {
+            Path jwks = Files.writeString(jwksDir.resolve("jwks.json"), InMemoryKeyMaterialHandler.createDefaultJwks());
+            CloseTrackingLoader loader = new CloseTrackingLoader(jwks);
+            TokenValidator validator = TokenValidator.builder()
+                    .issuerConfig(de.cuioss.sheriff.token.validation.IssuerConfig.builder()
+                            .issuerIdentifier(ISSUER)
+                            .audienceValidationDisabled(true)
+                            .jwksLoader(loader)
+                            .build())
+                    .build();
+            TokenValidatorProducer producer = producerFor(IssuerConfig.builder()
+                    .name("primary")
+                    .issuer(ISSUER)
+                    .jwks(IssuerConfig.Jwks.builder().source("http").url(JWKS_URL).build())
+                    .build());
+            assertFalse(loader.closed.get(), "precondition: building the validator closes nothing");
+
+            producer.closeGatewayTokenValidator(validator);
+
+            assertTrue(loader.closed.get(), "disposing of the validator closes the loader it holds");
+        }
+    }
+
+    /**
+     * A file-backed library loader that records whether it was closed — the observable the validator's
+     * own close reaches for every {@link AutoCloseable} issuer loader it holds.
+     */
+    private static final class CloseTrackingLoader implements JwksLoader, AutoCloseable {
+
+        private final JwksLoader keys;
+        private final AtomicBoolean closed = new AtomicBoolean();
+
+        CloseTrackingLoader(Path jwks) {
+            this.keys = JwksLoaderFactory.createFileLoader(jwks.toString());
+        }
+
+        @Override
+        public Optional<KeyInfo> getKeyInfo(String kid) {
+            return keys.getKeyInfo(kid);
+        }
+
+        @Override
+        public Set<String> getKeyIds() {
+            return keys.getKeyIds();
+        }
+
+        @Override
+        public JwksType getJwksType() {
+            return keys.getJwksType();
+        }
+
+        @Override
+        public Optional<String> getIssuerIdentifier() {
+            return keys.getIssuerIdentifier();
+        }
+
+        @Override
+        public CompletableFuture<LoaderStatus> initJWKSLoader(SecurityEventCounter securityEventCounter) {
+            return keys.initJWKSLoader(securityEventCounter);
+        }
+
+        @Override
+        public LoaderStatus getLoaderStatus() {
+            return keys.getLoaderStatus();
+        }
+
+        @Override
+        public void close() {
+            closed.set(true);
         }
     }
 
