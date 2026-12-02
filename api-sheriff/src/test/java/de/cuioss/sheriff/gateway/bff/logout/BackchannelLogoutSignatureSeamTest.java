@@ -455,7 +455,8 @@ class BackchannelLogoutSignatureSeamTest {
             assertFalse(result.accepted(), "an issuer the gateway does not configure is refused");
             assertEquals(1, signatureRejections(), "refused as SIGNATURE_REJECTED");
             assertEquals(0, keySourceOutages(),
-                    "the configured issuer's key source is healthy, so a foreign issuer is no key-source outage");
+                    "the configured issuer's key source is healthy, so an issuer the gateway does not configure "
+                            + "is no key-source outage");
             List<LogRecord> gateway = gatewayRecords();
             assertAll("gateway records after an unknown-issuer logout token",
                     () -> assertTrue(gateway.stream().anyMatch(captured -> Level.FINE.equals(captured.getLevel())

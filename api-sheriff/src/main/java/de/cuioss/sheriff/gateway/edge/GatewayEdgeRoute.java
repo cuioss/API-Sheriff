@@ -140,7 +140,9 @@ import org.jspecify.annotations.Nullable;
  * <strong>Boot-time assembly.</strong> The constructor completes every {@link Route} of the frozen
  * {@link RouteTable} with its boot-attached components via the {@link RouteAssembler}, which also
  * builds the {@link UpstreamClients} lookup holding the deduplicated shared Vert.x
- * clients and SmallRye guards the proxy dispatch resolves per route. It builds every stage once with the shared
+ * clients and upstream guards the proxy dispatch resolves per route — one guard per resilience shape,
+ * SmallRye's retry and timeout around the gateway's own circuit breaker, which is identified by that
+ * guard and registered with no fault-tolerance runtime (ADR-0087). It builds every stage once with the shared
  * {@link SecurityEventCounter}, the gateway-wide {@link SecurityConfiguration} seeded from the
  * resolved {@code security_defaults} {@link SecurityProfile} (an omitted block resolving to
  * {@link SecurityProfile#DEFAULT_PROFILE}), the boot-wired

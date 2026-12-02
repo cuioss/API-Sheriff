@@ -1,0 +1,162 @@
+= ADR-0089: The boot refuses a reserved path its configured spelling cannot reach
+:toc: left
+:toclevels: 3
+:toc-title: Table of Contents
+:sectnums:
+:source-highlighter: highlight.js
+
+// adr-metadata
+// summary: The boot refuses any of the eight reserved paths (user-info, login, step-up, callback, logout, logout return, back-channel logout, client JWKS) that is not a canonical absolute gateway path (no query, fragment, backslash, control character, whitespace, //, dot segment, ; or %), because ADR-0018 matches a reserved path exactly against the canonical request path ahead of the route table and a configured spelling that cannot equal that path is never reached; it refuses two reserved endpoints resolving to one path, defaults the client JWKS path to /bff/jwks under the same rule, and requires no /bff/ prefix
+// tags: bff, reserved-paths, boot-validation, canonical-path, oidc, configuration-surface
+// affects: api-sheriff
+// supersedes:
+// end-adr-metadata
+
+== Status
+
+Accepted
+
+== Decision
+
+The gateway answers up to eight reserved paths ahead of the route table
+(link:0018-BFF_session_mode_is_one_SessionBinding_seam_behind_a_fixed_reserved-path_and_CSRF_model.adoc#reserved-paths[ADR-0018,
+decision (i)]). An operator configures each of them in the `oidc` block. A configured value can be
+spelled in a way no request can reach, and nothing at request time reports it.
+
+*The boundary with ADR-0018.* ADR-0018 owns that reserved paths resolve exactly, ahead of the route
+table, and on which hosts. This record owns the boot refusal of a configured spelling that cannot
+reach that match.
+
+*The problem.* The registry stores a reserved path verbatim. The edge matches it by exact equality
+with the canonical request path, ahead of the route table. A request that spells a non-canonical
+value as configured therefore never reaches the reserved endpoint. The canonical path such a request
+resolves to stays unreserved and falls through to the route table.
+
+The claim covers the configured spelling, not every request. A value with a matrix parameter is
+still matched by a request that encodes the `;` as `%3B`. The canonical-path guard reads the raw
+path. The registry matches the decoded one. That encoded URL is not the one an operator registers,
+so the refusal rests on the configured spelling alone.
+
+*The decision: the boot refuses a reserved path its configured spelling cannot reach.*
+
+`ReservedPathRules` refuses such a value at boot. It is the reserved-path concern class of the boot
+validator, registered as entries of its one ordered rule list
+(link:0071-Boot_validation_rules_live_in_concern_classes_on_the_ValidationRule_seam_and_ConfigValidator_runs_one_ordered_list.adoc[ADR-0071]).
+It judges the path of every reserved endpoint, eight keys in all:
+
+* `oidc.user_info.path`, `oidc.login.path` and `oidc.step_up.path`, each by its own rule
+  (`validateUserInfo`, `validateLoginPath`, `validateStepUpPath`);
+* the callback path of `oidc.redirect_uri`, `oidc.logout.path`, the path of
+  `oidc.logout.post_logout_redirect_uri` and `oidc.logout.backchannel_path`, by one rule
+  (`validateCallbackAndLogoutPaths`);
+* `oidc.client_authentication.jwks_path`, by its own rule (`validateClientJwksPath`).
+
+*The shape check (`validateReservedPath`).* Every key except the client JWKS path must be an absolute
+gateway path. The refusal states the requirement in `ABSOLUTE_GATEWAY_PATH_REQUIREMENT`: a single
+leading `/`, no query, no fragment, no backslash, no control character and no whitespace. A value that
+passes is then held to the canonical form. A value that fails the shape check is not judged again, so
+one defect is reported once. An omitted key is not judged.
+
+*Path-valued and URI-valued keys.* `oidc.logout.path` and `oidc.logout.backchannel_path` are judged on
+their declared value, like the three keys above, so a declared blank or relative value is refused
+rather than booting with the endpoint silently unregistered. `oidc.redirect_uri` and
+`oidc.logout.post_logout_redirect_uri` are URIs. A declared value that registers no path at the
+registry (blank, relative or unparseable, or an absolute URI without a path) is refused in fixed text.
+Otherwise the rule judges the path the registry registers, which is the decoded one. The one exception
+is a raw path carrying a percent-encoded `/` or `\`: it is judged as the browser sends it, because the
+canonical-path guard refuses that raw spelling on every request before reserved dispatch. So `%7E`
+in either URI is admitted, while an escape that decodes to a refused character (`%20`, `%3B`, `%25`,
+`%3F`, `%23`, a `%2E` dot segment) is refused.
+
+[cols="1,3", options="header"]
+|===
+| The boot refuses | Why
+
+| A value without a leading `/`, or one starting with `//`
+| A relative value names no gateway path. `//host` is a scheme-relative URL: the login path and the
+  `step_up_url` built from the step-up path would send a browser to another host.
+
+| A query (`?`) or a fragment (`#`)
+| The canonical request path carries neither, so the endpoint is unreachable. The step-up path has a
+  second reason: `step_up_url` appends `?returnUrl=`, which a configured query would swallow and a
+  configured fragment would keep from being sent.
+
+| A backslash, a control character or whitespace
+| A browser reads `/\host` and `/<TAB>/host` as `//host`.
+
+| A `//` inside the path, or a dot segment
+| The canonical request path has neither, so the configured spelling never equals it. This is the
+  canonical-path review `portal.path` is held to, reused.
+
+| A matrix parameter (`;`)
+| The canonical-path guard refuses every request whose raw path carries a `;`. A request for the
+  configured URL is answered `400`.
+
+| A percent-encoded character (`%`)
+| The edge decodes the request path once before it matches. It refuses a second encoding layer, so no
+  request yields the configured string.
+|===
+
+The shape refusal echoes the value through `RuleSupport.renderForMessage`, so a value cannot forge a
+boot log line. The canonical-form refusal is fixed text and echoes nothing. Every refusal joins the
+shared list; the rule never fails fast.
+
+*The client JWKS path* is held to the canonical form, declared or defaulted to `/bff/jwks`. The boot
+also refuses it when another reserved endpoint resolves to the same path. The registry keeps the
+first registration and registers the client JWKS path last, so the key set would silently disappear.
+
+*No two reserved endpoints share a path (`validateReservedPathsDistinct`).* The registry keeps the
+first registration for a path and drops every later one without a diagnostic. A logout path equal to
+the callback path would never end a session; a step-up path equal to the login path would never widen
+one. The boot refuses such a collision on the pointer of the key that would lose, naming both keys in
+fixed text. A collision the client JWKS path loses is reported by the client JWKS rule alone, so one
+collision is reported once.
+
+*No prefix is required.* The samples place every reserved path under `/bff/`, and the client JWKS path
+defaults to `/bff/jwks`. The boot checks no prefix. Any canonical gateway path works, so an operator
+can still move a reserved path out of a namespace that needs to be proxied.
+
+== Alternatives rejected
+
+*Canonicalise a non-canonical reserved path at boot instead of refusing it.* The gateway would register
+the canonical form of the configured value. Rejected because the operator wrote the configured
+spelling into links and into the IdP's registration. A rewritten path serves a URL nobody configured,
+and the configured URL still reaches nothing.
+
+*Match reserved paths on the raw request path.* The configured spelling would then match as written.
+Rejected because the reserved paths and the route table would judge two representations of one
+request. A request that spells a reserved path differently would pass the reserved check and reach the
+route table, the desync of link:../security-threat-model.adoc#gw-01[GW-01].
+
+*Accept a non-canonical reserved path with a boot WARN.* Rejected because the gateway would serve a
+broken endpoint. For the client JWKS path in key mode every login fails, and no request-time
+diagnostic names the cause. A WARN does not stop the boot from serving that state.
+
+*Require a fixed `/bff/` prefix.* It would keep reserved paths away from most proxied namespaces.
+Rejected because ADR-0018 decision (i) lets an operator move a reserved path out of a namespace that
+needs to be proxied. The suffix would still need every refusal above.
+
+== Consequences
+
+*Positive.*
+
+* A reserved endpoint the boot admits is reachable by a request that spells its configured URL.
+* A reserved endpoint never disappears silently behind another one that claims the same path.
+* A malformed value cannot forge a boot log line, because only the shape refusal echoes it, escaped.
+
+*Negative.*
+
+* Every reserved path must be declared in canonical form: the user-info, login, step-up, logout,
+  back-channel logout and client JWKS paths, and the paths `oidc.redirect_uri` and
+  `oidc.logout.post_logout_redirect_uri` register. A value with a matrix parameter or a dot segment
+  stops the boot, and so does a percent-encoded character in a path-valued key, even where some other
+  system spells the URL that way. Two keys naming one path stop the boot too.
+
+== Links
+
+* link:0018-BFF_session_mode_is_one_SessionBinding_seam_behind_a_fixed_reserved-path_and_CSRF_model.adoc#reserved-paths[ADR-0018 -- Reserved paths resolve before the route table] -- the exact match ahead of the route table that this record's refusals keep reachable.
+* link:0071-Boot_validation_rules_live_in_concern_classes_on_the_ValidationRule_seam_and_ConfigValidator_runs_one_ordered_list.adoc[ADR-0071 -- Boot validation concern classes] -- where `ReservedPathRules` lives and how its refusals join the one ordered rule list.
+* link:0058-The_BFF_pushes_every_authorization_request_and_binds_its_tokens_with_DPoP_and_authenticates_with_private_key_jwt_unless_a_client_secret_is_configured.adoc[ADR-0058 -- Pushed requests, DPoP and client authentication] -- the client JWKS path whose default and collision this record refuses.
+* link:../security-threat-model.adoc#gw-01[GW-01] -- the desync that rules out matching on the raw request path.
+* link:../configuration/authentication-and-oidc.adoc#_oidc[Configuration Reference -- `oidc`] -- the reserved-path keys.
+* `ReservedPathRules` and `ReservedPathRulesTest` -- the boot refusals and their tests.

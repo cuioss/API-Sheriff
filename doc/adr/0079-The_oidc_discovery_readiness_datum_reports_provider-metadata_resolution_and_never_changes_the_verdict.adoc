@@ -6,7 +6,7 @@
 :source-highlighter: highlight.js
 
 // adr-metadata
-// summary: On a gateway with an active BFF runtime, GatewayReadinessCheck reads the non-fetching state of the runtime's one engine CachingDiscoveryResolver through the gateway-owned DiscoveryState view BffRuntimeProducer publishes, and attaches oidc_discovery (not-attempted, resolved or failed) as a datum on UP and on DOWN alike. The datum never changes the readiness verdict. JWKS key-set readiness is the separate signal that does change it.
+// summary: On a gateway with an active BFF runtime, GatewayReadinessCheck reads the non-fetching state of the runtime's one engine CachingDiscoveryResolver through the gateway-owned DiscoveryState view BffRuntimeProducer publishes, and attaches oidc_discovery (not-attempted, resolved or failed, the last also when the state could not be read) as a datum on UP and on DOWN alike. The datum never changes the readiness verdict. JWKS key-set readiness is the separate signal that does change it.
 // tags: readiness, health-checks, oidc, discovery, bff, observability
 // affects: api-sheriff
 // supersedes:
@@ -52,7 +52,12 @@ The mechanism has three parts:
 * *A closed vocabulary.* `oidc_discovery` is one of three fixed tokens. The probe maps the engine
   states `NOT_ATTEMPTED`, `RESOLVED` and `FAILED` to `not-attempted` (no engine use has asked for the
   metadata yet), `resolved` and `failed`. The datum text is unchanged by the switch to the engine
-  resolver. The datum names no issuer, no URL and no cause. The probe reads the state only and never
+  resolver. `failed` also covers a state that could not be read at all: resolving the view builds the
+  runtime's back channel on first use, and a refused back-channel posture throws there on every call.
+  The probe catches that read failure, reports `failed` and logs the cause at `DEBUG` only, so the
+  exception never escapes the probe and never turns the verdict `DOWN`. A resolver that cannot be read
+  is one every engine leg fails to resolve through, so logins fail exactly as after a failed
+  resolution. The datum names no issuer, no URL and no cause. The probe reads the state only and never
   the status's last-failure cause or last-success instant; the view it reads through exposes nothing
   else. The engine's own failure logging carries the cause.
 
@@ -74,7 +79,7 @@ at least 30 seconds. The values are fixed constants of `BffRuntimeProducer`, not
 no jitter is applied. ADR-0084 records that decision.
 
 The datum keeps its meaning under the cache. `resolved` says the most recent refresh produced a
-document, `failed` that it threw. A `failed` datum inside the grace period does not mean logins fail:
+document, `failed` that it threw or that the state could not be read. A `failed` datum inside the grace period does not mean logins fail:
 the stale document is still served.
 
 === The boundary with JWKS readiness
