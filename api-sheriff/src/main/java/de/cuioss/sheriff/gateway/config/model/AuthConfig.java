@@ -72,10 +72,10 @@ import org.jspecify.annotations.Nullable;
  */
 @Builder
 public record AuthConfig(
-        Require require,
-        @Nullable Boolean tokenRelay,
-        @Nullable Boolean sessionFallback,
-        @Nullable Boolean upstreamStepUp) {
+Require require,
+@Nullable Boolean tokenRelay,
+@Nullable Boolean sessionFallback,
+@Nullable Boolean upstreamStepUp) {
 
     /**
      * Canonical constructor requiring {@code require}.
