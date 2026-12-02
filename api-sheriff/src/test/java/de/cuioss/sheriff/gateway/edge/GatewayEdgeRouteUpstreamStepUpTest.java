@@ -416,6 +416,9 @@ class GatewayEdgeRouteUpstreamStepUpTest {
                 () -> assertEquals(1, refreshCalls.size(), "the decision reached the refresh seam that threw"));
         Awaits.until(() -> releasedExchanges.contains(1), "the challenged response's upstream exchange to be released",
                 Awaits.TEARDOWN_CEILING_SECONDS);
+        assertTrue(releasedExchanges.contains(1),
+                "the challenged response's upstream exchange (the first and only one) was released: "
+                        + releasedExchanges);
     }
 
     /**
