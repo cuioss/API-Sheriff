@@ -96,6 +96,7 @@ import de.cuioss.sheriff.token.client.flow.AuthorizationCodeFlow;
 import de.cuioss.sheriff.token.client.flow.IssValidator;
 import de.cuioss.sheriff.token.client.flow.RefreshFlow;
 import de.cuioss.sheriff.token.client.flow.StepUpChallengeParser.StepUpChallenge;
+import de.cuioss.sheriff.token.client.flow.StepUpResultVerifier;
 import de.cuioss.sheriff.token.client.flow.TokenEndpointClient;
 import de.cuioss.sheriff.token.client.lifecycle.RevocationClient;
 import de.cuioss.sheriff.token.client.logout.EndSessionFlow;
@@ -727,8 +728,13 @@ public class BffRuntimeProducer {
         // callback of an OPENER widening alike. It holds its nonce generator per instance and is built
         // here, at run time, so the native image needs no run-time initialisation entry for it.
         StepUpCompletionPage completionPage = new StepUpCompletionPage(gatewayOrigin);
+        // The callback of an RFC 9470 step-up re-drive verifies the new ID token against the acr_values /
+        // max_age recorded on its pending record through the engine's own result check before anything is
+        // merged; the gateway hand-rolls no acr or auth_time comparison for it. It judges max_age on the
+        // runtime clock with no added skew, as the local already-satisfied check does.
+        StepUpResultVerifier stepUpResultVerifier = new StepUpResultVerifier(clock, Duration.ZERO);
         CallbackEndpoint callbackEndpoint = new CallbackEndpoint(codeExchange, pendingStore, bindingCookieCodec,
-                sessionBinding, sessionTtl, sessionWidening, completionPage);
+                sessionBinding, sessionTtl, sessionWidening, completionPage, stepUpResultVerifier);
 
         // D7/D9 transparent refresh — near-expiry decision + engine RefreshFlow, session persistence.
         // Assembled ONLY when refresh.enabled: with the switch off no coordinator exists and the

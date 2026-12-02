@@ -62,6 +62,7 @@ import de.cuioss.sheriff.gateway.pipeline.PipelineRequest;
 import de.cuioss.sheriff.gateway.routing.Route;
 import de.cuioss.sheriff.token.client.flow.AuthorizationCodeFlow;
 import de.cuioss.sheriff.token.client.flow.FlowContext;
+import de.cuioss.sheriff.token.client.flow.StepUpResultVerifier;
 import de.cuioss.sheriff.token.client.token.IdTokenValidationBridge;
 import de.cuioss.sheriff.token.client.token.RotationResult;
 import de.cuioss.sheriff.token.validation.TokenValidator;
@@ -291,7 +292,8 @@ class SessionScopeTruthfulnessFlowTest {
         String bindingCookie = cookiePair(navigation.responseSetCookies().getLast());
         String state = wideningCalls.getLast().context().state();
         CallbackEndpoint callback = new CallbackEndpoint((context, params) -> authorizationGrant(grantScope),
-                pendingStore, bindingCodec, binding, SESSION_TTL, sessionWidening, new StepUpCompletionPage(ORIGIN));
+                pendingStore, bindingCodec, binding, SESSION_TTL, sessionWidening, new StepUpCompletionPage(ORIGIN),
+                new StepUpResultVerifier(CLOCK, Duration.ZERO));
         CallbackOutcome outcome = callback.handle("code=widening-code&state=" + state,
                 bindingCookie + "; " + sessionCookie, "192.0.2.10", NOW);
         // A merged widening re-issues the session cookie value; the browser holds the returned one from

@@ -710,8 +710,13 @@ class StepUpEndpointTest {
                             stepUpInitiations.getFirst().getMaxAge().map(String::valueOf)),
                     () -> assertTrue(seamCalls.isEmpty(), "an authentication context is never a scope widening"),
                     () -> assertEquals(new Widening(sub, Widening.Attempt.INTERACTIVE, Widening.Landing.OPENER,
-                                    Widening.Purpose.AUTHENTICATION), pending.widening(),
-                            "the callback merges into the live session and answers the completion page"));
+                                    Widening.Purpose.AUTHENTICATION, stepUpInitiations.getFirst()), pending.widening(),
+                            "the callback merges into the live session and answers the completion page"),
+                    () -> assertEquals(Optional.of("urn:example:gold"),
+                            pending.widening().stepUpDemand().getAcrValues(),
+                            "the demanded acr_values are recorded for the callback's result check"),
+                    () -> assertEquals(Optional.of(300), pending.widening().stepUpDemand().getMaxAge(),
+                            "the demanded max_age is recorded for the callback's result check"));
         }
 
         @Test

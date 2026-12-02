@@ -62,12 +62,16 @@ import org.jspecify.annotations.Nullable;
  *       coordinator persists its transaction as a single-use <em>widening</em>
  *       {@link PendingAuthorizationRecord} of purpose
  *       {@link PendingAuthorizationRecord.Widening.Purpose#AUTHENTICATION} that names the live
- *       session's {@code sub} and the {@link PendingAuthorizationRecord.Widening.Landing#OPENER}
- *       landing, mints the browser-binding cookie, and
+ *       session's {@code sub}, the {@link PendingAuthorizationRecord.Widening.Landing#OPENER}
+ *       landing and the challenge itself as the
+ *       {@linkplain PendingAuthorizationRecord.Widening#stepUpDemand() demanded authentication}, mints
+ *       the browser-binding cookie, and
  *       {@linkplain StepUpOutcome#reDrive(String, List) re-drives} the browser through the auth-code
- *       flow. The callback therefore merges the stronger authentication into the live session — same
- *       session id, the subject re-checked, the new {@code acr} and {@code auth_time} taken — instead
- *       of minting a new session, and answers the completion page instead of redirecting. The record
+ *       flow. The callback first verifies the new ID token against that recorded demand through the
+ *       engine's {@code StepUpResultVerifier} and refuses a result that does not satisfy it; a satisfying
+ *       result is merged into the live session — same session id, the subject re-checked, the new
+ *       {@code acr} and {@code auth_time} taken — instead of minting a new session, and the callback
+ *       answers the completion page instead of redirecting. The record
  *       is issued for the {@link PendingAuthorizationRecord.Widening.Attempt#INTERACTIVE interactive}
  *       attempt: the step-up request carries no {@code prompt=none}, so a refusal is terminal and no
  *       further attempt is owed.</li>
@@ -209,11 +213,12 @@ public final class StepUpCoordinator {
         // The step-up request is built from the static base configuration, so the scope set it asked
         // for is stepUpScopes (accepted by ADR-0086), never the session's active set. The record is a
         // widening of the live session: the callback merges into it, checks the subject, and answers
-        // the completion page, so the default return URL is recorded and never redirected to.
+        // the completion page, so the default return URL is recorded and never redirected to. The challenge
+        // itself is recorded as the demand the callback verifies the new ID token against before merging.
         PendingAuthorizationRecord.Widening widening = new PendingAuthorizationRecord.Widening(session.sub(),
                 PendingAuthorizationRecord.Widening.Attempt.INTERACTIVE,
                 PendingAuthorizationRecord.Widening.Landing.OPENER,
-                PendingAuthorizationRecord.Widening.Purpose.AUTHENTICATION);
+                PendingAuthorizationRecord.Widening.Purpose.AUTHENTICATION, challenge);
         PendingAuthorizationRecord pending = PendingAuthorizationRecord.createWidening(request.context(),
                 defaultReturnUrl, stepUpScopes, widening, quotaKey, now);
         // The record's TTL runs from now; the store purges at a reading taken after the push returned, so

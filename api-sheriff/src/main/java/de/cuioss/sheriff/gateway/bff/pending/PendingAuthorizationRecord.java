@@ -26,6 +26,7 @@ import java.util.Set;
 
 import de.cuioss.sheriff.gateway.http.LocationPathReview;
 import de.cuioss.sheriff.token.client.flow.FlowContext;
+import de.cuioss.sheriff.token.client.flow.StepUpChallengeParser.StepUpChallenge;
 import lombok.Builder;
 import org.jspecify.annotations.Nullable;
 
@@ -341,27 +342,64 @@ String quotaKey,
     /**
      * The marker that turns a pending record into a live-session widening: the identity the callback
      * must merge into, the attempt the authorization request was issued for, the landing the callback
-     * answers with, and the purpose the request was started for.
+     * answers with, the purpose the request was started for and — for an RFC 9470 step-up only — the
+     * authentication the upstream demanded.
+     * <p>
+     * <strong>The recorded demand.</strong> A widening of purpose {@link Purpose#AUTHENTICATION} carries
+     * the {@code acr_values} and {@code max_age} of the challenge it was started for, as the engine's
+     * {@link StepUpChallenge}. The callback hands that demand and the <em>new</em> ID token to the
+     * engine's {@code StepUpResultVerifier} before anything is merged, so a grant that does not satisfy
+     * the challenge — an {@code acr} outside the demanded values, an {@code auth_time} older than the
+     * demanded {@code max_age} — is refused instead of being written into the live session. A scope
+     * widening demands no authentication and carries none. The pairing is enforced here: a step-up
+     * without a demand would merge unverified, and a scope widening with one would carry a check nothing
+     * reads.
      *
-     * @param sub     the live session's subject; the callback refuses a grant for any other subject
-     * @param attempt the attempt this authorization request was issued for
-     * @param landing what the callback answers once the grant is merged or refused
-     * @param purpose why the live session is sent to the identity provider
+     * @param sub          the live session's subject; the callback refuses a grant for any other subject
+     * @param attempt      the attempt this authorization request was issued for
+     * @param landing      what the callback answers once the grant is merged or refused
+     * @param purpose      why the live session is sent to the identity provider
+     * @param stepUpDemand the {@code acr_values} / {@code max_age} the RFC 9470 challenge demanded: present
+     *                     exactly when {@code purpose} is {@link Purpose#AUTHENTICATION}, {@code null} for
+     *                     a {@link Purpose#SCOPE} widening
      * @author API Sheriff Team
      * @since 1.0
      */
-    public record Widening(String sub, Attempt attempt, Landing landing, Purpose purpose) {
+    // cui-rewrite:disable AnnotationNewlineFormat
+    public record Widening(String sub, Attempt attempt, Landing landing, Purpose purpose,
+    @Nullable StepUpChallenge stepUpDemand) {
 
         /**
-         * Canonical constructor rejecting an absent component.
+         * Canonical constructor rejecting an absent mandatory component and a demand that does not match
+         * the purpose.
          *
-         * @throws NullPointerException when a component is {@code null}
+         * @throws NullPointerException     when {@code sub}, {@code attempt}, {@code landing} or
+         *                                  {@code purpose} is {@code null}
+         * @throws IllegalArgumentException when a {@link Purpose#AUTHENTICATION} widening carries no
+         *                                  {@code stepUpDemand}, or a {@link Purpose#SCOPE} widening
+         *                                  carries one
          */
         public Widening {
             Objects.requireNonNull(sub, "sub");
             Objects.requireNonNull(attempt, "attempt");
             Objects.requireNonNull(landing, "landing");
             Objects.requireNonNull(purpose, "purpose");
+            if ((purpose == Purpose.AUTHENTICATION) != (stepUpDemand != null)) {
+                throw new IllegalArgumentException(
+                        "a step-up widening carries the demanded authentication and a scope widening carries none");
+            }
+        }
+
+        /**
+         * The same widening for another attempt: subject, landing, purpose and demand are carried over, so
+         * the interactive re-drive of a silent attempt is verified against the demand the silent attempt was
+         * issued for.
+         *
+         * @param next the attempt of the new authorization request
+         * @return a widening identical to this one but for its attempt
+         */
+        public Widening withAttempt(Attempt next) {
+            return new Widening(sub, next, landing, purpose, stepUpDemand);
         }
 
         /**
@@ -398,8 +436,10 @@ String quotaKey,
             SCOPE,
 
             /**
-             * An RFC 9470 step-up: a stronger or fresher authentication of the same subject. The merge
-             * additionally takes the new ID token's {@code auth_time}.
+             * An RFC 9470 step-up: a stronger or fresher authentication of the same subject. The widening
+             * carries the demanded authentication ({@link Widening#stepUpDemand()}), the new ID token must
+             * satisfy it before anything is merged, and the merge additionally takes the new ID token's
+             * {@code auth_time}.
              */
             AUTHENTICATION
         }

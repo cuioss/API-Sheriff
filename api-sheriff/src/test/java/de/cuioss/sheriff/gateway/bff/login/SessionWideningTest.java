@@ -49,6 +49,7 @@ import de.cuioss.sheriff.token.client.discovery.ProviderMetadata;
 import de.cuioss.sheriff.token.client.flow.AuthorizationCodeFlow;
 import de.cuioss.sheriff.token.client.flow.FlowContext;
 import de.cuioss.sheriff.token.client.flow.RefreshFlow;
+import de.cuioss.sheriff.token.client.flow.StepUpChallengeParser.StepUpChallenge;
 import de.cuioss.sheriff.token.client.flow.TokenEndpointClient;
 import de.cuioss.sheriff.token.client.token.IdTokenValidationBridge;
 import de.cuioss.sheriff.token.client.token.TokenValidationBridge;
@@ -156,7 +157,7 @@ class SessionWideningTest {
 
     /** The marker of a silent scope widening of the live session, landing on a navigation. */
     private Widening silentWidening() {
-        return new Widening(live.sub(), Widening.Attempt.SILENT, NAVIGATION, Widening.Purpose.SCOPE);
+        return new Widening(live.sub(), Widening.Attempt.SILENT, NAVIGATION, Widening.Purpose.SCOPE, null);
     }
 
     private PendingAuthorizationRecord consumeBoundRecord(LoginRedirect result) {
@@ -417,11 +418,12 @@ class SessionWideningTest {
         }
 
         @Test
-        @DisplayName("Should carry the purpose of the silent record into the interactive re-drive")
+        @DisplayName("Should carry the purpose and the step-up demand of the silent record into the interactive re-drive")
         void shouldCarryPurposeThroughRedrive() {
+            StepUpChallenge demand = new StepUpChallenge("urn:example:gold", 120);
             PendingAuthorizationRecord silent = PendingAuthorizationRecord.createWidening(flowContext, "/orders",
                     NEEDED, new Widening(live.sub(), Widening.Attempt.SILENT, Widening.Landing.OPENER,
-                            Widening.Purpose.AUTHENTICATION),
+                            Widening.Purpose.AUTHENTICATION, demand),
                     QUOTA_KEY, T0);
 
             PendingAuthorizationRecord interactive = consumeBoundRecord(
@@ -430,6 +432,17 @@ class SessionWideningTest {
             assertEquals(Widening.Purpose.AUTHENTICATION, interactive.widening().purpose(),
                     "the re-drive never turns an RFC 9470 step-up into a scope widening");
             assertEquals(Widening.Landing.OPENER, interactive.widening().landing());
+            assertEquals(demand, interactive.widening().stepUpDemand(),
+                    "the interactive attempt is verified against the demand the silent attempt was issued for");
+        }
+
+        @Test
+        @DisplayName("Should record no step-up demand on a scope widening")
+        void shouldRecordNoDemandOnAScopeWidening() {
+            PendingAuthorizationRecord silent = consumeBoundRecord(widening.initiate(live, null, NEEDED,
+                    Widening.Landing.OPENER, null, QUOTA_KEY, T0));
+
+            assertNull(silent.widening().stepUpDemand(), "a scope widening demands no authentication");
         }
     }
 
@@ -477,7 +490,8 @@ class SessionWideningTest {
         @DisplayName("Should refuse to re-drive an interactive record — the interactive attempt is the last")
         void shouldRefuseToRedriveInteractive() {
             PendingAuthorizationRecord interactive = PendingAuthorizationRecord.createWidening(flowContext, "/orders",
-                    NEEDED, new Widening(live.sub(), Widening.Attempt.INTERACTIVE, NAVIGATION, Widening.Purpose.SCOPE),
+                    NEEDED, new Widening(live.sub(), Widening.Attempt.INTERACTIVE, NAVIGATION, Widening.Purpose.SCOPE,
+                            null),
                     QUOTA_KEY, T0);
 
             assertThrows(IllegalArgumentException.class,

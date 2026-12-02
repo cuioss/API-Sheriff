@@ -4934,6 +4934,15 @@ streamed proxy (<<gw-02>>). Clickjacking and cross-site framing of an authentica
   precedes the pending record. Only a saturated pending store (`503`), a callback without a live
   record (`403`, or `400` for a missing or repeated `state` or `code`) and a failed session write (`500`)
   answer a bare status and post nothing.
+* *The step-up result is verified before it is merged.* The `acr` step-up's pending record carries
+  the `acr_values` and `max_age` the challenge demanded, and the callback hands that demand and the
+  *new* ID token to the token engine's `StepUpResultVerifier` before anything is merged. An identity
+  provider that answers the elevated request with a weaker authentication -- an `acr` outside the
+  demanded values, or none -- or a staler one -- an `auth_time` missing or older than `max_age` -- is
+  refused like every other step-up refusal: the page reports `refused`, nothing is written, and
+  `ApiSheriff-131` records the closed reason `step-up-not-satisfied`. The check reads the new token
+  only, never the session's kept `acr`, so a step-up cannot upgrade a session on the strength of an
+  authentication it did not perform.
 * *Merge into the live session only.* Both the scope and the `acr` step-up merge after the subject
   check of <<bff-17>>; a refused step-up, at any stage, leaves the session byte-identical. A refresh
   the identity provider refuses on the replay leg is a refresh failure, not a step-up refusal: it is
@@ -4975,7 +4984,9 @@ the active and granted sets are equal after login and after a widening, so the i
 cannot produce it. The proof, the session requirement and the parameter checks of the step-up start
 (`StepUpEndpointTest`, `CsrfDefenceTest`), the page's headers and nonce (`StepUpCompletionPageTest`),
 the merge and every callback refusal on the opener landing -- a refused interactive re-drive push
-included, beside the saturated store that stays `503` -- (`CallbackEndpointTest`) and the
+and a step-up result whose new ID token carries a non-satisfying `acr` or a stale `auth_time`
+included, beside the saturated store that stays `503` -- (`CallbackEndpointTest`; the step-up result
+refusal also through the edge, `GatewayEdgeRouteBffWiringTest`) and the
 pending-store count (`PendingAuthorizationStoreTest`) are unit-level. Against the native image and
 Keycloak, `BffUpstreamStepUpIT` asserts a scope outside the grant answered with `step_up_url`, the
 `prompt=none` step-up completing in the page with matching header and script nonces and the retried

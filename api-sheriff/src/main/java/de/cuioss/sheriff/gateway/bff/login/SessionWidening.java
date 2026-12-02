@@ -74,7 +74,8 @@ import org.jspecify.annotations.Nullable;
  * <p>
  * <strong>What the pending record carries.</strong> The record is a widening record
  * ({@link PendingAuthorizationRecord#createWidening}) of purpose
- * {@link Widening.Purpose#SCOPE}: it names the live session's {@code sub}, so the callback can refuse a
+ * {@link Widening.Purpose#SCOPE}, which carries no step-up demand: it names the live session's
+ * {@code sub}, so the callback can refuse a
  * grant for any other identity and merge into the live session instead of minting a new one; it names
  * the attempt, so the callback knows whether one interactive re-drive is still owed; and it names the
  * landing — {@link Widening.Landing#NAVIGATION} for a navigation to a session route, which the callback
@@ -169,7 +170,8 @@ public final class SessionWidening {
         requested.addAll(neededScopes);
         String validatedReturnUrl = returnUrl != null && PendingAuthorizationRecord.sameOrigin(returnUrl, gatewayOrigin)
                 ? returnUrl : defaultReturnUrl;
-        Widening widening = new Widening(live.sub(), Widening.Attempt.SILENT, landing, Widening.Purpose.SCOPE);
+        // A scope widening demands no authentication, so it carries no step-up demand.
+        Widening widening = new Widening(live.sub(), Widening.Attempt.SILENT, landing, Widening.Purpose.SCOPE, null);
         return redirect(widening, validatedReturnUrl, requested,
                 bindingCookieCodec.freeSlot(cookieHeader), quotaKey, now);
     }
@@ -177,8 +179,8 @@ public final class SessionWidening {
     /**
      * Re-drives the single interactive attempt a silent widening is owed when the IdP answered that
      * interaction is needed. The interactive request carries the same return URL and scope set as the
-     * silent one, and the same subject, landing and purpose — a widening started from the step-up
-     * endpoint still answers the completion page after its interactive attempt.
+     * silent one, and the same subject, landing, purpose and step-up demand — a widening started from the
+     * step-up endpoint still answers the completion page after its interactive attempt.
      *
      * @param silent      the consumed pending record of the silent attempt; must be a widening record
      *                    whose attempt is {@link Widening.Attempt#SILENT}
@@ -206,9 +208,10 @@ public final class SessionWidening {
         if (widening == null || widening.attempt() != Widening.Attempt.SILENT) {
             throw new IllegalArgumentException("only a silent widening attempt is re-driven interactively");
         }
-        // The return URL on the record was same-origin-validated when the silent attempt was issued.
-        Widening interactive = new Widening(widening.sub(), Widening.Attempt.INTERACTIVE, widening.landing(),
-                widening.purpose());
+        // The return URL on the record was same-origin-validated when the silent attempt was issued. The
+        // interactive attempt carries everything else over, the step-up demand included, so its callback
+        // is verified against the same demand as the silent attempt's would have been.
+        Widening interactive = widening.withAttempt(Widening.Attempt.INTERACTIVE);
         return redirect(interactive, silent.returnUrl(), silent.requestedScopes(), bindingSlot, quotaKey, now);
     }
 

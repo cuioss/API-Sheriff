@@ -249,8 +249,11 @@ public final class BffLogMessages {
 
         /**
          * A session widening was refused and its grant was not merged into a session. The refusal
-         * is terminal. The template carries only a bounded reason token — never the raw IdP error
-         * description, a token, the session id or the subject. The reason tokens are defined by
+         * is terminal. An RFC 9470 step-up is a widening of the live session too, so a step-up result
+         * that does not satisfy the demanded authentication is recorded here as well, under its own
+         * reason. The template carries only a bounded reason token — never the raw IdP error
+         * description, the engine verifier's message, a token, a claim value, the session id or the
+         * subject. The reason tokens are defined by
          * {@code de.cuioss.sheriff.gateway.bff.reserved.CallbackEndpoint} and described in the
          * {@code ApiSheriff-131} entry of {@code doc/LogMessages.adoc}.
          */
