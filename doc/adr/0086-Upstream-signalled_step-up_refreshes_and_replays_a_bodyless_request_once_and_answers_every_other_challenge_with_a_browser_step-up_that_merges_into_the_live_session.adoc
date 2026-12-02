@@ -85,7 +85,17 @@ scope the route needs (`neededScopes`): it is then sent to the upstream once mor
 method, URI and forwarded headers and only `Authorization` changed, emitting the refresh's
 `Set-Cookie`. A refresh that obtains less -- a processed refresh may narrow the active set -- is
 answered with the browser leg, still emitting the refresh's `Set-Cookie`, so no request is replayed
-with a token short of what the route needs.
+with a token short of what the route needs. Only cookie mode has such a `Set-Cookie`: there the
+session's tokens travel in the cookie. In server mode the refresh writes the session in place under
+the handle the browser already holds, and no cookie is set.
+
+*The leg has one entry state.* A scope inside `S` but outside `A` arises only after a refresh that
+was not scope-driven narrowed `A`. A login and a widening leave `S = A`, and the scope-driven refresh
+removes from `S` exactly what its answer did not return, so it opens no new gap between the two
+sets. A near-expiry refresh, by contrast, requests `A` and leaves `S` as it is: when the identity
+provider answers it with fewer scopes than requested, `A` follows the answer and `S` keeps the
+scopes the provider granted before. Every scope challenge outside that state is either the loop
+guard's terminal answer (the scope is in `A`) or the browser leg (the scope is outside `S`).
 
 The answer to that one replay is never refreshed or replayed again. It is relayed as the client's
 response only when it carries no challenge; a scope challenge the replayed token already carries is
@@ -294,17 +304,28 @@ opt-in per route. They share the step-up path and the scope-driven refresh leg a
   carries the earlier cookie value, and merges into the new session only when it carries the new one
   and the same user signed in. The login completes in either order. The cookie re-issue is the BFF-21
   control and is kept; the limit is documented for application authors.
-* *The refresh-first replay for a scope inside a narrowed active set is proven at unit level only.*
+* *The refresh-first replay is proven against a scripted identity provider, not against Keycloak.*
+  Its entry state needs a near-expiry refresh answered with fewer scopes than requested, and Keycloak
+  cannot be made to answer a refresh that way: against the integration realm `S = A` after a login
+  and after a widening, so a scope inside `S` is always inside `A` there. `BffUpstreamStepUpReplayIT`
+  therefore proves the leg end to end, through the native image, against the stub identity provider
+  of `StubIdentityProviderRig` and the challenging upstream of `ChallengingUpstreamRig`: a near-expiry
+  refresh is answered with a narrowed scope, a bodyless `GET` on a key-on route is then challenged for
+  the scope inside `S` but outside `A`, and the suite asserts exactly one refresh grant carrying `A`
+  plus that scope at the stub, exactly two upstream calls -- the challenged one and one replay whose
+  bearer carries the scope -- and the replayed `200` relayed to the client. The same call on a key-off
+  route relays the challenge, and a call after the replay relays the refreshed token without a
+  further grant, which shows the refresh was written to the session. What the stub cannot show is how
+  a real identity provider validates and rotates the refresh token it is sent; the stub checks the
+  DPoP proof's `htu` and `htm` and nothing else of the grant.
   `UpstreamStepUpTest`, `GatewayEdgeRouteUpstreamStepUpTest` and `TokenRefreshCoordinatorTest` prove
-  it with a scripted refresh seam. Against the integration realm the active and granted sets are
-  equal after a login and after a widening, so a scope inside `S` is always inside `A` there, and the
-  integration suite cannot produce the case. `BffUpstreamStepUpIT` proves, against the native image
-  and Keycloak, a scope outside the grant answered with `step_up_url` and completed by the
-  `prompt=none` step-up in a page whose header and script nonces agree, with a successful retry; a
-  scope the realm assigns to no client refused with the session unchanged, the retry still `403` and
-  no further upstream call; the RFC 9470 answer; the same upstream relayed unchanged on a route
-  without the key; and the boot refusals. A stub identity provider that could narrow `A` is not part
-  of the suite.
+  the body rule, the refresh that obtains less and the refresh's `Set-Cookie` lines with a scripted
+  refresh seam. `BffUpstreamStepUpIT` proves, against the native image and
+  Keycloak, a scope outside the grant answered with `step_up_url` and completed by the `prompt=none`
+  step-up in a page whose header and script nonces agree, with a successful retry; a scope the realm
+  assigns to no client refused with the session unchanged, the retry still `403` and no further
+  upstream call; the RFC 9470 answer; the same upstream relayed unchanged on a route without the key;
+  the loop guard's terminal answer; and the boot refusals.
 
 == Alternatives Considered
 

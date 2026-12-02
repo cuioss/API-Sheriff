@@ -44,9 +44,10 @@ import java.util.regex.Pattern;
 import io.restassured.path.json.JsonPath;
 
 /**
- * The upstream of {@code BffUpstreamStepUpIT}: a scripted, request-recording origin that answers a
- * request with an OAuth step-up challenge unless the bearer it is sent already carries what the
- * challenge asks for.
+ * The upstream of {@code BffUpstreamStepUpIT}, and of the upstream step-up variant of
+ * {@link StubIdentityProviderRig} that {@code BffUpstreamStepUpReplayIT} runs: a scripted,
+ * request-recording origin that answers a request with an OAuth step-up challenge unless the bearer it
+ * is sent already carries what the challenge asks for.
  *
  * <h2>What it answers</h2>
  *
@@ -102,8 +103,10 @@ import io.restassured.path.json.JsonPath;
  * {@code target/}, so nothing is registered over the network and nothing a test does changes them.
  * <p>
  * A test-support class: named neither {@code *IT} nor {@code *Test}, so neither Failsafe nor Surefire
- * runs it. One rig at a time — the container name is fixed. The journal is read from the container, so
- * the instance is safe to use from several threads once started.
+ * runs it. One rig at a time — the container name is fixed, so {@code BffUpstreamStepUpIT} and the stub
+ * rig's variant exclude each other by running one after the other in the sequential Failsafe execution.
+ * The journal is read from the container, so the instance is safe to use from several threads once
+ * started.
  *
  * @author API Sheriff Team
  * @since 1.0

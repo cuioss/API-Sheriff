@@ -608,7 +608,9 @@ lie inside what the identity provider already granted the session, and the reque
 named ones. Only when the refreshed session carries the named scopes and every scope the route
 itself needs does it send the same request to the upstream a second time, with only `Authorization`
 changed; a refresh that obtains less is answered with the browser step-up below. The client never
-sees the first answer and always receives the session's new cookie. It receives the second answer
+sees the first answer. In cookie mode it receives the session's new cookie with whatever the
+gateway answers; in server mode the refresh updates the session in place under the cookie the
+browser already holds, so no cookie is set. It receives the second answer
 when that answer carries no challenge; when the upstream challenges again, the gateway answers
 instead -- the terminal `403` described below for scopes the refreshed token already carries, the
 browser step-up for anything else -- and never refreshes or sends the request a third time.
@@ -618,6 +620,18 @@ that way. Every other method -- `POST`, `PUT`, `PATCH`, and `OPTIONS` or `DELETE
 body -- goes to the browser step-up below instead.
 If the refresh fails, the client receives `401` `application/problem+json`, never a login redirect,
 and the request is not sent again.
+
+*When a scope is inside the grant but missing from the token.* That state has one origin. A login
+and a widening leave the session's active and granted sets equal (see <<scopes>>), and the
+scope-driven refresh only takes out of the granted set what the identity provider did not return.
+The two sets drift apart only when a *near-expiry* refresh -- one made because the token was about to
+expire, not for a scope -- is answered with fewer scopes than it asked for: the active set follows
+the answer, and the granted set keeps what the identity provider granted before. Only after such a
+narrowing can an upstream name a scope this refresh-and-resend runs for. Every other scope challenge
+is either one the relayed token already carries -- the terminal `403` below -- or one outside the
+grant -- the browser step-up. The refresh-and-resend is proven end to end against a scripted
+identity provider that narrows a near-expiry refresh; Keycloak cannot be made to answer a refresh with
+fewer scopes than it was asked for, so the Keycloak-backed suite proves the other answers.
 
 *Everything else needs the browser.* A scope outside the grant, a request with a body or of another
 method, a refresh that did not obtain what the route needs, and an RFC 9470 challenge the session
