@@ -41,6 +41,7 @@ import de.cuioss.sheriff.token.commons.error.TokenSheriffException;
 import de.cuioss.sheriff.token.commons.events.SecurityEventCounter;
 import de.cuioss.sheriff.token.commons.transport.JwksType;
 import de.cuioss.sheriff.token.commons.transport.LoaderStatus;
+import de.cuioss.sheriff.token.validation.IssuerConfig;
 import de.cuioss.sheriff.token.validation.TokenValidator;
 import de.cuioss.sheriff.token.validation.domain.claim.ClaimValue;
 import de.cuioss.sheriff.token.validation.domain.token.IdTokenContent;
@@ -396,7 +397,7 @@ class BackchannelLogoutReceiverTest {
         void shouldBoundTheHoldAndEndItWithTheFirstLoad() {
             CompletableFuture<LoaderStatus> firstLoad = new CompletableFuture<>();
             TokenValidator engine = VALIDATORS.register(TokenValidator.builder()
-                    .issuerConfig(de.cuioss.sheriff.token.validation.IssuerConfig.builder()
+                    .issuerConfig(IssuerConfig.builder()
                             .issuerIdentifier(ISSUER)
                             .audienceValidationDisabled(true)
                             .jwksLoader(new FirstLoadPendingLoader(firstLoad))

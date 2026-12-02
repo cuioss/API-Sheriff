@@ -203,6 +203,10 @@ public final class ClosingTokenValidators
     private static void closeAll(List<TokenValidator> validators) {
         @Nullable RuntimeException failure = null;
         for (TokenValidator validator : validators.reversed()) {
+            // A validator's close may fail with any runtime exception, and every other validator of the
+            // scope must still be closed — so the catch is deliberately broad; the first failure is
+            // rethrown below with the rest attached as suppressed.
+            // cui-rewrite:disable InvalidExceptionUsageRecipe
             try {
                 validator.close();
             } catch (RuntimeException e) {

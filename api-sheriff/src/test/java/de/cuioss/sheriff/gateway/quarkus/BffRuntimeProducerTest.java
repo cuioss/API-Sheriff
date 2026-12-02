@@ -425,7 +425,7 @@ class BffRuntimeProducerTest {
             cache.resolve();
 
             assertAll("the time to live the producer hands the engine",
-                    () -> assertEquals(Duration.ofHours(1), BffRuntimeProducer.DISCOVERY_TTL),
+                    () -> assertEquals(BffRuntimeProducer.DISCOVERY_TTL, Duration.ofHours(1)),
                     () -> assertEquals(1, withinTheTimeToLive, "a fresh document is served from the cache"),
                     () -> assertEquals(2, fetches.get(), "a document past its time to live is refreshed on use"));
         }
@@ -450,7 +450,7 @@ class BffRuntimeProducerTest {
             now.set(expired.plus(BffRuntimeProducer.DISCOVERY_GRACE_PERIOD).plusSeconds(1));
 
             assertAll("the grace period the producer hands the engine",
-                    () -> assertEquals(Duration.ofHours(24), BffRuntimeProducer.DISCOVERY_GRACE_PERIOD),
+                    () -> assertEquals(BffRuntimeProducer.DISCOVERY_GRACE_PERIOD, Duration.ofHours(24)),
                     () -> assertEquals(resolved.issuer, insideGrace.issuer,
                             "the last document is still served just inside the grace period"),
                     () -> assertThrows(RuntimeException.class, cache::resolve,

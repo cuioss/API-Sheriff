@@ -1172,7 +1172,7 @@ class TokenValidatorProducerTest {
 
         @Test
         @DisplayName("is declared as the disposer of the @GatewayValidator validator")
-        void isTheDisposerOfTheGatewayValidator() throws NoSuchMethodException {
+        void isTheDisposerOfTheGatewayValidator() throws Exception {
             Method disposer = TokenValidatorProducer.class.getDeclaredMethod("closeGatewayTokenValidator",
                     TokenValidator.class);
 
@@ -1187,7 +1187,7 @@ class TokenValidatorProducerTest {
 
         @Test
         @DisplayName("closes the validator it is handed, which closes the issuer loader the validator holds")
-        void closesTheValidatorAndItsLoader() throws IOException {
+        void closesTheValidatorAndItsLoader() throws Exception {
             Path jwks = Files.writeString(jwksDir.resolve("jwks.json"), InMemoryKeyMaterialHandler.createDefaultJwks());
             CloseTrackingLoader loader = new CloseTrackingLoader(jwks);
             TokenValidator validator = TokenValidator.builder()

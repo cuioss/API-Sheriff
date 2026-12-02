@@ -2795,8 +2795,8 @@ public class GatewayEdgeRouteBffWiringTest {
 
         SessionWidening widening = engineFreeSessionWidening(pendingStore, bindingCodec);
         CallbackEndpoint callback = new CallbackEndpoint((context, params) -> {
-            throw new AssertionError("engine exchange must not be reached");
-        }, pendingStore, bindingCodec, binding, ttl, widening, new StepUpCompletionPage(ORIGIN),
+                    throw new AssertionError("engine exchange must not be reached");
+                }, pendingStore, bindingCodec, binding, ttl, widening, new StepUpCompletionPage(ORIGIN),
                 new StepUpResultVerifier(Clock.systemUTC(), Duration.ZERO));
 
         BackchannelLogoutEndpoint backchannel = new BackchannelLogoutEndpoint(new BackchannelLogoutReceiver(

@@ -936,10 +936,10 @@ class PendingAuthorizationStoreTest {
         @DisplayName("Should reject a step-up without a demand and a scope widening with one")
         void shouldRejectADemandThatDoesNotMatchThePurpose() {
             assertThrows(IllegalArgumentException.class, () -> new Widening(SUBJECT, Widening.Attempt.INTERACTIVE,
-                    Widening.Landing.OPENER, Widening.Purpose.AUTHENTICATION, null),
+                            Widening.Landing.OPENER, Widening.Purpose.AUTHENTICATION, null),
                     "a step-up without a demand would merge its result unverified");
             assertThrows(IllegalArgumentException.class, () -> new Widening(SUBJECT, Widening.Attempt.SILENT,
-                    Widening.Landing.NAVIGATION, Widening.Purpose.SCOPE, DEMAND),
+                            Widening.Landing.NAVIGATION, Widening.Purpose.SCOPE, DEMAND),
                     "a scope widening demands no authentication");
         }
 

@@ -1678,7 +1678,7 @@ class GatewayEdgeRouteTest {
         private CapturingVertx bootWith(@Nullable EgressTlsConfig egressTls,
                 EgressTrustProfileResolver resolver) {
             CapturingVertx capturing = new CapturingVertx(vertx);
-            EdgeFixtures.edge(VALIDATORS, capturing,virtualThreadExecutor)
+            EdgeFixtures.edge(VALIDATORS, capturing, virtualThreadExecutor)
                     .routes(route("h", Protocol.HTTP, Require.NONE), route("g", Protocol.GRPC, Require.NONE))
                     .gatewayConfig(ConfigFixtures.gateway().egressTls(egressTls).build()).egressTrust(resolver)
                     .build();
@@ -2212,7 +2212,7 @@ class GatewayEdgeRouteTest {
     /** Boots a real edge over {@code table} and reports the clients it built doing so. */
     private ClientWiring clientWiringOf(RouteTable table) {
         CapturingVertx capturing = new CapturingVertx(vertx);
-        EdgeFixtures.edge(VALIDATORS, capturing,virtualThreadExecutor).routes(table).gatewayConfig(gatewayConfig).build();
+        EdgeFixtures.edge(VALIDATORS, capturing, virtualThreadExecutor).routes(table).gatewayConfig(gatewayConfig).build();
         return capturing.wiring();
     }
 
