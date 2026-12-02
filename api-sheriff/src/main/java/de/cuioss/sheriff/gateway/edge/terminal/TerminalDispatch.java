@@ -65,7 +65,6 @@ import de.cuioss.sheriff.gateway.routing.Route;
 import de.cuioss.tools.logging.CuiLogger;
 import io.vertx.core.Context;
 import io.vertx.core.Future;
-import io.vertx.core.Handler;
 import io.vertx.core.MultiMap;
 import io.vertx.core.Promise;
 import io.vertx.core.buffer.Buffer;
@@ -248,10 +247,41 @@ public final class TerminalDispatch {
      * {@link BffRuntime#decideReplayedAnswer}, the leg's loop guard, which never refreshes or replays a
      * second time: without a step-up challenge the replayed response is relayed as the client's one
      * response with the refresh's {@code Set-Cookie} lines appended; with one it is discarded the same way
-     * and the guard's problem is answered instead, the refresh's {@code Set-Cookie} lines still carried. A
-     * client that leaves while the replay waits for its upstream head is noticed by the guard's
-     * timeout rather than at once, since the client's request has already been read to its end. Only this
-     * proxy path consults the leg: asset, redirect, gRPC and WebSocket routes never do.
+     * and the guard's problem is answered instead, the refresh's {@code Set-Cookie} lines still carried. Only
+     * this proxy path consults the leg: asset, redirect, gRPC and WebSocket routes never do.
+     * <p>
+     * <strong>A held response is released on every exit but its relay.</strong> The challenged response,
+     * and on the replay path the replayed one, is held paused and unread while the leg decides on it. Every
+     * way that decision ends other than handing that very response to the relay — a replay, an answer
+     * instead, or any failure thrown out of {@link BffRuntime#decideUpstreamAnswer} or
+     * {@link BffRuntime#decideReplayedAnswer} — releases it, so no exit leaves its upstream exchange open.
+     * <p>
+     * <strong>How long the hold lasts.</strong> Nothing of the held response is read while the decision
+     * runs. The decision re-resolves the session and, for a scope challenge to a bodyless request, makes at
+     * most one refresh call to the identity provider; that call is the one wait the hold can span, and it is
+     * bounded by the timeouts of the identity-provider client the refresh is made through, never by the
+     * upstream. A replay releases the challenged response before it is dispatched, so the hold never spans
+     * the replay itself.
+     * <p>
+     * <strong>A client that leaves during the replay ends it at once.</strong> The client's request has
+     * already been read to its end, so the replay is dispatched with the
+     * {@linkplain DispatchStage.InboundBody#replayBody() replay view} of the inbound body: it delivers no
+     * byte, but the client's departure — a reset stream or a closed connection — reaches the replay's
+     * attempt through it, exactly as it reaches a first dispatch. A replay still waiting for a pooled
+     * connection or for its upstream head is then released at once instead of being held until the guard's
+     * timeout, and a client that left before the replay began has no replay request asked for at all. A body
+     * byte that arrives on the stream of the bodyless request during the replay is refused as on a first
+     * dispatch, by the {@linkplain #lateBodyRefusal late body refusal}: the client's stream is reset at once.
+     * That reset is the gateway's own and no departure, so it does not end the replay, whose upstream attempt
+     * is left to the upstream's answer or the guard's fixed per-attempt timeout
+     * ({@link de.cuioss.sheriff.gateway.edge.upstream.UpstreamGuards#UPSTREAM_TIMEOUT_SECONDS}). That bound is
+     * enough: the client has its answer already, the replay's answer can no longer reach it, and the attempt
+     * holds what any upstream attempt holds, for no longer than any upstream attempt may.
+     * <p>
+     * <strong>An answer to a body still arriving retires the connection.</strong> When the leg answers a
+     * challenge to a request whose body has not ended, the request is marked as a body the dispatch could
+     * not finish reading (see {@link #answerInstead}): its HTTP/1.x connection is closed once the answer has
+     * been written.
      *
      * @param ctx     the request
      * @param request the pipeline request, through stage 5
@@ -283,32 +313,17 @@ public final class TerminalDispatch {
                 request.declaredContentLength(), lateBodyRefusal(ctx));
         HttpClientResponse challenged = dispatchUpstream(ctx, route, () -> dispatchStage.dispatch(route,
                 request.method(), uri, forward.headers(), inboundBody(ctx), framing));
-        // The upstream-signalled step-up leg reads the head while nothing of it has reached the client.
-        // A challenged response the leg replays or answers instead is discarded unread: its exchange is reset
-        // on the event loop, like every other release of an upstream response.
-        UpstreamDecision decision = bffRuntime.decideUpstreamAnswer(route, request.admittingSession().orElse(null),
-                request.firstHeader(COOKIE_HEADER).orElse(null), request.mediatedBearer().orElse(null),
-                challenged.statusCode(), challenged.headers().getAll(WWW_AUTHENTICATE_HEADER), framing.bodyless());
-        HttpClientResponse upstream = switch (decision) {
-            case UpstreamDecision.Relay _ -> challenged;
-            case UpstreamDecision.Answer answer -> throw answerInstead(ctx, request, challenged, answer);
-            case UpstreamDecision.Replay replay -> {
-                // The one replay: the same method, URI and forwarded headers with only Authorization
-                // changed, framed bodyless exactly like the first dispatch, with the refresh's Set-Cookie
-                // lines. Its answer is read once more by the loop guard and never replayed again.
-                discardUnread(ctx, challenged);
-                replay.setCookieHeaders().forEach(request::addResponseSetCookie);
-                Map<String, String> replayHeaders = withBearer(forward.headers(), replay.accessToken());
-                HttpClientResponse replayed = dispatchUpstream(ctx, route, () -> dispatchStage.dispatch(route,
-                        request.method(), uri, replayHeaders, new EndedBody(), framing));
-                Optional<UpstreamDecision.Answer> guarded = bffRuntime.decideReplayedAnswer(route, replay,
-                        replayed.statusCode(), replayed.headers().getAll(WWW_AUTHENTICATE_HEADER));
-                if (guarded.isPresent()) {
-                    throw answerInstead(ctx, request, replayed, guarded.get());
-                }
-                yield replayed;
-            }
-        };
+        // The one replay the leg may make: the same method, URI and forwarded headers with only Authorization
+        // changed, framed bodyless exactly like the first dispatch. Its body is the replay view of the inbound
+        // body, which carries the client's departure on to the replay's attempt.
+        Function<String, HttpClientResponse> replayWith = accessToken -> dispatchUpstream(ctx, route,
+                () -> dispatchStage.dispatch(route, request.method(), uri, withBearer(forward.headers(), accessToken),
+                        replayBody(ctx), framing));
+        // The upstream-signalled step-up leg reads the head while nothing of it has reached the client. Every
+        // way the decision ends other than relaying this very response — a replay, an answer instead, or a
+        // failure thrown out of the decision seam — releases it unread.
+        HttpClientResponse upstream = relayedOrReleased(ctx, challenged,
+                () -> decideChallenged(ctx, request, route, framing, challenged, replayWith));
         // The relay mutates the Vert.x HttpServerResponse (status, headers) and subscribes the
         // upstream pipe — all of which are event-loop-bound and NOT safe to touch from this
         // virtual thread. Hop back onto the event loop exactly like every other terminal path
@@ -325,16 +340,90 @@ public final class TerminalDispatch {
     }
 
     /**
-     * Replaces an upstream answer the step-up leg answers instead: the answer is discarded unread, the
-     * decision's own {@code Set-Cookie} lines join the pipeline's, and the decision's problem is returned
-     * for the caller to raise to the edge's error path, which writes the stage headers and the accumulated
-     * {@code Set-Cookie} lines with it.
+     * Decides what becomes of a challenged upstream response through {@link BffRuntime#decideUpstreamAnswer}:
+     * the response itself when it is relayed, the replay's response when the request is replayed, and a
+     * thrown problem when the decision answers instead. The caller releases {@code challenged} on every
+     * outcome but the first.
+     *
+     * @param replayWith dispatches the one replay with the given refreshed access token
+     * @return the response to relay
+     * @throws GatewayException the problem the decision, or the replay's loop guard, answers instead
+     */
+    private HttpClientResponse decideChallenged(RoutingContext ctx, PipelineRequest request, Route route,
+            DispatchStage.BodyFraming framing, HttpClientResponse challenged,
+            Function<String, HttpClientResponse> replayWith) {
+        UpstreamDecision decision = bffRuntime.decideUpstreamAnswer(route, request.admittingSession().orElse(null),
+                request.firstHeader(COOKIE_HEADER).orElse(null), request.mediatedBearer().orElse(null),
+                challenged.statusCode(), challenged.headers().getAll(WWW_AUTHENTICATE_HEADER), framing.bodyless());
+        return switch (decision) {
+            case UpstreamDecision.Relay _ -> challenged;
+            case UpstreamDecision.Answer answer -> throw answerInstead(ctx, request, framing, answer);
+            case UpstreamDecision.Replay replay -> {
+                // Released before the replay is dispatched, so its upstream exchange is not held through the
+                // replay; the release the caller makes afterwards finds it already reset.
+                discardUnread(ctx, challenged);
+                replay.setCookieHeaders().forEach(request::addResponseSetCookie);
+                HttpClientResponse replayed = replayWith.apply(replay.accessToken());
+                // The loop guard reads the replay's answer once and never replays again; its answer is
+                // released on every outcome but its relay, exactly like the first one.
+                yield relayedOrReleased(ctx, replayed, () -> {
+                    Optional<UpstreamDecision.Answer> guarded = bffRuntime.decideReplayedAnswer(route, replay,
+                            replayed.statusCode(), replayed.headers().getAll(WWW_AUTHENTICATE_HEADER));
+                    if (guarded.isPresent()) {
+                        throw answerInstead(ctx, request, framing, guarded.get());
+                    }
+                    return replayed;
+                });
+            }
+        };
+    }
+
+    /**
+     * Runs a decision over an upstream response that is held unread and releases that response on every
+     * exit of the decision except the one that returns it for relay — a different response returned, a
+     * problem thrown, or any other failure the decision seam throws. Only a response handed on to the
+     * relay is left to it; the release is the one {@link #discardUnread} makes, and releasing a response
+     * twice is harmless.
+     *
+     * @param held     the upstream response held paused and unread while the decision runs
+     * @param decision decides the response to relay
+     * @return the response to relay
+     */
+    private static HttpClientResponse relayedOrReleased(RoutingContext ctx, HttpClientResponse held,
+            Supplier<HttpClientResponse> decision) {
+        @Nullable HttpClientResponse relayed = null;
+        try {
+            relayed = decision.get();
+            return relayed;
+        } finally {
+            if (relayed != held) {
+                discardUnread(ctx, held);
+            }
+        }
+    }
+
+    /**
+     * Replaces an upstream answer the step-up leg answers instead: the decision's own {@code Set-Cookie}
+     * lines join the pipeline's, and the decision's problem is returned for the caller to raise to the
+     * edge's error path, which writes the stage headers and the accumulated {@code Set-Cookie} lines with
+     * it. The answer itself is released by {@link #relayedOrReleased}.
+     * <p>
+     * <strong>A request body still arriving retires its connection.</strong> An upstream may challenge a
+     * request before it has read the whole body. Releasing its answer resets the upstream request, so the
+     * rest of the body is never read, and on HTTP/1.x those bytes would frame the next request on the
+     * connection. The request is therefore marked exactly as {@link #dispatchMarkingUnreadBody} marks a
+     * body the dispatch could not finish reading ({@link ConnectionRetirement#markFramingRejection}): the
+     * HTTP/1.x connection is retired and closed once the answer has been written. On HTTP/2 the mark is a
+     * no-op and the one end rule ends just the stream ({@link ResponseEnds#endResponse}). A bodyless
+     * request, and a request whose body has ended, is not marked.
      *
      * @return the problem the caller throws
      */
-    private static GatewayException answerInstead(RoutingContext ctx, PipelineRequest request,
-            HttpClientResponse discarded, UpstreamDecision.Answer answer) {
-        discardUnread(ctx, discarded);
+    private GatewayException answerInstead(RoutingContext ctx, PipelineRequest request,
+            DispatchStage.BodyFraming framing, UpstreamDecision.Answer answer) {
+        if (!framing.bodyless() && !ctx.request().isEnded()) {
+            connectionRetirement.markFramingRejection(ctx);
+        }
         answer.setCookieHeaders().forEach(request::addResponseSetCookie);
         return answer.problem();
     }
@@ -889,7 +978,9 @@ public final class TerminalDispatch {
      *       resumed reading it late, or an attempt that obtained its pooled connection only after the
      *       deadline — {@link EventType#REQUEST_BODY_TIMEOUT}, answered {@code 408}.</li>
      * </ul>
-     * Either way the bytes behind the answer were not read, so they cannot frame a following request:
+     * The upstream-signalled step-up leg marks the request the same way when it answers a challenge to a
+     * request whose body is still arriving (see {@link #answerInstead}).
+     * In every case the bytes behind the answer were not read, so they cannot frame a following request:
      * on HTTP/1.x the connection is retired — recorded at once, the answer carries
      * {@code Connection: close} and the connection is closed once it has been written. On HTTP/2 the
      * answer ends that one stream through the one end rule ({@link ResponseEnds#endResponse}), its open
@@ -955,46 +1046,15 @@ public final class TerminalDispatch {
     }
 
     /**
-     * The request body of a replay: a stream that has already ended and never delivers a byte. A replay
-     * is made only for a request dispatched without a body, and the client's request has been read to its
-     * end by the first dispatch, so it cannot be subscribed to again; the replay's bodyless framing watches
-     * this stream instead, which can carry no stray byte. Every handler but the end handler is ignored; an
-     * end handler is told at once that the stream has ended.
+     * The request body of a replay: the {@linkplain DispatchStage.InboundBody#replayBody() replay view} of
+     * the body the edge root armed under {@link ResponseEnds#INBOUND_BODY_KEY}, which delivers no byte and
+     * carries the client's departure on to the replay's attempt, or an ended body carrying nothing where
+     * none was armed. A replay is made only for a request dispatched without a body, and the client's
+     * request has been read to its end by the first dispatch, so it cannot be subscribed to again.
      */
-    static final class EndedBody implements ReadStream<Buffer> {
-
-        @Override
-        public ReadStream<Buffer> exceptionHandler(@Nullable Handler<Throwable> handler) {
-            return this;
-        }
-
-        @Override
-        public ReadStream<Buffer> handler(@Nullable Handler<Buffer> handler) {
-            return this;
-        }
-
-        @Override
-        public ReadStream<Buffer> pause() {
-            return this;
-        }
-
-        @Override
-        public ReadStream<Buffer> resume() {
-            return this;
-        }
-
-        @Override
-        public ReadStream<Buffer> fetch(long amount) {
-            return this;
-        }
-
-        @Override
-        public ReadStream<Buffer> endHandler(@Nullable Handler<Void> endHandler) {
-            if (endHandler != null) {
-                endHandler.handle(null);
-            }
-            return this;
-        }
+    private static ReadStream<Buffer> replayBody(RoutingContext ctx) {
+        DispatchStage.InboundBody armed = ctx.get(ResponseEnds.INBOUND_BODY_KEY);
+        return armed != null ? armed.replayBody() : DispatchStage.InboundBody.ended();
     }
 
     /**

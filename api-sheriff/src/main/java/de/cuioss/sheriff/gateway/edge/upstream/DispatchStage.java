@@ -253,8 +253,10 @@ import org.jspecify.annotations.Nullable;
  * to withdraw a queued wait. A client that left before the dispatch began has
  * no upstream request asked for at all. From the hand-over on, the relay owns the exchange and the
  * departure is left to it. All of this holds only for a dispatch handed the armed {@link InboundBody}
- * itself — the HTTP dispatch and the gRPC dispatch both are; a decorator around the body would hide the
- * departure from the dispatch.
+ * itself — the HTTP dispatch and the gRPC dispatch both are — or its {@linkplain InboundBody#replayBody()
+ * replay view}, which the one replay of the upstream-signalled step-up leg is handed once the first
+ * dispatch has read the request to its end; a decorator around the body would hide the departure from the
+ * dispatch.
  * <p>
  * <strong>The wait for a pooled connection is bounded.</strong> Every attempt asks for its upstream connection
  * with a connection wait bound of {@value #UPSTREAM_CONNECTION_WAIT_MILLIS} ms, which covers its time in the
@@ -2011,6 +2013,39 @@ public final class DispatchStage {
         }
 
         /**
+         * The body a replay of this request is dispatched with: a body over a stream that has already
+         * ended and never delivers a byte, to which this body hands on the client's departure.
+         * <p>
+         * A replay is made only for a request dispatched without a body, after the first dispatch has read
+         * the client's request to its end, so the request cannot be subscribed to again. The view gives the
+         * replay's bodyless framing a stream to watch that can carry no stray byte, while the client leaving
+         * still reaches the replay's attempt: from now on this body delivers its departure to the view's
+         * departure handler — the replay dispatch's — in place of the one registered before, whose dispatch
+         * has already handed its response over and leaves a departure to the relay in any case. A departure
+         * recorded before this call is handed on at once, so a replay whose client already left asks for no
+         * upstream request at all. A stream the gateway reset itself records no departure, so it hands none
+         * on.
+         *
+         * @return the replay view; a new one on every call, each replacing the previous one as the receiver
+         *         of the departure
+         */
+        public InboundBody replayBody() {
+            InboundBody replay = ended();
+            departureHandler(replay::clientDeparted);
+            return replay;
+        }
+
+        /**
+         * A body over a stream that has already ended and never delivers a byte, carrying no departure —
+         * the replay body of a request the edge armed no body for (see {@link #replayBody()}).
+         *
+         * @return a new ended body
+         */
+        public static InboundBody ended() {
+            return new InboundBody(new EndedStream());
+        }
+
+        /**
          * @return how the client left, as {@link #clientDeparted(Throwable)} recorded it, or {@code null}
          *         while it has not left
          */
@@ -2118,6 +2153,48 @@ public final class DispatchStage {
         @Override
         public ReadStream<Buffer> endHandler(@Nullable Handler<Void> endHandler) {
             delegate.endHandler(endHandler);
+            return this;
+        }
+    }
+
+    /**
+     * A request body that has already ended and never delivers a byte — the stream behind an
+     * {@linkplain InboundBody#ended() ended body} and a {@linkplain InboundBody#replayBody() replay view}.
+     * Every handler but the end handler is ignored; an end handler is told at once that the stream has
+     * ended. Stateless.
+     */
+    private static final class EndedStream implements ReadStream<Buffer> {
+
+        @Override
+        public ReadStream<Buffer> exceptionHandler(@Nullable Handler<Throwable> handler) {
+            return this;
+        }
+
+        @Override
+        public ReadStream<Buffer> handler(@Nullable Handler<Buffer> handler) {
+            return this;
+        }
+
+        @Override
+        public ReadStream<Buffer> pause() {
+            return this;
+        }
+
+        @Override
+        public ReadStream<Buffer> resume() {
+            return this;
+        }
+
+        @Override
+        public ReadStream<Buffer> fetch(long amount) {
+            return this;
+        }
+
+        @Override
+        public ReadStream<Buffer> endHandler(@Nullable Handler<Void> endHandler) {
+            if (endHandler != null) {
+                endHandler.handle(null);
+            }
             return this;
         }
     }

@@ -546,6 +546,29 @@ class UpstreamStepUpTest {
             assertEquals(STEP_UP_PATH + expectedQuery, stepUpUrl(decision));
         }
 
+        /**
+         * An RFC 9470 challenge naming neither {@code acr_values} nor {@code max_age} would yield a
+         * {@code step_up_url} carrying no parameter — the bare step-up path, which the step-up endpoint reads
+         * as its route trigger and answers with a redirect, never the completion page the application waits
+         * for. That URL is never built: the challenge, read off the wire exactly as the edge reads it, is no
+         * challenge to the engine's parser, so the leg relays the upstream answer.
+         */
+        @Test
+        @DisplayName("an RFC 9470 challenge naming neither acr_values nor max_age is relayed, so no step_up_url is built")
+        void shouldRelayABareAuthenticationChallenge() {
+            UpstreamChallenge bare = UpstreamChallenge.parse(UpstreamChallenge.InsufficientUserAuthentication.STATUS,
+                    List.of("Bearer error=\"insufficient_user_authentication\""));
+
+            UpstreamDecision decision = stepUp().decide(route, bare, cookieHeader, session.accessToken(), true);
+
+            assertAll("the bare challenge reaches no browser leg",
+                    () -> assertInstanceOf(UpstreamChallenge.None.class, bare,
+                            "the engine's parser reads a challenge naming no parameter as no challenge"),
+                    () -> assertInstanceOf(UpstreamDecision.Relay.class, decision,
+                            "the upstream answer is relayed, so no parameterless step_up_url is answered"),
+                    () -> assertTrue(refreshCalls.isEmpty(), "nothing to refresh for"));
+        }
+
         @Test
         @DisplayName("without oidc.step_up.path the step-up problem carries no extension member")
         void shouldCarryNoMemberWithoutAStepUpPath() {
