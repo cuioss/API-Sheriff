@@ -55,6 +55,7 @@ import de.cuioss.sheriff.gateway.portal.PortalResponseEnvelope;
 import de.cuioss.sheriff.gateway.routing.Route;
 import de.cuioss.sheriff.gateway.routing.RouteTable;
 import de.cuioss.sheriff.gateway.testsupport.Awaits;
+import de.cuioss.sheriff.gateway.testsupport.ClosingTokenValidators;
 import de.cuioss.sheriff.gateway.testsupport.ConfigFixtures;
 import de.cuioss.sheriff.gateway.testsupport.LoopbackHost;
 import de.cuioss.test.generator.Generators;
@@ -77,6 +78,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -101,6 +103,10 @@ import org.junit.jupiter.params.provider.ValueSource;
 @DisplayName("GatewayEdgeRoute — a gateway cookie makes the response uncacheable, and no upstream can set one")
 @Tag("isolated-fork")
 class GatewayEdgeGatewayCookieTest {
+
+    /** Closes the default validator of every edge a test builds once that test is over. */
+    @RegisterExtension
+    static final ClosingTokenValidators VALIDATORS = new ClosingTokenValidators();
 
     private static final String OIDC_HOST = "gw.example.com";
     private static final String ORIGIN = "https://gw.example.com";
@@ -882,7 +888,7 @@ class GatewayEdgeGatewayCookieTest {
 
     private void startFront(BffRuntime runtime, GatewayConfig gatewayConfig, List<Route> routes)
             throws Exception {
-        front = EdgeFixtures.edge(vertx, virtualThreadExecutor).routes(new RouteTable(routes))
+        front = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor).routes(new RouteTable(routes))
                 .gatewayConfig(gatewayConfig).runtime(runtime).serve();
     }
 

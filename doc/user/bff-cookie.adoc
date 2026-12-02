@@ -472,7 +472,15 @@ cookie. All other responses keep the upstream's cache policy.
 `max_cookie_size` plus 722 bytes of headroom -- 512, and 70 for each login-binding slot beyond the
 first -- or the gateway's resolved `max_header_value_length` baseline when that is larger, since the
 cap only ever admits more length than every other header gets. The activity cookie takes 88 of the
-722 bytes under the default name. The application cookies a route forwards travel in the same header, and the upstream receives
+722 bytes under the default name. The browser side of that headroom is checked by the demo suite's
+`05-cookie-size-budget.spec.js` in a real Chromium page: it starts four login flows, so the browser
+holds all four binding slots, completes the last one, and asserts that the browser kept every slot
+and that the gateway answers the session probe `200` with the session cookie next to the three slots
+still outstanding. The run attaches the `Cookie` header size it measured as its `cookie-header`
+annotation. One run on 2026-12-02 in Chromium measured *2250 bytes* for a cookie-mode session of
+2019 bytes next to three outstanding binding slots, well inside the cap; it is a single observation of
+the demo session, not the worst case, so the 722 bytes above remain the derived allowance, not a
+measured one. The application cookies a route forwards travel in the same header, and the upstream receives
 only those pairs -- but they may still be larger than the upstream's own header limits accept (see
 link:../configuration/routing-and-forwarding.adoc#_cookies_size[Forwarded cookies and the cookie-size cap]).
 

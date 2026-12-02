@@ -51,6 +51,7 @@ import de.cuioss.sheriff.gateway.quarkus.SheriffMetrics;
 import de.cuioss.sheriff.gateway.routing.Route;
 import de.cuioss.sheriff.gateway.routing.RouteTable;
 import de.cuioss.sheriff.gateway.testsupport.Awaits;
+import de.cuioss.sheriff.gateway.testsupport.ClosingTokenValidators;
 import de.cuioss.sheriff.gateway.testsupport.ConfigFixtures;
 import de.cuioss.sheriff.gateway.testsupport.LoopbackHost;
 import de.cuioss.sheriff.token.validation.TokenValidator;
@@ -70,6 +71,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
@@ -98,6 +100,10 @@ import org.junit.jupiter.params.provider.MethodSource;
 @DisplayName("GatewayEdgeRoute — a pre-trust rejection is answered exactly as an unrouted address")
 @Tag("isolated-fork")
 class GatewayEdgeUniformNotFoundTest {
+
+    /** Closes every validator a test builds once that test is over. */
+    @RegisterExtension
+    static final ClosingTokenValidators VALIDATORS = new ClosingTokenValidators();
 
     private static final String OIDC_HOST = "gw.example.com";
     private static final String CALLBACK_PATH = "/auth/callback";
@@ -176,7 +182,8 @@ class GatewayEdgeUniformNotFoundTest {
                 })).listen(0, LoopbackHost.ADDRESS), "the stub upstream server to start listening");
         TestTokenHolder tokenHolder = TestTokenGenerators.accessTokens().next();
         validBearerToken = tokenHolder.getRawToken();
-        TokenValidator tokenValidator = TokenValidator.builder().issuerConfig(tokenHolder.getIssuerConfig()).build();
+        TokenValidator tokenValidator =
+                VALIDATORS.register(TokenValidator.builder().issuerConfig(tokenHolder.getIssuerConfig()).build());
         uniformRegistry = new SimpleMeterRegistry();
         uniformFront = startFront(tokenValidator, true, uniformRegistry);
         honestFront = startFront(tokenValidator, false, new SimpleMeterRegistry());
@@ -389,10 +396,11 @@ class GatewayEdgeUniformNotFoundTest {
                 () -> assertNull(response.headers().get("WWW-Authenticate"), "no challenge"),
                 () -> assertNull(response.headers().get("Allow"), "no Allow"),
                 () -> assertNull(response.headers().get(FRAME_OPTIONS), "no route security_headers block"),
-                // The unrouted answer negotiates too, so its Vary names Accept; only the route's own
-                // match.headers name would disclose the route.
-                () -> assertFalse(response.headers().getOrDefault("Vary", "").toLowerCase(Locale.ROOT)
-                        .contains(TENANT_HEADER.toLowerCase(Locale.ROOT)), "no match.headers Vary: " + response.headers()),
+                // The unrouted answer negotiates, so its Vary is exactly Accept. Pinning the whole value,
+                // rather than the absence of one route's header name, also catches any other route header
+                // the answer might name, and a lost Accept.
+                () -> assertEquals("Accept", response.headers().get("Vary"),
+                        "Vary names the negotiation only, never a match.headers name: " + response.headers()),
                 () -> assertNull(response.headers().get("grpc-status"), "no trailers-only status"));
     }
 
@@ -409,7 +417,7 @@ class GatewayEdgeUniformNotFoundTest {
                 GatewayEdgeRouteBffWiringTest.serverBinding(GatewayEdgeRouteBffWiringTest.newStore()));
         PortalEndpoint portalEndpoint = PortalEndpoint.of(portal, new PortalCatalog(List.of()),
                 PortalRenderer.builtIn(), runtime::sessionIdentity, oidc, true, "/");
-        return EdgeFixtures.edge(vertx, virtualThreadExecutor).routes(routes()).gatewayConfig(gatewayConfig)
+        return EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor).routes(routes()).gatewayConfig(gatewayConfig)
                 .tokenValidator(tokenValidator).runtime(runtime).portal(portalEndpoint)
                 .metrics(new SheriffMetrics(registry)).serve();
     }

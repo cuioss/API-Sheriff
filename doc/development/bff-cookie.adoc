@@ -331,10 +331,22 @@ its cost.
 The headroom above the floor is measurable but not yet measured.
 `demo-client/tests/05-cookie-size-budget.spec.js` bisects the storable size inside a real Chromium
 page over two arms -- RFC 6265 section 6.1 counts the whole header, RFC 6265bis section 5.6 counts
-name and value only. It is opt-in (`verify -Pe2e-demo -pl demo-client`), gates nothing on a pull
-request, and no figure from it is recorded, so none is quoted here. Firefox and WebKit enforce
-limits in the same ~4 KB region and are not measured at all. A figure above the floor in one engine
-would be headroom observed, never a bar relaxed.
+name and value only. A third leg holds the four login-binding slots: it starts four login flows in
+one page, completes the last, and asserts that the browser kept all four slots and that the gateway
+answers the session probe `200` while the session cookie travels next to the three slots still
+outstanding -- the black-box form of the 722 bytes the inbound cap reserves -- and it attaches the
+`Cookie` header size it measured as its `cookie-header` annotation. The spec is opt-in
+(`verify -Pe2e-demo -pl demo-client`) and gates nothing on a pull request.
+
+One run is recorded, on 2026-12-02 in the Chromium headless shell that Playwright ships, with the
+demo user: all 32 tests of the suite passed, and the four-slot leg measured, with three binding slots
+outstanding, a `Cookie` header of *274 bytes* in the server-session project (session value 43 bytes) and
+*2250 bytes* in the cookie-session project (session value 2019 bytes). That is one observation of the
+demo session, not the worst case: the seal of a three-token session through the integration suite's
+Keycloak is the larger 2566 to 2576 bytes quoted above, and the leg does not push toward the inbound
+cap, so the 722 bytes stay the derived allowance. Firefox and WebKit enforce limits in the same ~4 KB
+region and are not measured at all. A figure above the floor in one engine would be headroom observed,
+never a bar relaxed.
 
 === Route 4 -- package and compress: settled and BUILT
 
@@ -396,11 +408,14 @@ Four residuals survive it, and none is closed by any of the four routes:
   measurement never having run. See
   link:cookie-deliverability-blindness.adoc[Cookie-Deliverability Blindness] for what that lane can
   and cannot observe.
-* *The Chromium threshold is unmeasured here.* The cookie-size spec exists and is lint-clean; no run
-  of it is recorded, so the headroom above the floor is a shape rather than a figure.
-* *Per-domain cookie count and aggregate per-domain size carry no assertion anywhere.* Both are real
-  browser limits, both would bite a chunked session first (route 2), and neither the Java suite nor
-  the browser suite observes either.
+* *The Chromium threshold is measured once, at one session size.* The cookie-size spec ran green on
+  2026-12-02 (see above), but only in Chromium and only with the demo user's session, so the headroom
+  above the floor is one observed figure rather than a bound.
+* *Per-domain cookie count and aggregate per-domain size are asserted only at the shape the gateway
+  emits today.* The cookie-size spec's four-slot leg proves that one Chromium page keeps the session
+  cookie and all four binding slots and that the resulting `Cookie` header is accepted; it does not
+  bisect either browser limit, so a chunked session (route 2) would still meet both unmeasured, and
+  the Java suite observes neither.
 * *The other cookie properties stay unobserved on a pull request.* `SameSite`, `Secure` and the
   `__Host-` prefix are browser-enforced, so the Java integration suite structurally cannot prove them
   -- it replays a cookie map and applies no policy at all.

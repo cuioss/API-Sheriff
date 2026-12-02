@@ -19,6 +19,7 @@ import java.net.URI;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.InstantSource;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
@@ -545,13 +546,42 @@ public class BffRuntimeProducer {
             BackChannel assembled = backChannel;
             if (assembled == null) {
                 ClientConfiguration configuration = backChannelConfiguration(oidc);
-                assembled = new BackChannel(configuration, new CachingDiscoveryResolver(
-                        new DiscoveryResolver(configuration), DISCOVERY_TTL, DISCOVERY_GRACE_PERIOD,
-                        DISCOVERY_MIN_REFRESH_INTERVAL, Duration.ZERO, Clock.systemUTC()));
+                assembled = new BackChannel(configuration,
+                        cachingDiscovery(new DiscoveryResolver(configuration), Clock.systemUTC()));
                 backChannel = assembled;
             }
             return assembled;
         }
+    }
+
+    /**
+     * The runtime's caching discovery resolver over {@code delegate}: a resolved document is served for
+     * {@link #DISCOVERY_TTL}, the last one is still served for {@link #DISCOVERY_GRACE_PERIOD} past it
+     * while every refresh fails, a failed attempt is followed by the next one no earlier than
+     * {@link #DISCOVERY_MIN_REFRESH_INTERVAL}, and no jitter is applied (ADR-0084). The one place those
+     * fixed values are handed to the engine, so the clock is the only input a test supplies.
+     *
+     * @param delegate the engine resolver that fetches the provider metadata
+     * @param clock    the clock the cache ages its document by; {@link Clock#systemUTC()} in production
+     * @return the caching resolver
+     */
+    static CachingDiscoveryResolver cachingDiscovery(DiscoveryResolver delegate, InstantSource clock) {
+        return new CachingDiscoveryResolver(delegate, DISCOVERY_TTL, DISCOVERY_GRACE_PERIOD,
+                DISCOVERY_MIN_REFRESH_INTERVAL, Duration.ZERO, clock);
+    }
+
+    /**
+     * The claim source the user-info endpoint discloses from: the session's ID token is validated through
+     * the engine first, then its claims are read in their native JSON types through the library's
+     * raw-claims view ({@link TokenValidator#getRawClaims}). The mapped {@code ClaimValue} model would hand
+     * the browser {@code "[A, B]"} for {@code ["A","B"]}, so the disclosure never reads the mapped claims.
+     *
+     * @param validator the gateway's shared validator whose raw-claims view is read
+     * @param idBridge  the engine ID-token bridge over that validator
+     * @return the claim source bound to the session's ID token
+     */
+    static UserInfoEndpoint.ClaimSource userInfoClaims(TokenValidator validator, IdTokenValidationBridge idBridge) {
+        return sessionRecord -> validator.getRawClaims(idBridge.validateRefreshedIdToken(sessionRecord.idToken()));
     }
 
     /**
@@ -831,7 +861,7 @@ public class BffRuntimeProducer {
                 userInfo == null ? List.of() : userInfo.allowedClaims(),
                 userInfo == null ? List.of() : userInfo.defaultView());
         UserInfoEndpoint userInfoEndpoint = new UserInfoEndpoint(sessionBinding, claimFilter,
-                sessionRecord -> validator.getRawClaims(idBridge.validateRefreshedIdToken(sessionRecord.idToken())));
+                userInfoClaims(validator, idBridge));
 
         // D12 login-initiation fold — the browser-facing start mirror of the callback.
         // Its fresh login requests the scope set of the route the return target lands on.

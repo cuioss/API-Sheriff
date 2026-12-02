@@ -100,6 +100,7 @@ import de.cuioss.sheriff.gateway.quarkus.SheriffMetrics;
 import de.cuioss.sheriff.gateway.routing.Route;
 import de.cuioss.sheriff.gateway.routing.RouteTable;
 import de.cuioss.sheriff.gateway.testsupport.Awaits;
+import de.cuioss.sheriff.gateway.testsupport.ClosingTokenValidators;
 import de.cuioss.sheriff.gateway.testsupport.ConfigFixtures;
 import de.cuioss.sheriff.gateway.testsupport.LoopbackHost;
 import de.cuioss.sheriff.gateway.tls.RelayedPeerRegistry;
@@ -145,6 +146,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -164,6 +166,10 @@ import org.junit.jupiter.params.provider.ValueSource;
 // the shared activeRuntime(SessionBinding) and gatewayJson() fixtures without duplicating their assembly.
 @SuppressWarnings("java:S5786")
 public class GatewayEdgeRouteBffWiringTest {
+
+    /** Closes every validator a test or a nested class's set-up builds once that scope is over. */
+    @RegisterExtension
+    static final ClosingTokenValidators VALIDATORS = new ClosingTokenValidators();
 
     private static final String OIDC_HOST = "gw.example.com";
     private static final String ORIGIN = "https://gw.example.com";
@@ -335,7 +341,7 @@ public class GatewayEdgeRouteBffWiringTest {
          */
         private HttpClientResponse serveUnauthenticatedNavigation(RouteTable table, BffRuntime runtime,
                 GatewayConfig gatewayConfig, SimpleMeterRegistry meters) throws Exception {
-            HttpServer front = EdgeFixtures.serve(vertx, EdgeFixtures.edge(vertx, virtualThreadExecutor)
+            HttpServer front = EdgeFixtures.serve(vertx, EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor)
                     .routes(table).gatewayConfig(gatewayConfig).metrics(new SheriffMetrics(meters))
                     .runtime(runtime).build());
             HttpClient client = vertx.createHttpClient();
@@ -379,10 +385,10 @@ public class GatewayEdgeRouteBffWiringTest {
         void setUp() throws Exception {
             vertx = Vertx.vertx();
             virtualThreadExecutor = Executors.newVirtualThreadPerTaskExecutor();
-            front = EdgeFixtures.edge(vertx, virtualThreadExecutor).routes(rejectEverythingRoute())
+            front = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor).routes(rejectEverythingRoute())
                     .gatewayConfig(ConfigFixtures.gateway().oidc(fullOidc()).build())
                     .runtime(activeRuntime(serverBinding(newStore()))).serve();
-            honestFront = EdgeFixtures.edge(vertx, virtualThreadExecutor).routes(rejectEverythingRoute())
+            honestFront = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor).routes(rejectEverythingRoute())
                     .gatewayConfig(ConfigFixtures.gateway().oidc(fullOidc())
                             .securityDefaults(SecurityDefaultsConfig.builder().uniformNotFound(false).build()).build())
                     .runtime(activeRuntime(serverBinding(newStore()))).serve();
@@ -497,7 +503,7 @@ public class GatewayEdgeRouteBffWiringTest {
                     .expiresAt(Instant.now().plus(Duration.ofHours(1))).build(), cookieHandle, Instant.now());
             sessionCookie = SessionCookieCodec.DEFAULT_COOKIE_NAME + "=" + cookieHandle;
 
-            front = EdgeFixtures.edge(vertx, virtualThreadExecutor)
+            front = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor)
                     .gatewayConfig(ConfigFixtures.gateway().oidc(fullOidc()).build())
                     .runtime(activeRuntime(serverBinding(store))).serve();
             client = vertx.createHttpClient();
@@ -586,7 +592,7 @@ public class GatewayEdgeRouteBffWiringTest {
                     .expiresAt(Instant.now().plus(Duration.ofHours(1))).build(), cookieHandle, Instant.now());
             sessionCookie = SessionCookieCodec.DEFAULT_COOKIE_NAME + "=" + cookieHandle;
 
-            front = EdgeFixtures.edge(vertx, virtualThreadExecutor)
+            front = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor)
                     .gatewayConfig(ConfigFixtures.gateway().oidc(fullOidc()).build())
                     .runtime(activeRuntime(serverBinding(store))).serve();
             client = vertx.createHttpClient();
@@ -685,7 +691,7 @@ public class GatewayEdgeRouteBffWiringTest {
             store.create(SessionRecord.builder().sessionId(SessionRecord.newSessionId()).accessToken("a")
                             .idToken("i").sub("sub").expiresAt(Instant.now().plus(Duration.ofHours(1))).build(),
                     cookieHandle, Instant.now());
-            front = EdgeFixtures.edge(vertx, virtualThreadExecutor)
+            front = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor)
                     .gatewayConfig(ConfigFixtures.gateway().oidc(fullOidc()).build())
                     .runtime(activeRuntime(serverBinding(store))).serve();
             client = vertx.createHttpClient();
@@ -1447,7 +1453,7 @@ public class GatewayEdgeRouteBffWiringTest {
         }
 
         private HttpServer startEdge(ClientJwksEndpoint jwksEndpoint) throws Exception {
-            return EdgeFixtures.edge(vertx, virtualThreadExecutor).routes(bffPrefixRoute(upstream.actualPort()))
+            return EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor).routes(bffPrefixRoute(upstream.actualPort()))
                     .gatewayConfig(ConfigFixtures.gateway().oidc(fullOidc()).build())
                     .runtime(activeRuntime(serverBinding(newStore()), jwksEndpoint)).serve();
         }
@@ -1627,7 +1633,7 @@ public class GatewayEdgeRouteBffWiringTest {
                     .build();
             GatewayConfig gatewayConfig = ConfigFixtures.gateway().oidc(oidc)
                     .securityDefaults(SecurityDefaultsConfig.builder().profile(profile).build()).build();
-            HttpServer front = EdgeFixtures.edge(vertx, virtualThreadExecutor)
+            HttpServer front = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor)
                     .routes(keysPrefixRoute(upstream.actualPort())).gatewayConfig(gatewayConfig)
                     .runtime(activeRuntime(serverBinding(newStore()), new ClientJwksEndpoint(signingKey.publicJwk())))
                     .serve();
@@ -1730,11 +1736,12 @@ public class GatewayEdgeRouteBffWiringTest {
             sessionCookie = SessionCookieCodec.DEFAULT_COOKIE_NAME + "=" + cookieHandle;
 
             int upstreamPort = upstream.actualPort();
-            front = EdgeFixtures.edge(vertx, virtualThreadExecutor)
+            front = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor)
                     .routes(bearerRoute(FALLBACK_ROUTE, "/fallback", Boolean.TRUE, upstreamPort),
                             bearerRoute(PLAIN_BEARER_ROUTE, "/plain", null, upstreamPort))
                     .gatewayConfig(ConfigFixtures.gateway().oidc(fullOidc()).build())
-                    .tokenValidator(TokenValidator.builder().issuerConfig(tokenHolder.getIssuerConfig()).build())
+                    .tokenValidator(VALIDATORS.register(
+                            TokenValidator.builder().issuerConfig(tokenHolder.getIssuerConfig()).build()))
                     .metrics(new SheriffMetrics(meterRegistry)).runtime(activeRuntime(serverBinding(store)))
                     .serve();
             client = vertx.createHttpClient();
@@ -1783,11 +1790,11 @@ public class GatewayEdgeRouteBffWiringTest {
         @Test
         @DisplayName("switch off: the same session-branch request is refused with the honest CSRF 403")
         void sessionBranchEnforcesCsrfDefenceSwitchOff() throws Exception {
-            HttpServer honest = EdgeFixtures.edge(vertx, virtualThreadExecutor)
+            HttpServer honest = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor)
                     .routes(bearerRoute(FALLBACK_ROUTE, "/fallback", Boolean.TRUE, upstream.actualPort()))
                     .gatewayConfig(ConfigFixtures.gateway().oidc(fullOidc())
                             .securityDefaults(SecurityDefaultsConfig.builder().uniformNotFound(false).build()).build())
-                    .tokenValidator(EdgeFixtures.tokenValidator())
+                    .tokenValidator(EdgeFixtures.tokenValidator(VALIDATORS))
                     .runtime(activeRuntime(serverBinding(newStore()))).serve();
             try {
                 HttpClientResponse response = send(honest, io.vertx.core.http.HttpMethod.POST, "/fallback/orders",
@@ -1941,7 +1948,7 @@ public class GatewayEdgeRouteBffWiringTest {
                     .upstream(new ResolvedUpstream("http", LoopbackHost.ADDRESS, upstream.actualPort(), ""))
                     .neededScopes(Set.of(NEEDED_SCOPE))
                     .build();
-            front = EdgeFixtures.edge(vertx, virtualThreadExecutor).routes(scopedRoute)
+            front = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor).routes(scopedRoute)
                     .gatewayConfig(ConfigFixtures.gateway().oidc(fullOidc()).build())
                     .runtime(activeRuntime(serverBinding(store))).serve();
             client = vertx.createHttpClient();
@@ -2103,7 +2110,7 @@ public class GatewayEdgeRouteBffWiringTest {
                     .redirectUri(ORIGIN + CALLBACK_PATH)
                     .session(OidcConfig.Session.builder().mode(OidcConfig.Session.MODE_COOKIE).build())
                     .build();
-            front = EdgeFixtures.edge(vertx, virtualThreadExecutor).routes(sessionRoute, grpcSessionRoute)
+            front = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor).routes(sessionRoute, grpcSessionRoute)
                     .gatewayConfig(ConfigFixtures.gateway().oidc(cookieModeOidc).build())
                     .runtime(activeRuntime(binding)).serve();
             client = vertx.createHttpClient();
@@ -2269,7 +2276,7 @@ public class GatewayEdgeRouteBffWiringTest {
         void setUp() throws Exception {
             vertx = Vertx.vertx();
             virtualThreadExecutor = Executors.newVirtualThreadPerTaskExecutor();
-            front = EdgeFixtures.edge(vertx, virtualThreadExecutor)
+            front = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor)
                     .routes(new RouteTable(List.of(sessionRoute())))
                     .gatewayConfig(ConfigFixtures.gateway().oidc(fullOidc()).build())
                     .runtime(saturatedStoreRuntime(serverBinding(newStore()))).serve();
@@ -2355,12 +2362,12 @@ public class GatewayEdgeRouteBffWiringTest {
         void setUp() throws Exception {
             vertx = Vertx.vertx();
             virtualThreadExecutor = Executors.newVirtualThreadPerTaskExecutor();
-            trustingFront = EdgeFixtures.edge(vertx, virtualThreadExecutor)
+            trustingFront = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor)
                     .gatewayConfig(ConfigFixtures.gateway().oidc(fullOidc()).build())
                     .runtime(loginStoringRuntime(serverBinding(newStore()), recordingStore(trustingKeys),
                             quotaKeysTrusting(List.of(LoopbackHost.ADDRESS + "/32"))))
                     .serve();
-            untrustingFront = EdgeFixtures.edge(vertx, virtualThreadExecutor)
+            untrustingFront = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor)
                     .gatewayConfig(ConfigFixtures.gateway().oidc(fullOidc()).build())
                     .runtime(loginStoringRuntime(serverBinding(newStore()), recordingStore(untrustingKeys),
                             untrustingQuotaKeys()))
@@ -2433,7 +2440,7 @@ public class GatewayEdgeRouteBffWiringTest {
         void setUp() throws Exception {
             vertx = Vertx.vertx();
             virtualThreadExecutor = Executors.newVirtualThreadPerTaskExecutor();
-            front = EdgeFixtures.edge(vertx, virtualThreadExecutor)
+            front = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor)
                     .gatewayConfig(ConfigFixtures.gateway().oidc(fullOidc()).build())
                     .runtime(loginStoringRuntime(serverBinding(newStore()), recordingStore(storedKeys),
                             untrustingQuotaKeys()))
@@ -2583,7 +2590,7 @@ public class GatewayEdgeRouteBffWiringTest {
 
         private HttpServer trustingLoopbackEdge(RelayedPeerRegistry registry, List<String> storedKeys)
                 throws Exception {
-            return EdgeFixtures.edge(vertx, virtualThreadExecutor)
+            return EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor)
                     .gatewayConfig(ConfigFixtures.gateway().oidc(fullOidc()).build())
                     .runtime(loginStoringRuntime(serverBinding(newStore()), recordingStore(storedKeys),
                             quotaKeysTrusting(List.of(LoopbackHost.ADDRESS + "/32"))))

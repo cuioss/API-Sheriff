@@ -40,6 +40,7 @@ import de.cuioss.sheriff.gateway.config.model.SecurityDefaultsConfig;
 import de.cuioss.sheriff.gateway.edge.error.RejectionReporter;
 import de.cuioss.sheriff.gateway.quarkus.SheriffMetrics;
 import de.cuioss.sheriff.gateway.testsupport.Awaits;
+import de.cuioss.sheriff.gateway.testsupport.ClosingTokenValidators;
 import de.cuioss.sheriff.gateway.testsupport.ConfigFixtures;
 import de.cuioss.sheriff.gateway.testsupport.LoopbackHost;
 import de.cuioss.test.generator.Generators;
@@ -69,6 +70,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -114,6 +116,10 @@ import org.junit.jupiter.params.provider.ValueSource;
 @DisplayName("GatewayEdgeRoute — request-smuggling corpus over raw sockets")
 @Tag("isolated-fork")
 class GatewayEdgeFramingCorpusTest {
+
+    /** Closes the default validator of every edge a test builds once that test is over. */
+    @RegisterExtension
+    static final ClosingTokenValidators VALIDATORS = new ClosingTokenValidators();
 
     private static final String CRLF = "\r\n";
     /** The path segment only the hidden request carries, whichever side of the edge reports it. */
@@ -207,7 +213,7 @@ class GatewayEdgeFramingCorpusTest {
      * @return the port the edge listens on
      */
     private int startEdge(GatewayConfig gatewayConfig, SimpleMeterRegistry registry) throws Exception {
-        HttpServer frontServer = EdgeFixtures.edge(vertx, virtualThreadExecutor)
+        HttpServer frontServer = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor)
                 .routes(ConfigFixtures.route("echo", "/echo")
                         .effectiveAllowedMethods(Set.of(HttpMethod.GET, HttpMethod.HEAD, HttpMethod.POST, HttpMethod.PUT))
                         .upstream(new ResolvedUpstream("http", LoopbackHost.ADDRESS, upstreamServer.actualPort(), ""))

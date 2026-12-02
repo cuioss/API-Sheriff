@@ -48,6 +48,7 @@ import de.cuioss.sheriff.gateway.config.model.TokenValidationConfig;
 import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.events.GatewayException;
 import de.cuioss.sheriff.gateway.testsupport.Awaits;
+import de.cuioss.sheriff.gateway.testsupport.ClosingTokenValidators;
 import de.cuioss.sheriff.token.client.dpop.DpopProofGenerator;
 import de.cuioss.sheriff.token.commons.error.TransportException;
 import de.cuioss.sheriff.token.commons.events.SecurityEventCounter;
@@ -75,6 +76,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -83,6 +85,10 @@ import org.junit.jupiter.params.provider.ValueSource;
 @DisplayName("TokenValidatorProducer — builds the shared gateway validator from token_validation")
 @Tag("isolated-fork")
 class TokenValidatorProducerTest {
+
+    /** Closes every validator a test assembles once that test is over. */
+    @RegisterExtension
+    static final ClosingTokenValidators VALIDATORS = new ClosingTokenValidators();
 
     private static final String ISSUER = "https://issuer.example";
     private static final String JWKS_URL = "https://issuer.example/jwks";
@@ -282,7 +288,7 @@ class TokenValidatorProducerTest {
         if (audience != null) {
             issuer.audience(audience);
         }
-        return producerFor(issuer.build()).gatewayTokenValidator();
+        return VALIDATORS.register(producerFor(issuer.build()).gatewayTokenValidator());
     }
 
     @Test
@@ -457,7 +463,7 @@ class TokenValidatorProducerTest {
                     .build());
 
             // Act & Assert
-            assertDoesNotThrow(producer::gatewayTokenValidator,
+            assertDoesNotThrow(() -> VALIDATORS.register(producer.gatewayTokenValidator()),
                     "a jwks.url naming a host derives its allowance and assembles");
         }
 
@@ -578,7 +584,7 @@ class TokenValidatorProducerTest {
                     .jwks(jwks)
                     .build();
             TokenValidatorProducer producer = producerFor(issuer);
-            producer.gatewayTokenValidator();
+            VALIDATORS.register(producer.gatewayTokenValidator());
             return producer.toHttpJwksLoaderConfig(issuer, jwks).getEgressPolicy();
         }
     }
@@ -823,8 +829,9 @@ class TokenValidatorProducerTest {
                                 .allowedEgressHosts(List.of(SanMismatchedJwksServer.dialledHost()))
                                 .build())
                         .build();
-                TokenValidator relaxed = producerWith(new EgressTlsConfig(true, false, null, true, null), issuer,
-                        TestTlsConfigurationRegistry.empty()).gatewayTokenValidator();
+                TokenValidator relaxed = VALIDATORS.register(producerWith(
+                        new EgressTlsConfig(true, false, null, true, null), issuer,
+                        TestTlsConfigurationRegistry.empty()).gatewayTokenValidator());
                 // Built outside the lambda so the assertion below can only be satisfied by
                 // createAccessToken throwing — request construction is not the subject here.
                 AccessTokenRequest request = AccessTokenRequest.of(holder.getRawToken());
@@ -881,7 +888,7 @@ class TokenValidatorProducerTest {
                     withoutProfile, TestTlsConfigurationRegistry.with(PROFILE));
 
             // Act & Assert
-            assertDoesNotThrow(producer::gatewayTokenValidator,
+            assertDoesNotThrow(() -> VALIDATORS.register(producer.gatewayTokenValidator()),
                     "jwks_verify_hostname false is a legitimate posture on its own; only the collision "
                             + "with a per-issuer tls_profile is refused");
         }
@@ -956,8 +963,8 @@ class TokenValidatorProducerTest {
                             .allowedEgressHosts(allowedEgressHosts)
                             .build())
                     .build();
-            return producerWith(egressTls, issuer, TestTlsConfigurationRegistry.empty())
-                    .gatewayTokenValidator();
+            return VALIDATORS.register(producerWith(egressTls, issuer, TestTlsConfigurationRegistry.empty())
+                    .gatewayTokenValidator());
         }
 
         private IssuerConfig offlineIssuer(IssuerConfig.Jwks jwks) {
@@ -1142,7 +1149,7 @@ class TokenValidatorProducerTest {
                     .issuer(ISSUER)
                     .jwks(IssuerConfig.Jwks.builder().source("http").url(JWKS_URL).build())
                     .build());
-            TokenValidator validator = producer.gatewayTokenValidator();
+            TokenValidator validator = VALIDATORS.register(producer.gatewayTokenValidator());
 
             // Act & Assert — forcing assembly of a validly-configured validator must not fail startup
             assertDoesNotThrow(() -> producer.onStartup(null, validator),
@@ -1280,7 +1287,7 @@ class TokenValidatorProducerTest {
                     new JwksTrustProfileResolver(TestTlsConfigurationRegistry.empty()));
 
             // Act
-            TokenValidator validator = producer.gatewayTokenValidator();
+            TokenValidator validator = VALIDATORS.register(producer.gatewayTokenValidator());
             IssuerKeySetStatus status = producer.issuerKeySetStatus(validator);
 
             // Assert
@@ -1317,11 +1324,11 @@ class TokenValidatorProducerTest {
                     .issuer(ISSUER)
                     .jwks(IssuerConfig.Jwks.builder().source("http").url(JWKS_URL).build())
                     .build());
-            TokenValidator foreign = producerFor(IssuerConfig.builder()
+            TokenValidator foreign = VALIDATORS.register(producerFor(IssuerConfig.builder()
                     .name("other")
                     .issuer(ISSUER)
                     .jwks(IssuerConfig.Jwks.builder().source("http").url(JWKS_URL).build())
-                    .build()).gatewayTokenValidator();
+                    .build()).gatewayTokenValidator());
 
             // Act + Assert
             assertThrows(NullPointerException.class, () -> producer.issuerKeySetStatus(foreign));
@@ -1440,13 +1447,13 @@ class TokenValidatorProducerTest {
             RetryingJwksLoader loader = new RetryingJwksLoader("primary", () -> delegate, Duration.ZERO,
                     Duration.ZERO, Duration.ZERO);
             loader.initJWKSLoader(new SecurityEventCounter()).get(10, TimeUnit.SECONDS);
-            return TokenValidator.builder()
+            return VALIDATORS.register(TokenValidator.builder()
                     .issuerConfig(de.cuioss.sheriff.token.validation.IssuerConfig.builder()
                             .issuerIdentifier(holder.getIssuer())
                             .audienceValidationDisabled(true)
                             .jwksLoader(loader)
                             .build())
-                    .build();
+                    .build());
         }
     }
 

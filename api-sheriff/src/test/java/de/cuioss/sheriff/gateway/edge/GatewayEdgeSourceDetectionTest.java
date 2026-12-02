@@ -39,6 +39,7 @@ import de.cuioss.sheriff.gateway.edge.error.ErrorResponseWriter;
 import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.quarkus.SheriffMetrics;
 import de.cuioss.sheriff.gateway.testsupport.Awaits;
+import de.cuioss.sheriff.gateway.testsupport.ClosingTokenValidators;
 import de.cuioss.sheriff.gateway.testsupport.ConfigFixtures;
 import de.cuioss.sheriff.gateway.testsupport.LoopbackHost;
 import de.cuioss.test.juli.LogAsserts;
@@ -57,6 +58,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 /**
  * The per-source detection substrate wired into the live edge, driven over a Vert.x front server. A
@@ -72,6 +74,10 @@ import org.junit.jupiter.api.Test;
 @DisplayName("GatewayEdgeRoute — per-source enumeration detection")
 @Tag("isolated-fork")
 class GatewayEdgeSourceDetectionTest {
+
+    /** Closes the default validator of every edge a test builds once that test is over. */
+    @RegisterExtension
+    static final ClosingTokenValidators VALIDATORS = new ClosingTokenValidators();
 
     private static final String PROBE = "/scan/probe";
     private static final String SECURE = "/secure/data";
@@ -274,7 +280,7 @@ class GatewayEdgeSourceDetectionTest {
         if (!trustedProxies.isEmpty()) {
             config.forwarded(ForwardedConfig.builder().trustedProxies(trustedProxies).build());
         }
-        front = EdgeFixtures.edge(vertx, virtualThreadExecutor)
+        front = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor)
                 .gatewayConfig(config.build())
                 .routes(ConfigFixtures.route("secure", "/secure")
                         .effectiveAuth(AuthConfig.builder().require(Require.BEARER).build())

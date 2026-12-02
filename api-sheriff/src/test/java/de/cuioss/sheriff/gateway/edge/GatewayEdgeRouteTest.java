@@ -85,6 +85,7 @@ import de.cuioss.sheriff.gateway.quarkus.SheriffMetrics;
 import de.cuioss.sheriff.gateway.routing.Route;
 import de.cuioss.sheriff.gateway.routing.RouteTable;
 import de.cuioss.sheriff.gateway.testsupport.Awaits;
+import de.cuioss.sheriff.gateway.testsupport.ClosingTokenValidators;
 import de.cuioss.sheriff.gateway.testsupport.ConfigFixtures;
 import de.cuioss.sheriff.gateway.testsupport.EgressTrustProfiles;
 import de.cuioss.sheriff.gateway.testsupport.LoopbackHost;
@@ -127,6 +128,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -142,6 +144,10 @@ import org.junit.jupiter.params.provider.CsvSource;
 @DisplayName("GatewayEdgeRoute — boot-time assembly, catch-all registration, and graceful drain")
 @Tag("isolated-fork")
 class GatewayEdgeRouteTest {
+
+    /** Closes the default validator of every edge a test builds once that test is over. */
+    @RegisterExtension
+    static final ClosingTokenValidators VALIDATORS = new ClosingTokenValidators();
 
     /** The logical trust-profile name the egress-TLS binding tests bind and assert against. */
     private static final String PROFILE = "corporate-up";
@@ -183,7 +189,7 @@ class GatewayEdgeRouteTest {
     void registersCatchAllRoute() {
         // Arrange — the same empty table without and with an active server-mode BFF runtime
         GatewayEdgeRoute edge = newEdge(new RouteTable(List.of()));
-        GatewayEdgeRoute bffEdge = EdgeFixtures.edge(vertx, virtualThreadExecutor).routes(new RouteTable(List.of()))
+        GatewayEdgeRoute bffEdge = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor).routes(new RouteTable(List.of()))
                 .runtime(GatewayEdgeRouteBffWiringTest.activeRuntime(
                         GatewayEdgeRouteBffWiringTest.serverBinding(GatewayEdgeRouteBffWiringTest.newStore())))
                 .build();
@@ -395,7 +401,7 @@ class GatewayEdgeRouteTest {
                             .webSocketHandler(ws -> ws.textMessageHandler(ws::writeTextMessage))
                             .listen(0, LoopbackHost.ADDRESS),
                     "the stub upstream WebSocket server to start listening");
-            HttpServer front = EdgeFixtures.edge(vertx, virtualThreadExecutor)
+            HttpServer front = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor)
                     .routes(webSocketRoute(upstream.actualPort())).gatewayConfig(gatewayConfig)
                     .hardening(new EdgeHardeningOptions(new EdgeHardeningConfig(2, 1)))
                     .serve();
@@ -1462,7 +1468,7 @@ class GatewayEdgeRouteTest {
                 reached.set(true);
                 request.response().end();
             }).listen(0, LoopbackHost.ADDRESS), "the stub upstream server to start listening");
-            HttpServer front = EdgeFixtures.edge(vertx, virtualThreadExecutor).routes(proxyRoute(upstream.actualPort()))
+            HttpServer front = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor).routes(proxyRoute(upstream.actualPort()))
                     .gatewayConfig(loaded).serve();
             HttpClient client = vertx.createHttpClient();
             try {
@@ -1672,7 +1678,7 @@ class GatewayEdgeRouteTest {
         private CapturingVertx bootWith(@Nullable EgressTlsConfig egressTls,
                 EgressTrustProfileResolver resolver) {
             CapturingVertx capturing = new CapturingVertx(vertx);
-            EdgeFixtures.edge(capturing, virtualThreadExecutor)
+            EdgeFixtures.edge(VALIDATORS, capturing,virtualThreadExecutor)
                     .routes(route("h", Protocol.HTTP, Require.NONE), route("g", Protocol.GRPC, Require.NONE))
                     .gatewayConfig(ConfigFixtures.gateway().egressTls(egressTls).build()).egressTrust(resolver)
                     .build();
@@ -2108,7 +2114,7 @@ class GatewayEdgeRouteTest {
                     .tls(TlsConfig.builder().passthroughSni(Map.of(passthroughSni, "backend")).build())
                     .securityDefaults(SecurityDefaultsConfig.builder().uniformNotFound(uniformNotFound).build())
                     .build();
-            return EdgeFixtures.edge(vertx, virtualThreadExecutor).routes(route(ROUTE_ID, Protocol.HTTP, Require.NONE))
+            return EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor).routes(route(ROUTE_ID, Protocol.HTTP, Require.NONE))
                     .gatewayConfig(config).metrics(new SheriffMetrics(registry)).portal(portal).serve();
         }
 
@@ -2182,7 +2188,7 @@ class GatewayEdgeRouteTest {
 
     private GatewayEdgeRoute newEdge(RouteTable table, GatewayConfig config, BffRuntime runtime,
             PortalEndpoint portal) {
-        return EdgeFixtures.edge(vertx, virtualThreadExecutor).routes(table).gatewayConfig(config).runtime(runtime)
+        return EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor).routes(table).gatewayConfig(config).runtime(runtime)
                 .portal(portal).build();
     }
 
@@ -2206,7 +2212,7 @@ class GatewayEdgeRouteTest {
     /** Boots a real edge over {@code table} and reports the clients it built doing so. */
     private ClientWiring clientWiringOf(RouteTable table) {
         CapturingVertx capturing = new CapturingVertx(vertx);
-        EdgeFixtures.edge(capturing, virtualThreadExecutor).routes(table).gatewayConfig(gatewayConfig).build();
+        EdgeFixtures.edge(VALIDATORS, capturing,virtualThreadExecutor).routes(table).gatewayConfig(gatewayConfig).build();
         return capturing.wiring();
     }
 

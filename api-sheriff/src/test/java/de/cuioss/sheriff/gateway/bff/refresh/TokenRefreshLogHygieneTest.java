@@ -31,6 +31,7 @@ import de.cuioss.sheriff.gateway.bff.session.ServerSessionBinding;
 import de.cuioss.sheriff.gateway.bff.session.SessionBinding;
 import de.cuioss.sheriff.gateway.bff.session.SessionCookieCodec;
 import de.cuioss.sheriff.gateway.bff.session.SessionRecord;
+import de.cuioss.sheriff.gateway.testsupport.ClosingTokenValidators;
 import de.cuioss.sheriff.gateway.testsupport.SheriffDebugCapture;
 import de.cuioss.sheriff.token.client.flow.CredentialRejectedException;
 import de.cuioss.sheriff.token.client.token.IdTokenValidationBridge;
@@ -50,6 +51,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.function.Executable;
 
 /**
@@ -82,8 +84,14 @@ class TokenRefreshLogHygieneTest {
             ClaimControlParameter.builder().build())
             .withClaim(ClaimName.SUBJECT.getName(), ClaimValue.forPlainString(SUBJECT));
     private final String rotatedId = idTokenSigner.getRawToken();
+    /**
+     * Closes the validator behind {@link #idTokenValidation} once the test is over. Declared ahead of it,
+     * because that field's initializer registers with it.
+     */
+    @RegisterExtension
+    final ClosingTokenValidators validators = new ClosingTokenValidators();
     private final IdTokenValidationBridge idTokenValidation = new IdTokenValidationBridge(
-            TokenValidator.builder().issuerConfig(idTokenSigner.getIssuerConfig()).build());
+            validators.register(TokenValidator.builder().issuerConfig(idTokenSigner.getIssuerConfig()).build()));
     private final String cookieHeader = SessionCookieCodec.DEFAULT_COOKIE_NAME + "=" + handle;
 
     private final InMemorySessionStore store = new InMemorySessionStore(16, SESSION_TTL, Integer.MAX_VALUE,

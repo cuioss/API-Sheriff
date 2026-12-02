@@ -55,6 +55,7 @@ import de.cuioss.sheriff.gateway.config.model.SecurityHeadersConfig;
 import de.cuioss.sheriff.gateway.edge.admission.EdgeHardeningOptions;
 import de.cuioss.sheriff.gateway.routing.Route;
 import de.cuioss.sheriff.gateway.testsupport.Awaits;
+import de.cuioss.sheriff.gateway.testsupport.ClosingTokenValidators;
 import de.cuioss.sheriff.gateway.testsupport.ConfigFixtures;
 import de.cuioss.sheriff.gateway.testsupport.LoopbackHost;
 import de.cuioss.sheriff.gateway.testsupport.UnreachablePort;
@@ -82,6 +83,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 /**
  * A WebSocket relay the edge opens for a request a session was let through with does not outlive that
@@ -96,6 +98,10 @@ import org.junit.jupiter.api.Test;
 @DisplayName("GatewayEdgeRoute — a WebSocket relay opened with a session ends with that session")
 @Tag("isolated-fork")
 class GatewayEdgeSessionRelayTest {
+
+    /** Closes the default validator of every edge a test builds once that test is over. */
+    @RegisterExtension
+    static final ClosingTokenValidators VALIDATORS = new ClosingTokenValidators();
 
     private static final String OIDC_HOST = "gw.example.com";
     private static final String ORIGIN = "https://gw.example.com";
@@ -686,7 +692,7 @@ class GatewayEdgeSessionRelayTest {
      */
     private void startFront(BffRuntime runtime, OidcConfig oidc, EdgeHardeningOptions hardening,
             int secondUpstreamPort) throws Exception {
-        front = EdgeFixtures.edge(vertx, virtualThreadExecutor)
+        front = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor)
                 .routes(wsRoute("wssession", SESSION_WS, Require.SESSION, echoUpstream.actualPort()),
                         wsRoute("wsopen", OPEN_WS, Require.NONE, echoUpstream.actualPort()),
                         wsRoute("wsdead", DEAD_WS, Require.SESSION, UnreachablePort.pick()),

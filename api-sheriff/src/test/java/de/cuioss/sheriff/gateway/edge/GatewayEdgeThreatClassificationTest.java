@@ -43,6 +43,7 @@ import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.quarkus.SheriffMetrics;
 import de.cuioss.sheriff.gateway.routing.Route;
 import de.cuioss.sheriff.gateway.testsupport.Awaits;
+import de.cuioss.sheriff.gateway.testsupport.ClosingTokenValidators;
 import de.cuioss.sheriff.gateway.testsupport.ConfigFixtures;
 import de.cuioss.sheriff.gateway.testsupport.LoopbackHost;
 import de.cuioss.sheriff.token.validation.TokenValidator;
@@ -65,6 +66,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 /**
  * Per-source threat classification wired into the live edge, driven over a Vert.x front server. A scan
@@ -88,6 +90,10 @@ import org.junit.jupiter.api.Test;
 @DisplayName("GatewayEdgeRoute — per-source threat classification")
 @Tag("isolated-fork")
 class GatewayEdgeThreatClassificationTest {
+
+    /** Closes every validator a test builds once that test is over. */
+    @RegisterExtension
+    static final ClosingTokenValidators VALIDATORS = new ClosingTokenValidators();
 
     /**
      * A request the pre-route canonical-path guard refuses as {@code SECURITY_FILTER_VIOLATION}: the raw
@@ -306,7 +312,8 @@ class GatewayEdgeThreatClassificationTest {
     @DisplayName("a rejection past the trust boundary is scored: scope refusals of a validated caller alert")
     void postTrustRejectionIsScored() throws Exception {
         TestTokenHolder tokenHolder = TestTokenGenerators.accessTokens().next();
-        TokenValidator tokenValidator = TokenValidator.builder().issuerConfig(tokenHolder.getIssuerConfig()).build();
+        TokenValidator tokenValidator =
+                VALIDATORS.register(TokenValidator.builder().issuerConfig(tokenHolder.getIssuerConfig()).build());
         int authorization = ThreatClassificationConfig.Weights.DEFAULT_AUTHORIZATION;
         HttpServer front = serve(edge(gateway(null, ThreatClassificationConfig.builder()
                 .threshold(2 * authorization).build()), registry).tokenValidator(tokenValidator));
@@ -354,7 +361,7 @@ class GatewayEdgeThreatClassificationTest {
     }
 
     private EdgeFixtures.Edge edge(GatewayConfig config, SimpleMeterRegistry meters) {
-        return EdgeFixtures.edge(vertx, virtualThreadExecutor)
+        return EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor)
                 .gatewayConfig(config)
                 .routes(scopedRoute())
                 .metrics(new SheriffMetrics(meters));

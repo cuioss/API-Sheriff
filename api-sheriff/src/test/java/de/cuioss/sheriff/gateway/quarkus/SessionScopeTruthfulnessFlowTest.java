@@ -60,6 +60,7 @@ import de.cuioss.sheriff.gateway.events.GatewayException;
 import de.cuioss.sheriff.gateway.forward.TcpPeerGate;
 import de.cuioss.sheriff.gateway.pipeline.PipelineRequest;
 import de.cuioss.sheriff.gateway.routing.Route;
+import de.cuioss.sheriff.gateway.testsupport.ClosingTokenValidators;
 import de.cuioss.sheriff.token.client.flow.AuthorizationCodeFlow;
 import de.cuioss.sheriff.token.client.flow.FlowContext;
 import de.cuioss.sheriff.token.client.flow.StepUpResultVerifier;
@@ -74,6 +75,7 @@ import de.cuioss.sheriff.token.validation.test.generator.TestTokenGenerators;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 /**
  * A session whose granted scope set {@code S} names a scope the identity provider no longer grants,
@@ -97,6 +99,13 @@ import org.junit.jupiter.api.Test;
  */
 @DisplayName("Session route — a scope of S the identity provider no longer grants is refused, never looped or re-refreshed")
 class SessionScopeTruthfulnessFlowTest {
+
+    /**
+     * Closes the validator behind {@link #ID_TOKEN_VALIDATION} once the class is over. Declared first,
+     * because that field's static initializer registers with it.
+     */
+    @RegisterExtension
+    static final ClosingTokenValidators VALIDATORS = new ClosingTokenValidators();
 
     private static final Instant NOW = Instant.parse("2026-09-25T10:00:00Z");
     private static final Clock CLOCK = Clock.fixed(NOW, ZoneOffset.UTC);
@@ -124,7 +133,8 @@ class SessionScopeTruthfulnessFlowTest {
      * carry no ID token, so it is never asked to validate one; the coordinator requires it.
      */
     private static final IdTokenValidationBridge ID_TOKEN_VALIDATION = new IdTokenValidationBridge(
-            TokenValidator.builder().issuerConfig(TestTokenGenerators.accessTokens().next().getIssuerConfig()).build());
+            VALIDATORS.register(TokenValidator.builder()
+                    .issuerConfig(TestTokenGenerators.accessTokens().next().getIssuerConfig()).build()));
 
     private static final String NAVIGATION_ACCEPT = "text/html,application/xhtml+xml";
     private static final String API_ACCEPT = "application/json";

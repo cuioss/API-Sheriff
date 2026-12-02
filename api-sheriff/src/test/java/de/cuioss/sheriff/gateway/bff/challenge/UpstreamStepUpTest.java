@@ -27,7 +27,6 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.logging.Level;
 
-import de.cuioss.sheriff.gateway.bff.BffLogMessages;
 import de.cuioss.sheriff.gateway.bff.refresh.StepUpCoordinator;
 import de.cuioss.sheriff.gateway.bff.runtime.SessionAuthenticationStage.RefreshResult;
 import de.cuioss.sheriff.gateway.bff.runtime.SessionAuthenticationStage.ScopeRefresh;
@@ -82,6 +81,13 @@ class UpstreamStepUpTest {
 
     /** The configured {@code oidc.step_up.path} every {@code step_up_url} is built on. */
     private static final String STEP_UP_PATH = "/auth/step-up";
+
+    /**
+     * The loop guard's {@code WARN}, by its literal number. The documentation and operators' alerting name
+     * the record by this number, so a renumbered record has to turn these cases red rather than follow the
+     * constant silently.
+     */
+    private static final String ALREADY_SATISFIED_ID = "ApiSheriff-155";
 
     /** A satisfaction check no session passes, so every RFC 9470 challenge takes the browser leg. */
     private static final StepUpCoordinator.SilentSatisfaction NEVER_SATISFIED =
@@ -276,8 +282,7 @@ class UpstreamStepUpTest {
             assertEquals(session.sessionId(), judged.getFirst().sessionId(),
                     "the session judged is the one whose access token was relayed");
             assertTrue(refreshCalls.isEmpty(), "an RFC 9470 challenge is never answered by a refresh");
-            LogAsserts.assertSingleLogMessagePresentContaining(TestLogLevel.WARN,
-                    BffLogMessages.WARN.UPSTREAM_CHALLENGE_ALREADY_SATISFIED.resolveIdentifierString());
+            LogAsserts.assertSingleLogMessagePresentContaining(TestLogLevel.WARN, ALREADY_SATISFIED_ID);
             LogAsserts.assertLogMessagePresentContaining(TestLogLevel.WARN, "route '" + route.id() + "' answered a "
                     + StepUpChallengeParser.INSUFFICIENT_USER_AUTHENTICATION + " challenge");
         }
@@ -310,8 +315,7 @@ class UpstreamStepUpTest {
             stepUp.decide(route, alreadyActive, cookieHeader, session.accessToken(), true);
             stepUp.decide(route, alreadyActive, cookieHeader, session.accessToken(), true);
 
-            String identifier = BffLogMessages.WARN.UPSTREAM_CHALLENGE_ALREADY_SATISFIED.resolveIdentifierString();
-            LogAsserts.assertSingleLogMessagePresentContaining(TestLogLevel.WARN, identifier);
+            LogAsserts.assertSingleLogMessagePresentContaining(TestLogLevel.WARN, ALREADY_SATISFIED_ID);
             LogAsserts.assertLogMessagePresentContaining(TestLogLevel.WARN,
                     "route '" + route.id() + "' answered a " + UpstreamChallenge.InsufficientScope.ERROR + " challenge");
             LogAsserts.assertLogMessagePresentContaining(TestLogLevel.DEBUG,
@@ -330,11 +334,10 @@ class UpstreamStepUpTest {
             stepUp.decide(route, alreadyActive, cookieHeader, session.accessToken(), true);
             stepUp.decide(otherRoute, alreadyActive, cookieHeader, session.accessToken(), true);
 
-            String identifier = BffLogMessages.WARN.UPSTREAM_CHALLENGE_ALREADY_SATISFIED.resolveIdentifierString();
             List<String> warnings = SheriffDebugCapture.capturedRecords().stream()
                     .filter(captured -> Level.WARNING.equals(captured.getLevel()))
                     .map(SheriffDebugCapture::rendered)
-                    .filter(message -> message.contains(identifier))
+                    .filter(message -> message.contains(ALREADY_SATISFIED_ID))
                     .toList();
             assertEquals(2, warnings.size(), "one WARN per route: " + warnings);
         }

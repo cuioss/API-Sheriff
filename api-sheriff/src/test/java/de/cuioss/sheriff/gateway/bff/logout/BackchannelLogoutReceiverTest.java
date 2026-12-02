@@ -36,6 +36,7 @@ import de.cuioss.sheriff.gateway.bff.session.ServerSessionBinding;
 import de.cuioss.sheriff.gateway.bff.session.SessionBinding;
 import de.cuioss.sheriff.gateway.bff.session.SessionCookieCodec;
 import de.cuioss.sheriff.gateway.bff.session.SessionRecord;
+import de.cuioss.sheriff.gateway.testsupport.ClosingTokenValidators;
 import de.cuioss.sheriff.token.commons.error.TokenSheriffException;
 import de.cuioss.sheriff.token.commons.events.SecurityEventCounter;
 import de.cuioss.sheriff.token.commons.transport.JwksType;
@@ -54,6 +55,7 @@ import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 /**
  * Covers {@link BackchannelLogoutReceiver}: which destruction a validated logout token drives, and —
@@ -72,6 +74,10 @@ import org.junit.jupiter.api.Test;
  */
 @EnableTestLogger
 class BackchannelLogoutReceiverTest {
+
+    /** Closes the engine validator a test builds once that test is over. */
+    @RegisterExtension
+    static final ClosingTokenValidators VALIDATORS = new ClosingTokenValidators();
 
     private static final String ISSUER = "https://idp.example.com";
     private static final String AUDIENCE = "bff-client";
@@ -389,13 +395,13 @@ class BackchannelLogoutReceiverTest {
                 + "and refuse at once after the first load completed")
         void shouldBoundTheHoldAndEndItWithTheFirstLoad() {
             CompletableFuture<LoaderStatus> firstLoad = new CompletableFuture<>();
-            TokenValidator engine = TokenValidator.builder()
+            TokenValidator engine = VALIDATORS.register(TokenValidator.builder()
                     .issuerConfig(de.cuioss.sheriff.token.validation.IssuerConfig.builder()
                             .issuerIdentifier(ISSUER)
                             .audienceValidationDisabled(true)
                             .jwksLoader(new FirstLoadPendingLoader(firstLoad))
                             .build())
-                    .build();
+                    .build());
             RecordingBinding binding = new RecordingBinding(SessionBinding.IdpDestruction.SUPPORTED, 1);
             BackchannelLogoutReceiver receiver = new BackchannelLogoutReceiver(
                     BackchannelLogoutReceiver.LogoutTokenVerifier.engine(engine, ISSUER), validator, binding,

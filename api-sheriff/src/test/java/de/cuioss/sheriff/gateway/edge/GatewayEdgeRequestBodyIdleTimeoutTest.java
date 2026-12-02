@@ -39,6 +39,7 @@ import de.cuioss.sheriff.gateway.edge.error.RejectionReporter;
 import de.cuioss.sheriff.gateway.edge.upstream.UpstreamGuards;
 import de.cuioss.sheriff.gateway.quarkus.SheriffMetrics;
 import de.cuioss.sheriff.gateway.testsupport.Awaits;
+import de.cuioss.sheriff.gateway.testsupport.ClosingTokenValidators;
 import de.cuioss.sheriff.gateway.testsupport.ConfigFixtures;
 import de.cuioss.sheriff.gateway.testsupport.LoopbackHost;
 import de.cuioss.test.generator.Generators;
@@ -68,6 +69,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 /**
  * The request-body bounds of the edge, driven over a live Vert.x edge against a loopback stub upstream:
@@ -130,6 +132,10 @@ import org.junit.jupiter.api.Test;
 @DisplayName("GatewayEdgeRoute — a request body that stops arriving or arrives too slowly is ended as the request's")
 @Tag("isolated-fork")
 class GatewayEdgeRequestBodyIdleTimeoutTest {
+
+    /** Closes the default validator of every edge a test builds once that test is over. */
+    @RegisterExtension
+    static final ClosingTokenValidators VALIDATORS = new ClosingTokenValidators();
 
     /** The idle timeout the edge of this fixture is built with. */
     private static final long IDLE_TIMEOUT_MILLIS = 300L;
@@ -814,7 +820,7 @@ class GatewayEdgeRequestBodyIdleTimeoutTest {
         ResolvedUpstream upstream = new ResolvedUpstream("http", LoopbackHost.ADDRESS, upstreamServer.actualPort(), "");
         EdgeHardeningOptions hardening = new EdgeHardeningOptions(EdgeHardeningConfig.defaults(), IDLE_TIMEOUT_MILLIS,
                 BODY_DEADLINE_MILLIS);
-        return EdgeFixtures.edge(vertx, virtualThreadExecutor)
+        return EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor)
                 .routes(ConfigFixtures.route(ROUTE, "/" + ROUTE)
                                 .effectiveAllowedMethods(Set.of(HttpMethod.GET, HttpMethod.POST)).upstream(upstream).build(),
                         ConfigFixtures.route(TRICKLE_ROUTE, "/" + TRICKLE_ROUTE)

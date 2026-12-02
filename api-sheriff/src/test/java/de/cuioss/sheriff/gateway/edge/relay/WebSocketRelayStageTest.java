@@ -82,6 +82,7 @@ import de.cuioss.sheriff.gateway.quarkus.SheriffMetrics;
 import de.cuioss.sheriff.gateway.routing.Route;
 import de.cuioss.sheriff.gateway.routing.RouteTable;
 import de.cuioss.sheriff.gateway.testsupport.Awaits;
+import de.cuioss.sheriff.gateway.testsupport.ClosingTokenValidators;
 import de.cuioss.sheriff.gateway.testsupport.ConfigFixtures;
 import de.cuioss.sheriff.gateway.testsupport.EgressTrustProfiles;
 import de.cuioss.sheriff.gateway.testsupport.LoopbackHost;
@@ -124,6 +125,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 /**
  * End-to-end contract of the WebSocket protocol-dispatch seam, driven over a live Vert.x front server
@@ -147,6 +149,10 @@ import org.junit.jupiter.api.Test;
 @DisplayName("WebSocketRelayStage — end-to-end WebSocket dispatch over a live Vert.x server")
 @Tag("isolated-fork")
 class WebSocketRelayStageTest {
+
+    /** Closes every validator a test or a class set-up builds once that scope is over. */
+    @RegisterExtension
+    static final ClosingTokenValidators VALIDATORS = new ClosingTokenValidators();
 
     private static final String ALLOWED_ORIGIN = "https://app.example";
     private static final String FOREIGN_ORIGIN = "https://evil.example";
@@ -238,7 +244,7 @@ class WebSocketRelayStageTest {
         // wiring-versus-frame timeline into the recorder the relay awaits read on timeout.
         GatewayEdgeRoute edge = new GatewayEdgeRoute(routeTable,
                 ConfigFixtures.gateway().securityHeaders(securityHeaders()).build(),
-                EdgeFixtures.singleton(EdgeFixtures.tokenValidator()), vertx, virtualThreadExecutor,
+                EdgeFixtures.singleton(EdgeFixtures.tokenValidator(VALIDATORS)), vertx, virtualThreadExecutor,
                 new EdgeHardeningOptions(), new SheriffMetrics(new SimpleMeterRegistry()), BffRuntime.inert(),
                 EgressTrustProfiles.unconsulted(), PortalEndpoint.inert(), GatewayEdgeRouteBffWiringTest.gatewayJson(),
                 relayTimeline.observer(RelayObserver.NO_OP));
@@ -361,7 +367,7 @@ class WebSocketRelayStageTest {
     @Test
     @DisplayName("switch off: rejects a bearer handshake without a token 401 before dialing the upstream")
     void rejectsMissingBearerTokenBeforeDialSwitchOff() throws Exception {
-        HttpServer honest = EdgeFixtures.edge(vertx, virtualThreadExecutor)
+        HttpServer honest = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor)
                 .routes(wsRoute("wssecure", "/ws-secure", Require.BEARER, upstreamPort, Set.of(ALLOWED_ORIGIN), null,
                         positiveListNamingNothing()))
                 .gatewayConfig(ConfigFixtures.gateway().securityHeaders(securityHeaders())
@@ -2119,7 +2125,7 @@ class WebSocketRelayStageTest {
                             .build()));
             GatewayEdgeRoute edge = new GatewayEdgeRoute(table,
                     ConfigFixtures.gateway().securityHeaders(securityHeaders()).build(),
-                    EdgeFixtures.singleton(EdgeFixtures.tokenValidator()), vertx, virtualThreadExecutor,
+                    EdgeFixtures.singleton(EdgeFixtures.tokenValidator(VALIDATORS)), vertx, virtualThreadExecutor,
                     new EdgeHardeningOptions(), new SheriffMetrics(new SimpleMeterRegistry()),
                     GatewayEdgeRouteBffWiringTest.activeRuntime(binding), EgressTrustProfiles.unconsulted(),
                     PortalEndpoint.inert(), GatewayEdgeRouteBffWiringTest.gatewayJson(),

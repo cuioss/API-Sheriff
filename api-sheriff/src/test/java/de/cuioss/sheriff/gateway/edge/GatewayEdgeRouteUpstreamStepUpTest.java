@@ -44,6 +44,7 @@ import de.cuioss.sheriff.gateway.config.model.Require;
 import de.cuioss.sheriff.gateway.config.model.ResolvedUpstream;
 import de.cuioss.sheriff.gateway.routing.Route;
 import de.cuioss.sheriff.gateway.testsupport.Awaits;
+import de.cuioss.sheriff.gateway.testsupport.ClosingTokenValidators;
 import de.cuioss.sheriff.gateway.testsupport.ConfigFixtures;
 import de.cuioss.sheriff.gateway.testsupport.LoopbackHost;
 import de.cuioss.test.generator.Generators;
@@ -69,6 +70,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 /**
  * The upstream-signalled step-up leg at the edge: {@code TerminalDispatch} hands the head of an upstream
@@ -99,6 +101,10 @@ import org.junit.jupiter.api.Test;
 @DisplayName("GatewayEdgeRoute — the upstream-signalled step-up leg on session routes")
 @Tag("isolated-fork")
 class GatewayEdgeRouteUpstreamStepUpTest {
+
+    /** Closes the default validator of every edge a test builds once that test is over. */
+    @RegisterExtension
+    static final ClosingTokenValidators VALIDATORS = new ClosingTokenValidators();
 
     private static final CuiLogger LOGGER = new CuiLogger(GatewayEdgeRouteUpstreamStepUpTest.class);
 
@@ -231,7 +237,7 @@ class GatewayEdgeRouteUpstreamStepUpTest {
                     return SessionAuthenticationStage.RefreshResult.mediate(
                             new SessionBinding.BoundSession(refreshed(session, requested), List.of(rebindCookie)));
                 });
-        front = EdgeFixtures.edge(vertx, virtualThreadExecutor)
+        front = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor)
                 .routes(route("on", KEY_ON, Require.SESSION, true),
                         route("off", KEY_OFF, Require.SESSION, false),
                         route("open", NO_SESSION, Require.NONE, true))
