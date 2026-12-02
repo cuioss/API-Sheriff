@@ -20,9 +20,11 @@ import java.util.List;
 import java.util.Objects;
 
 import de.cuioss.sheriff.gateway.config.ConfigLogMessages;
+import de.cuioss.sheriff.gateway.config.NeutralPolicyConfigSource;
 import de.cuioss.sheriff.gateway.config.boot.ConfigBootPipeline;
 import de.cuioss.sheriff.gateway.config.load.ConfigError;
 import de.cuioss.sheriff.gateway.config.load.EnvSecretResolver;
+import de.cuioss.sheriff.gateway.config.model.AccessLogConfig;
 import de.cuioss.sheriff.gateway.config.model.EdgeHardeningConfig;
 import de.cuioss.sheriff.gateway.config.model.GatewayConfig;
 import de.cuioss.sheriff.gateway.config.model.Metadata;
@@ -52,9 +54,11 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
  * Vert.x {@code quarkus.http.limits.max-body-size} ceiling (ADR-0023), against which the
  * seam checks the largest declared {@code max_body_bytes}, because the framework rejects an
  * over-ceiling request in a root handler in front of the gateway router and the declared
- * cap would never be reached. Every refusal of the pipeline — a loader, topology,
- * validation, body-limit or route-table violation — arrives as one violation entry and
- * aborts through one path: the producer logs every problem through structured ERROR
+ * cap would never be reached. On an assembled document it additionally compares the access log the
+ * running gateway resolved with the one the bound {@code access_log} block projects (ADR-0088). Every
+ * refusal of the pipeline — a loader, topology, validation, body-limit or route-table violation — and
+ * an access-log parity refusal arrive as violation entries and
+ * abort through one path: the producer logs every problem through structured ERROR
  * {@link ConfigLogMessages} records and throws, so Quarkus exits non-zero and never
  * serves on partial configuration. On success it emits the {@code CONFIG_LOADED}
  * INFO record carrying the audit {@code config_version} and publishes the bound
@@ -70,6 +74,16 @@ public class ConfigProducer {
 
     private static final CuiLogger LOGGER = new CuiLogger(ConfigProducer.class);
 
+    /** The JSON pointer of {@code access_log.enabled} in {@code gateway.yaml}. */
+    // java:S1075 — a fixed JSON-pointer into the config document (schema key), not a customizable URI/filesystem path.
+    @SuppressWarnings("java:S1075")
+    static final String ACCESS_LOG_ENABLED_POINTER = "/access_log/enabled";
+
+    /** The JSON pointer of the {@code access_log} block in {@code gateway.yaml}. */
+    // java:S1075 — a fixed JSON-pointer into the config document (schema key), not a customizable URI/filesystem path.
+    @SuppressWarnings("java:S1075")
+    static final String ACCESS_LOG_POINTER = "/access_log";
+
     @ConfigProperty(name = "sheriff.config.dir", defaultValue = "config")
     String configDir;
 
@@ -81,6 +95,18 @@ public class ConfigProducer {
      */
     @ConfigProperty(name = "quarkus.http.limits.max-body-size")
     MemorySize frameworkBodyLimit;
+
+    /**
+     * The access-log switch the running gateway resolved, after every configuration source was
+     * arbitrated. Compared with the bound {@code access_log} block at boot (see
+     * {@link #accessLogParityViolations}); held here for the same reason as {@link #frameworkBodyLimit}.
+     */
+    @ConfigProperty(name = NeutralPolicyConfigSource.ACCESS_LOG_ENABLED, defaultValue = "false")
+    boolean resolvedAccessLogEnabled;
+
+    /** The access-log line format the running gateway resolved; compared alongside the switch. */
+    @ConfigProperty(name = NeutralPolicyConfigSource.ACCESS_LOG_PATTERN, defaultValue = "common")
+    String resolvedAccessLogPattern;
 
     /**
      * The placeholder substitution engine the boot pipeline resolves {@code ${VAR}} references
@@ -212,12 +238,66 @@ public class ConfigProducer {
         if (assembly == null) {
             throw abort(outcome.violations());
         }
+        List<ConfigError> accessLogViolations = accessLogParityViolations(assembly.gateway(),
+                resolvedAccessLogEnabled, resolvedAccessLogPattern);
+        if (!accessLogViolations.isEmpty()) {
+            throw abort(accessLogViolations);
+        }
         this.gateway = assembly.gateway();
         this.resolvedTopology = assembly.topology();
         this.routeTable = assembly.routeTable();
         this.portalCatalog = PortalCatalog.from(assembly.enabledEndpoints());
         this.built = true;
         LOGGER.info(ConfigLogMessages.INFO.CONFIG_LOADED, configVersion(gateway));
+    }
+
+    /**
+     * Judges whether the access log the running gateway resolved is the one the bound {@code access_log}
+     * block projects (ADR-0088), so the gateway never serves with a switch or a line format that
+     * {@code gateway.yaml} did not set.
+     * <p>
+     * {@code NeutralPolicyConfigSource} projects the block before CDI exists, from a bounded re-parse of
+     * {@code gateway.yaml} in the directory named by the {@code sheriff.config.dir} system property or the
+     * {@code SHERIFF_CONFIG_DIR} environment variable. Two things can make the running value differ from
+     * the bound one: that directory differs from the one the authoritative loader read (the directory set
+     * in another configuration source the projection cannot see yet), or a higher-ordinal source — a
+     * {@code -Dquarkus.http.access-log.*} system property — outranked the projection. Either way the key
+     * would silently not be the switch, or the line would not be the fixed one, so the boot is refused.
+     * <p>
+     * The judgement lives here rather than on the {@code ValidationRule} seam because it needs the
+     * resolved Quarkus configuration, which exists only in the running gateway: the rule package judges
+     * the bound documents alone and also runs offline (ADR-0062), where the bound block's only judgement
+     * is the schema's boolean typing. The pattern is compared only while the log is on, because a line
+     * that is never written cannot carry anything; a refusal names the keys and never echoes the
+     * resolved pattern.
+     *
+     * @param gateway         the bound gateway document
+     * @param resolvedEnabled the {@code quarkus.http.access-log.enabled} value the running gateway resolved
+     * @param resolvedPattern the {@code quarkus.http.access-log.pattern} value the running gateway resolved
+     * @return the refusals, empty when the running access log is exactly the projected one
+     */
+    static List<ConfigError> accessLogParityViolations(GatewayConfig gateway, boolean resolvedEnabled,
+            String resolvedPattern) {
+        boolean declared = AccessLogConfig.switchedOn(gateway.accessLog());
+        if (declared != resolvedEnabled) {
+            return List.of(new ConfigError(RuleSupport.GATEWAY_FILE, ACCESS_LOG_ENABLED_POINTER,
+                    ("access_log.enabled is %s, but the running gateway resolved %s=%s, so the key did not reach "
+                            + "the access log. The projection reads gateway.yaml from the directory named by the "
+                            + "sheriff.config.dir system property or the SHERIFF_CONFIG_DIR environment variable "
+                            + "(default 'config') and is outranked only by a system property: name the directory "
+                            + "there and remove any -D%s (ADR-0088)").formatted(declared,
+                            NeutralPolicyConfigSource.ACCESS_LOG_ENABLED, resolvedEnabled,
+                            NeutralPolicyConfigSource.ACCESS_LOG_ENABLED)));
+        }
+        if (resolvedEnabled && !NeutralPolicyConfigSource.ACCESS_LOG_LINE_PATTERN.equals(resolvedPattern)) {
+            return List.of(new ConfigError(RuleSupport.GATEWAY_FILE, ACCESS_LOG_POINTER,
+                    ("the access log is on, but the running gateway resolved a %s other than the gateway's fixed "
+                            + "pattern, so the line could carry a query string, a header or a cookie value. The "
+                            + "pattern is not configurable: remove the -D%s override (ADR-0088)").formatted(
+                            NeutralPolicyConfigSource.ACCESS_LOG_PATTERN,
+                            NeutralPolicyConfigSource.ACCESS_LOG_PATTERN)));
+        }
+        return List.of();
     }
 
     /**

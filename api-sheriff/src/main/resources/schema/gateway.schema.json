@@ -255,6 +255,18 @@
         }
       }
     },
+    "access_log": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled"],
+      "description": "The per-request access log of the main listener. Off unless this block declares enabled: true; an omitted block is off. When on, every request writes one line in the gateway's fixed pattern - method, path without the query string, protocol, status, body bytes, duration in milliseconds and the authentication branch - and never a query string, a header value, a cookie value or the remote address. The pattern is not configurable (ADR-0088). The gateway refuses to start when the running configuration resolved a different switch or a different pattern for the Quarkus access log than this block projects (enforced in code).",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "true writes one access-log line per request; false, the default, writes none."
+        }
+      }
+    },
     "security_headers": { "$ref": "#/$defs/securityHeaders" },
     "security_defaults": {
       "type": "object",

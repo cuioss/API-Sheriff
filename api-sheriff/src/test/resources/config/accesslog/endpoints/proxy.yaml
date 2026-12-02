@@ -1,0 +1,13 @@
+# yaml-language-server: $schema=../../../../../main/resources/schema/endpoint.schema.json
+# One require: none proxy route, so a request to /proxy/... is routed and records the 'none'
+# authentication branch the access-log line carries. Nothing listens on the UPSTREAM alias: the
+# dispatch fails and the gateway answers itself, which is all the access log needs.
+endpoint:
+  id: proxy
+  base_url: UPSTREAM
+  auth:
+    require: none
+  routes:
+    - id: proxy-all
+      match:
+        path_prefix: /proxy

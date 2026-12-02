@@ -1,0 +1,18 @@
+# yaml-language-server: $schema=../../../../main/resources/schema/gateway.schema.json
+# The testboot configuration with the per-request access log switched on (ADR-0088).
+# Booted by AccessLogRedactionTest, which names this directory through the sheriff.config.dir SYSTEM
+# PROPERTY: the access-log projection runs before the configuration system exists and reads only the
+# system property or SHERIFF_CONFIG_DIR, never a test-profile override.
+version: 1
+metadata:
+  config_version: "test-access-log"
+access_log:
+  enabled: true
+# Built eagerly at boot by TokenValidatorProducer, exactly as in config/testboot.
+token_validation:
+  issuers:
+    - name: test-boot-static
+      issuer: https://idp.example.com/realms/testboot
+      jwks:
+        source: file
+        file: ../integration-tests/src/main/docker/certificates/test-jwks.json

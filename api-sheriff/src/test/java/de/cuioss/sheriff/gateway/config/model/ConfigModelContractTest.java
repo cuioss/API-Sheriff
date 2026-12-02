@@ -698,12 +698,13 @@ class ConfigModelContractTest {
             // Positional on purpose: the canonical constructor is the subject the builder is compared to.
             GatewayConfig viaCtor = new GatewayConfig(2, null, null, null, null, null,
                     List.of(HttpMethod.GET), CookiesConfig.NONE, Map.of("api", anchorConfig()), null, null, null,
-                    null, null, null, null, null, null, portalConfig());
+                    null, null, null, null, null, null, portalConfig(), new AccessLogConfig(true));
             GatewayConfig viaBuilder = GatewayConfig.builder().version(2).allowedMethods(List.of(HttpMethod.GET))
                     .cookies(CookiesConfig.NONE).anchors(Map.of("api", anchorConfig())).portal(portalConfig())
-                    .build();
+                    .accessLog(AccessLogConfig.builder().enabled(true).build()).build();
             assertEquals(viaCtor, viaBuilder);
             assertEquals(portalConfig(), viaCtor.portal());
+            assertTrue(AccessLogConfig.switchedOn(viaCtor.accessLog()), "the access-log switch is the last component");
         }
 
         @Test
@@ -824,8 +825,9 @@ class ConfigModelContractTest {
         void gatewayConfigNormalizesAllAbsentComponents() {
             // Positional on purpose: the canonical constructor's null normalization is the subject.
             GatewayConfig cfg = new GatewayConfig(1, null, null, null, null, null, null, null, null, null, null, null,
-                    null, null, null, null, null, null, null);
+                    null, null, null, null, null, null, null, null);
             assertNull(cfg.metadata());
+            assertFalse(AccessLogConfig.switchedOn(cfg.accessLog()), "an omitted access_log block is off");
             assertNull(cfg.tls());
             assertNull(cfg.management());
             assertNull(cfg.securityHeaders());

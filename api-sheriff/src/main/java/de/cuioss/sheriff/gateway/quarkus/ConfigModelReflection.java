@@ -16,6 +16,7 @@
 package de.cuioss.sheriff.gateway.quarkus;
 
 import de.cuioss.sheriff.gateway.config.model.AccessLevel;
+import de.cuioss.sheriff.gateway.config.model.AccessLogConfig;
 import de.cuioss.sheriff.gateway.config.model.AnchorConfig;
 import de.cuioss.sheriff.gateway.config.model.AnchorType;
 import de.cuioss.sheriff.gateway.config.model.AssetConfig;
@@ -78,6 +79,7 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
         EgressTlsConfig.class,
         ManagementConfig.class,
         ManagementConfig.ManagementTls.class,
+        AccessLogConfig.class,
         SecurityHeadersConfig.class,
         SecurityHeadersConfig.Hsts.class,
         SecurityHeadersConfig.HeaderModes.class,

@@ -26,6 +26,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Properties;
 
+import de.cuioss.sheriff.gateway.config.NeutralPolicyConfigSource;
 import de.cuioss.sheriff.gateway.config.model.EdgeHardeningConfig;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -230,6 +231,29 @@ class ShippedApplicationPropertiesTest {
         assertEquals("32K", shipped.getProperty(MANAGEMENT_MAX_BODY_SIZE),
                 () -> MANAGEMENT_MAX_BODY_SIZE + " must stay declared at 32K in the shipped application.properties, "
                         + "or every management route buffers a request body up to the 10 MiB Quarkus default");
+    }
+
+    /**
+     * The access log's shipped defaults (ADR-0088): off, with the gateway's fixed pattern. These are the
+     * values in force when {@code NeutralPolicyConfigSource} projects nothing, so the default must be off
+     * and the pattern must be the one definition the source projects — a shipped {@code true}, or a
+     * pattern drifting from {@link NeutralPolicyConfigSource#ACCESS_LOG_LINE_PATTERN}, turns this red.
+     */
+    @Test
+    @DisplayName("The packaged file ships the access log off, with the gateway's fixed pattern")
+    void packagedFileShipsTheAccessLogOffWithTheFixedPattern() throws Exception {
+        Properties shipped = new Properties();
+        try (Reader reader = Files.newBufferedReader(PACKAGED_APPLICATION_PROPERTIES, StandardCharsets.UTF_8)) {
+            shipped.load(reader);
+        }
+
+        assertAll("the shipped access-log defaults",
+                () -> assertEquals("false", shipped.getProperty(NeutralPolicyConfigSource.ACCESS_LOG_ENABLED),
+                        "the access log must ship off: gateway.yaml's access_log.enabled is the one switch"),
+                () -> assertEquals(NeutralPolicyConfigSource.ACCESS_LOG_LINE_PATTERN,
+                        shipped.getProperty(NeutralPolicyConfigSource.ACCESS_LOG_PATTERN),
+                        "the shipped pattern must be the one the projection writes, or a boot without a readable "
+                                + "gateway.yaml would log a different line"));
     }
 
     /**

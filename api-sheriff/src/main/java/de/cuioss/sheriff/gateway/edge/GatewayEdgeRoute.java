@@ -39,6 +39,7 @@ import de.cuioss.sheriff.gateway.bff.reserved.ReservedPathRegistry;
 import de.cuioss.sheriff.gateway.bff.runtime.BffRuntime;
 import de.cuioss.sheriff.gateway.bff.runtime.ForwardedTrust;
 import de.cuioss.sheriff.gateway.bff.runtime.GatewayJson;
+import de.cuioss.sheriff.gateway.config.NeutralPolicyConfigSource;
 import de.cuioss.sheriff.gateway.config.RouteTableBuilder;
 import de.cuioss.sheriff.gateway.config.model.AuthConfig;
 import de.cuioss.sheriff.gateway.config.model.EnumerationDetectionConfig;
@@ -179,7 +180,9 @@ import org.jspecify.annotations.Nullable;
  *       fixed CSRF defence; the bearer branch does not. A cookie-forwarding route's
  *       {@linkplain Route#cookieOriginDefence() same-origin check} runs next, on an unsafe request
  *       that carries a cookie the route would forward. A {@code session_fallback} route counts the
- *       selected branch against {@link SheriffMetrics#AUTH_BRANCH_TOTAL};</li>
+ *       selected branch against {@link SheriffMetrics#AUTH_BRANCH_TOTAL}, and every routed request
+ *       records its branch label on the routing context for the access log's branch token
+ *       ({@link NeutralPolicyConfigSource#AUTH_BRANCH_DATA_KEY});</li>
  *   <li>stage 5 — the zero-trust forward policy, consuming the route's resolved
  *       {@link Route#effectiveForward() effectiveForward}, its resolved
  *       {@link Route#effectiveCookies() effectiveCookies} (which rebuilds the outbound {@code Cookie}
@@ -747,6 +750,9 @@ public class GatewayEdgeRoute {
             // carries no signal, so it never touches sheriff_auth_branch_total.
             AuthConfig effectiveAuth = route.effectiveAuth();
             AuthBranch branch = AuthBranch.resolve(effectiveAuth, request);
+            // The access log's branch token reads this (ADR-0088): the bounded label only, never request
+            // input. Written on every routed request, whether or not the log is on — one map entry.
+            ctx.put(NeutralPolicyConfigSource.AUTH_BRANCH_DATA_KEY, branch.label());
             if (effectiveAuth.effectiveSessionFallback()) {
                 sheriffMetrics.recordAuthBranch(route.id(), branch);
             }

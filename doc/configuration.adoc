@@ -136,7 +136,7 @@ file-and-JSON-pointer error before any immutable value object is built:
 
 | `schema/gateway.schema.json`
 | The global `gateway.yaml` document -- `version` (the only required key), `metadata`, `tls`,
-  `management`, `security_headers`, `security_defaults`, `allowed_methods`, `anchors`,
+  `management`, `access_log`, `security_headers`, `security_defaults`, `allowed_methods`, `anchors`,
   `upstream_defaults`, `asset_defaults`, `forwarded`, `edge_hardening`, `enumeration_detection`,
   `threat_classification`, `token_validation`, `cookies` and `oidc`.
 
@@ -251,6 +251,13 @@ management:                       # TLS policy for the management interface (hea
                                    #   plain HTTP otherwise (the audit only WARNs). false takes
                                    #   the WHOLE management surface to plain HTTP and emits a
                                    #   loud boot WARN (ApiSheriff-115)
+
+access_log:                        # OPTIONAL per-request access log of the main listener (see
+                                   #   "access_log"). Omitted => off
+  enabled: false                   # default false. true writes ONE fixed-pattern line per request:
+                                   #   method, path WITHOUT query, protocol, status, bytes, duration,
+                                   #   auth branch -- never a query string, header, cookie or client
+                                   #   address. The pattern is not configurable (ADR-0088)
 
 security_headers:                  # response-header middleware (global block). Seeded onto every
                                    #   response; once a route is selected, an anchor block REPLACES
@@ -649,8 +656,8 @@ Four operator-layer topics live in their own pages:
 
 == Field Reference
 
-The endpoint-identity, portal and catalog blocks are documented below. Every other block has a
-subsystem reference of its own:
+The endpoint-identity, access-log, portal and catalog blocks are documented below. Every other block
+has a subsystem reference of its own:
 
 [cols="2,5", options="header"]
 |===
@@ -722,6 +729,44 @@ reference for the `anchors` block and the `anchor` membership field),
 The policy blocks among them -- `auth`, `allowed_methods`, `upstream_defaults`, `security_filter`,
 `forward` and `cookies` -- are the endpoint's defaults for its routes, resolved by
 link:user/anchors.adoc#_policy_block_resolution[Policy-block resolution].
+
+[[_access_log]]
+=== `access_log`
+
+The per-request access log of the main listener
+(link:adr/0088-The_per-request_access_log_is_off_by_default_and_writes_one_fixed_gateway-owned_pattern.adoc[ADR-0088]).
+An optional `gateway.yaml` block with one key. Omitted, or declared with `enabled: false`, the
+gateway writes no access-log line.
+
+[cols="1,1,4", options="header"]
+|===
+| Key | Default | Meaning
+
+| `enabled`
+| `false`
+| `true` writes one line per request in the gateway's fixed pattern; `false` writes none. Required
+  when the block is declared.
+|===
+
+What a line carries, and what it never carries, is described in
+link:architecture/observability-and-errors.adoc#_access_log[Observability -- Access log]. The pattern
+is not configurable: there is no `pattern` key, and a block naming one is refused by the schema.
+
+*The block is the one switch.* The gateway projects it onto `quarkus.http.access-log.enabled` and
+the fixed `quarkus.http.access-log.pattern` at a configuration ordinal above the environment, so
+`QUARKUS_HTTP_ACCESS_LOG_ENABLED` and `QUARKUS_HTTP_ACCESS_LOG_PATTERN` change nothing. The
+projection reads `gateway.yaml` from the directory named by the `sheriff.config.dir` system property
+or the `SHERIFF_CONFIG_DIR` environment variable (default `config`), before the rest of the
+configuration exists. The gateway refuses to start when the access log it resolved differs from the
+one this block projects -- a `-Dquarkus.http.access-log.enabled` or `-Dquarkus.http.access-log.pattern`
+system property, or a configuration directory named somewhere the projection cannot read it. The
+offline check `--validate-config` validates the block's shape only; the parity check needs the
+running configuration.
+
+The other `quarkus.http.access-log.*` keys -- where the line goes (`log-to-file`, `log-directory`,
+`base-file-name`, `rotate`, `category`) and which paths it skips (`exclude-pattern`) -- stay with the
+deployment: none of them can add content to the line. By default the line is written to the console
+log under the category `io.quarkus.http.access-log`, at `INFO`.
 
 [[_portal]]
 === `portal`

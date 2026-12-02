@@ -303,7 +303,7 @@ extension builds a working validator and its probes see real issuers.
 
 Rejected on four counts:
 
-* *A live CDI seam exists.* `NeutralTlsConfigSource` projects configuration only where no live seam
+* *A live CDI seam exists.* `NeutralPolicyConfigSource` projects configuration only where no live seam
   can reach. Its own javadoc declines to project the `tls` block for exactly that reason.
   `TokenValidatorProducer` is such a seam for token validation, and the resolver already observes
   what it builds.

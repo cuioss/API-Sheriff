@@ -31,8 +31,14 @@ import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
 
 /**
- * Projects the neutral {@code management} policy block of {@code gateway.yaml} onto the
- * {@code quarkus.*} key that no other seam can reach.
+ * Projects the neutral policy blocks of {@code gateway.yaml} — {@code management} and
+ * {@code access_log} — onto the {@code quarkus.*} keys that no other seam can reach.
+ * <p>
+ * Both blocks share one property: the Quarkus machinery they govern is built from configuration
+ * alone, before or outside the CDI container, so a bean cannot reach it. The management interface is
+ * built without enumerating any {@code HttpServerOptionsCustomizer}, and the access-log handler is
+ * built by the HTTP recorder from {@code quarkus.http.access-log.*} as the router is assembled. The only
+ * remaining lever on either is the configuration the recorder reads. Hence this source.
  * <p>
  * The sibling top-level {@code tls} block is deliberately <em>not</em> read here. It governs the
  * terminated listener, which has a live CDI seam
@@ -40,22 +46,12 @@ import org.yaml.snakeyaml.Yaml;
  * options Quarkus actually built — a strictly better instrument than projecting configuration blind.
  * Parsing it here as well would be a second reader of a block this source has no key to emit for.
  * <p>
- * <strong>Why a {@code ConfigSource} at all.</strong> The terminated main HTTPS listener is
- * configured through {@code HttpServerOptionsCustomizer}, which Quarkus enumerates from the CDI
- * container after building the SSL options — that is the seam
- * {@link de.cuioss.sheriff.gateway.tls.TlsServerCustomizer} uses. The <em>management</em> interface
- * never enumerates customizers, so that seam is unavailable there; the only remaining lever on the
- * management listener is the configuration the recorder reads. Hence this source.
- * <p>
  * <strong>Why the ordinal must beat the environment.</strong> The ordinal is deliberately above the
  * environment-variable source's 300, because a policy this source projects has to win over the same
  * knob supplied as a deployment environment variable — otherwise a policy named in
  * {@code gateway.yaml} would silently not take effect. That is safe only because of the
  * policy-keys-only constraint below: no deployment-bound knob is ever projected, so nothing the
- * deployment owns — ports, trust material, key material — can be outranked by surprise. The one
- * policy key this source does project is reachable from the environment as
- * {@code QUARKUS_MANAGEMENT_TLS_CONFIGURATION_NAME}, and that sharing is by design: when both doors
- * set it, {@code gateway.yaml} wins, which is what the higher ordinal exists to guarantee.
+ * deployment owns — ports, trust material, key material — can be outranked by surprise.
  * <p>
  * <strong>Hard constraint — never project {@code quarkus.tls.key-store.*} (or any other key
  * material into the DEFAULT TLS registry bucket).</strong> {@code HttpServerOptionsUtils}'
@@ -79,34 +75,47 @@ import org.yaml.snakeyaml.Yaml;
  * <strong>Why it cannot read {@link de.cuioss.sheriff.gateway.config.model.GatewayConfig}.</strong> A
  * {@code ConfigSource} is instantiated while the configuration system itself is being built, long
  * before CDI exists — so the bound model, its loader, and its validator are all unavailable. This
- * class therefore re-reads {@code gateway.yaml} directly with SnakeYAML and parses only the one
- * policy block it projects from. That is a deliberate, bounded duplication of a small slice of
- * parsing, not a second configuration pipeline: the authoritative parse, schema validation and
- * semantic validation still happen once, later, in {@code ConfigLoader} and {@code ConfigValidator}.
- * A malformed or absent document is silently ignored here, because failing the boot is that pipeline's
- * job and doing it twice would produce a worse, earlier, context-free error.
+ * class therefore re-reads {@code gateway.yaml} directly with SnakeYAML and parses only the policy
+ * blocks it projects from. That is a deliberate, bounded duplication of a small slice of parsing, not
+ * a second configuration pipeline: the authoritative parse, schema validation and semantic validation
+ * still happen once, later, in {@code ConfigLoader} and {@code ConfigValidator}. A malformed or absent
+ * document is silently ignored here, because failing the boot is that pipeline's job and doing it twice
+ * would produce a worse, earlier, context-free error. For the access log the two parses are held
+ * together after the fact: {@code ConfigProducer} refuses the boot when the switch and pattern the
+ * running gateway resolved differ from what the bound {@code access_log} block projects — the case
+ * this source read a different directory than the loader, or a higher-ordinal source outranked it.
  * <p>
- * <strong>What is projected.</strong> Exactly one key, and only when {@code gateway.yaml} declares
- * {@code management.tls.enabled: false}: {@code quarkus.management.tls-configuration-name} is set to
- * the key-less {@value #PLAIN_MANAGEMENT_BUCKET} bucket the shipped {@code application.properties}
- * declares unconditionally. Selecting a bucket that carries no key material <em>is</em> the disable —
- * the named lookup resolves, the absent key material is null-guarded rather than throwing, and
+ * <strong>What is projected — {@code management}.</strong> Exactly one key, and only when
+ * {@code gateway.yaml} declares {@code management.tls.enabled: false}:
+ * {@code quarkus.management.tls-configuration-name} is set to the key-less
+ * {@value #PLAIN_MANAGEMENT_BUCKET} bucket the shipped {@code application.properties} declares
+ * unconditionally. Selecting a bucket that carries no key material <em>is</em> the disable — the named
+ * lookup resolves, the absent key material is null-guarded rather than throwing, and
  * {@code VertxHttpRecorder.initializeManagementInterface} substitutes the plain options because
- * {@code getKeyCertOptions()} is {@code null}.
- * <p>
- * <strong>Why an absent or {@code true} value projects nothing.</strong> The no-projection is
- * deliberate, not a gap. HTTPS is the management interface's intended posture and needs no key to
- * express it (it is served only when key material is supplied; otherwise the port falls back to plain
- * HTTP), and projecting nothing is what keeps the deployment-level
+ * {@code getKeyCertOptions()} is {@code null}. An absent or {@code true} value projects nothing, and
+ * the no-projection is deliberate: HTTPS is the management interface's intended posture and needs no
+ * key to express it (it is served only when key material is supplied; otherwise the port falls back to
+ * plain HTTP), and projecting nothing is what keeps the deployment-level
  * {@code QUARKUS_MANAGEMENT_TLS_CONFIGURATION_NAME} a working route onto the same Quarkus key. The
- * neutral {@code gateway.yaml} door and the deployment door are therefore two routes onto ONE lever
- * rather than two competing mechanisms with a precedence puzzle between them — which is only true for
- * as long as the secure case stays silent (see ADR-0025).
+ * neutral door and the deployment door are therefore two routes onto ONE lever rather than two
+ * competing mechanisms — which is only true for as long as the secure case stays silent (ADR-0025).
+ * <p>
+ * <strong>What is projected — {@code access_log}.</strong> Whenever the document is readable, the
+ * switch and the line format are both projected, every time: {@value #ACCESS_LOG_ENABLED} is
+ * {@code true} only when the document declares {@code access_log.enabled: true} and {@code false}
+ * otherwise, and {@value #ACCESS_LOG_PATTERN} is always the fixed {@link #ACCESS_LOG_LINE_PATTERN}.
+ * The asymmetry with {@code management} is the point (ADR-0088): here the secure posture is "off, and
+ * when on, this exact line", and silence would hand both keys to the environment — a
+ * {@code QUARKUS_HTTP_ACCESS_LOG_PATTERN} could then widen the line to the request line or a header.
+ * Projecting both keys at this ordinal makes {@code access_log.enabled} the one switch and the pattern
+ * gateway-owned. When the log is on, {@value #RECORD_REQUEST_START_TIME} is projected {@code true} as
+ * well, because the pattern's duration token reads the start time Quarkus records only under that
+ * key. Each of these is a policy key, so the constraint above holds.
  *
  * @author API Sheriff Team
  * @since 1.0
  */
-public final class NeutralTlsConfigSource implements ConfigSource {
+public final class NeutralPolicyConfigSource implements ConfigSource {
 
     /**
      * The ordinal of this source. Above the environment-variable source's 300 so a policy named in
@@ -124,26 +133,64 @@ public final class NeutralTlsConfigSource implements ConfigSource {
     public static final String PLAIN_MANAGEMENT_BUCKET = "plain-management";
 
     /**
-     * The single Quarkus key this source ever projects. Runtime configuration, so the deployment can
+     * The Quarkus key the management opt-out projects. Runtime configuration, so the deployment can
      * reach the same lever through {@code QUARKUS_MANAGEMENT_TLS_CONFIGURATION_NAME}.
      */
     public static final String MANAGEMENT_TLS_CONFIGURATION_NAME = "quarkus.management.tls-configuration-name";
 
-    private static final String NAME = "NeutralTlsConfigSource[gateway.yaml]";
+    /** The Quarkus switch of the main listener's access log, projected from {@code access_log.enabled}. */
+    public static final String ACCESS_LOG_ENABLED = "quarkus.http.access-log.enabled";
+
+    /** The Quarkus key carrying the access-log line format, always projected as {@link #ACCESS_LOG_LINE_PATTERN}. */
+    public static final String ACCESS_LOG_PATTERN = "quarkus.http.access-log.pattern";
+
+    /**
+     * The Quarkus key that makes the HTTP layer record each request's start time — the input of the
+     * pattern's duration token {@code %D}, which renders {@code -} without it. Projected {@code true}
+     * only while the access log is on.
+     */
+    public static final String RECORD_REQUEST_START_TIME = "quarkus.http.record-request-start-time";
+
+    /**
+     * The routing-context data key under which the edge records the authentication branch it resolved
+     * for a request ({@code none}, {@code bearer} or {@code session}), read back by the
+     * {@code %{d,...}} token of {@link #ACCESS_LOG_LINE_PATTERN}. A request that ended before a route
+     * was selected carries no branch, and the token renders {@code -}.
+     */
+    public static final String AUTH_BRANCH_DATA_KEY = "sheriff.auth-branch";
+
+    /**
+     * The one access-log line format, fixed and gateway-owned (ADR-0088): method ({@code %m}), path
+     * without the query string ({@code %R}), protocol ({@code %H}), status ({@code %s}), body bytes
+     * ({@code %b}), duration in milliseconds ({@code %D}) and the authentication branch.
+     * <p>
+     * The tokens are chosen against what Quarkus 3.40.1 actually reads: {@code %R} reads the request
+     * path, while {@code %U} reads the request URI and {@code %r} the request line, both of which carry
+     * the query string — so neither appears. No header ({@code %{i,...}}), response header
+     * ({@code %{o,...}}), cookie ({@code %{c,...}}), query ({@code %q}, {@code %{q,...}}), all-headers
+     * or remote-address token appears either, so an {@code Authorization}, {@code Cookie},
+     * {@code Set-Cookie} or {@code Referer} value, a query-string secret and the client address can
+     * never reach the line. The shipped {@code application.properties} declares the same value, and a
+     * test requires the two to be equal.
+     */
+    public static final String ACCESS_LOG_LINE_PATTERN = "%m %R %H %s %b %D %{d," + AUTH_BRANCH_DATA_KEY + "}";
+
+    private static final String NAME = "NeutralPolicyConfigSource[gateway.yaml]";
     private static final String MANAGEMENT_BLOCK = "management";
+    private static final String ACCESS_LOG_BLOCK = "access_log";
     private static final String TLS_BLOCK = "tls";
     private static final String ENABLED_KEY = "enabled";
     private static final String CONFIG_DIR_PROPERTY = "sheriff.config.dir";
     private static final String CONFIG_DIR_ENV = "SHERIFF_CONFIG_DIR";
     private static final String DEFAULT_CONFIG_DIR = "config";
     private static final String GATEWAY_FILE = "gateway.yaml";
-    /** The only block this source ever reads — the neutral management policy block. */
-    private static final List<String> POLICY_BLOCKS = List.of(MANAGEMENT_BLOCK);
+    /** The only blocks this source ever reads — the neutral policy blocks it projects from. */
+    private static final List<String> POLICY_BLOCKS = List.of(MANAGEMENT_BLOCK, ACCESS_LOG_BLOCK);
     private static final int MAX_YAML_NESTING_DEPTH = 100;
     private static final int MAX_YAML_ALIASES = 50;
     private static final int MAX_YAML_STRING_LENGTH = 1024 * 1024;
 
-    private static final CuiLogger LOGGER = new CuiLogger(NeutralTlsConfigSource.class);
+    private static final CuiLogger LOGGER = new CuiLogger(NeutralPolicyConfigSource.class);
 
     private final Map<String, String> projected;
 
@@ -152,7 +199,7 @@ public final class NeutralTlsConfigSource implements ConfigSource {
      * key set once. The projection is immutable for the lifetime of the source, matching the
      * gateway's read-once-at-startup configuration model.
      */
-    public NeutralTlsConfigSource() {
+    public NeutralPolicyConfigSource() {
         this(resolveConfigDir());
     }
 
@@ -161,7 +208,7 @@ public final class NeutralTlsConfigSource implements ConfigSource {
      *
      * @param configDir the directory holding {@code gateway.yaml}
      */
-    public NeutralTlsConfigSource(Path configDir) {
+    public NeutralPolicyConfigSource(Path configDir) {
         this.projected = project(readPolicyBlocks(configDir));
     }
 
@@ -191,20 +238,38 @@ public final class NeutralTlsConfigSource implements ConfigSource {
     }
 
     /**
+     * The access-log keys this source projects for a given switch — the one derivation both the
+     * projection and the boot-time parity check in {@code ConfigProducer} compare against.
+     *
+     * @param enabled whether the bound {@code access_log} block switches the log on
+     * @return the projected access-log keys and their values
+     */
+    public static Map<String, String> accessLogProjection(boolean enabled) {
+        if (enabled) {
+            return Map.of(ACCESS_LOG_ENABLED, Boolean.TRUE.toString(), ACCESS_LOG_PATTERN, ACCESS_LOG_LINE_PATTERN,
+                    RECORD_REQUEST_START_TIME, Boolean.TRUE.toString());
+        }
+        return Map.of(ACCESS_LOG_ENABLED, Boolean.FALSE.toString(), ACCESS_LOG_PATTERN, ACCESS_LOG_LINE_PATTERN);
+    }
+
+    /**
      * Computes the keys this source projects from the parsed policy blocks.
      * <p>
-     * The projection is deliberately one-sided: only {@code management.tls.enabled: false} produces a
-     * key. Absent, {@code true}, and every shape the schema will later reject all project nothing, so
-     * the HTTPS posture is expressed by silence and the deployment keeps its own route onto
-     * {@value #MANAGEMENT_TLS_CONFIGURATION_NAME}.
+     * An unreadable document projects nothing. A readable one always projects the access-log switch
+     * and pattern, and additionally the management opt-out when — and only when —
+     * {@code management.tls.enabled: false} is declared.
      */
     private static Map<String, String> project(@Nullable Map<String, Object> policyBlocks) {
-        if (policyBlocks == null || !managementTlsDisabled(policyBlocks)) {
+        if (policyBlocks == null) {
             return Map.of();
         }
-        LOGGER.debug("gateway.yaml declares %s.%s.%s=false — selecting the key-less '%s' TLS bucket",
-                MANAGEMENT_BLOCK, TLS_BLOCK, ENABLED_KEY, PLAIN_MANAGEMENT_BUCKET);
-        return Map.of(MANAGEMENT_TLS_CONFIGURATION_NAME, PLAIN_MANAGEMENT_BUCKET);
+        Map<String, String> keys = new HashMap<>(accessLogProjection(accessLogEnabled(policyBlocks)));
+        if (managementTlsDisabled(policyBlocks)) {
+            LOGGER.debug("gateway.yaml declares %s.%s.%s=false — selecting the key-less '%s' TLS bucket",
+                    MANAGEMENT_BLOCK, TLS_BLOCK, ENABLED_KEY, PLAIN_MANAGEMENT_BUCKET);
+            keys.put(MANAGEMENT_TLS_CONFIGURATION_NAME, PLAIN_MANAGEMENT_BUCKET);
+        }
+        return Map.copyOf(keys);
     }
 
     /**
@@ -222,7 +287,20 @@ public final class NeutralTlsConfigSource implements ConfigSource {
     }
 
     /**
-     * Parses {@code gateway.yaml} and returns only the {@code management} policy block.
+     * Answers whether the document explicitly switches the access log on.
+     * <p>
+     * Shape-guarded for the same reason as {@link #managementTlsDisabled}: anything but a literal
+     * boolean {@code true} — an absent block, a block that is not a map, a quoted {@code "true"} —
+     * reads as off, which is the fail-safe direction, and {@code ConfigLoader} rejects the malformed
+     * shapes moments later.
+     */
+    private static boolean accessLogEnabled(Map<String, Object> policyBlocks) {
+        return policyBlocks.get(ACCESS_LOG_BLOCK) instanceof Map<?, ?> accessLog
+                && Boolean.TRUE.equals(accessLog.get(ENABLED_KEY));
+    }
+
+    /**
+     * Parses {@code gateway.yaml} and returns only the policy blocks this source reads.
      * Returns {@code null} when the document is absent or cannot be parsed — the authoritative
      * loader reports those failures with full context, so this early pass stays silent.
      */
@@ -289,7 +367,7 @@ public final class NeutralTlsConfigSource implements ConfigSource {
     }
 
     /**
-     * Discovers {@link NeutralTlsConfigSource} for both the JVM and the native image.
+     * Discovers {@link NeutralPolicyConfigSource} for both the JVM and the native image.
      * <p>
      * Registration goes through a provider rather than listing the source directly under
      * {@code META-INF/services/org.eclipse.microprofile.config.spi.ConfigSource} so the source is
@@ -311,7 +389,7 @@ public final class NeutralTlsConfigSource implements ConfigSource {
 
         @Override
         public Iterable<ConfigSource> getConfigSources(ClassLoader forClassLoader) {
-            return List.of(new NeutralTlsConfigSource());
+            return List.of(new NeutralPolicyConfigSource());
         }
     }
 }

@@ -500,16 +500,18 @@ seams bind the policy:
   `quarkus.http.ssl.certificate.*`.
 
 | Management interface
-| `NeutralTlsConfigSource`, a SmallRye `ConfigSource` projecting `management.tls.enabled: false`
-  onto `quarkus.management.tls-configuration-name`.
+| `NeutralPolicyConfigSource`, a SmallRye `ConfigSource` projecting `management.tls.enabled: false`
+  onto `quarkus.management.tls-configuration-name`. The same source also projects the `access_log`
+  switch and fixed pattern
+  (link:../adr/0088-The_per-request_access_log_is_off_by_default_and_writes_one_fixed_gateway-owned_pattern.adoc[ADR-0088]).
 | `VertxHttpRecorder.initializeManagementInterface` never enumerates `HttpServerOptionsCustomizer`
   beans, so a config source is the seam *by elimination*.
 |===
 
-*The projecting source runs before CDI exists.* `NeutralTlsConfigSource` re-reads `gateway.yaml`
+*The projecting source runs before CDI exists.* `NeutralPolicyConfigSource` re-reads `gateway.yaml`
 with SnakeYAML under the same expansion-bomb caps as the authoritative loader
 (link:../adr/0010-YAML_expansion_limits_enforced_in_a_compose-only_pre-pass_before_bind.adoc[ADR-0010])
-and parses only the `management` block:
+and parses only the `management` and `access_log` blocks:
 
 * *The duplication is bounded and one-directional.* Parsing, schema validation and semantic
   validation still happen once in `ConfigLoader` and `ConfigValidator`; the early pass reads one

@@ -398,6 +398,57 @@ The probe reads the datum from a *non-fetching* view, and `oidc_discovery` never
 Health payloads report *state tokens only, never cause* (never exposing issuer URLs, internal
 hostnames, TLS paths, or exception messages).
 
+[[_access_log]]
+== Access Log
+
+The gateway writes no per-request access log unless `gateway.yaml` switches it on with
+link:../configuration.adoc#_access_log[`access_log.enabled: true`]
+(link:../adr/0088-The_per-request_access_log_is_off_by_default_and_writes_one_fixed_gateway-owned_pattern.adoc[ADR-0088]).
+The metrics above are always on and carry no request-derived input; the access log is the one
+per-request record, and it is off by default because a per-request line is exactly where a secret
+slips into a log.
+
+*What a line carries.* Switched on, the main listener writes one line per request, in one fixed,
+gateway-owned pattern -- `%m %R %H %s %b %D %{d,sheriff.auth-branch}`:
+
+[cols="1,1,3", options="header"]
+|===
+| Field | Token | Value
+
+| Method | `%m` | The request method.
+| Path | `%R` | The request path *without* the query string, as the client sent it.
+| Protocol | `%H` | The HTTP version of the request, for example `HTTP/1.1`.
+| Status | `%s` | The response status the client received -- the uniform `404` included, never the
+  true event behind it (that stays on `sheriff_errors_total`).
+| Body bytes | `%b` | The response body bytes sent, `-` for none.
+| Duration | `%D` | Milliseconds from the start of the request to the end of the response.
+| Authentication branch | `%{d,sheriff.auth-branch}` | `none`, `bearer` or `session` -- the branch
+  the gateway resolved for the selected route; `-` when the request ended before a route was selected
+  (an unrouted `404`, a stage-1 rejection, a reserved path, the portal).
+|===
+
+The branch field is the label the edge records on every routed request; the
+`sheriff_auth_branch_total` counter above still counts only `session_fallback` routes. The line has no
+timestamp of its own: the log record carrying it does. It is written to the console log under the
+category `io.quarkus.http.access-log`, at `INFO`, unless the deployment points it elsewhere through the
+other `quarkus.http.access-log.*` keys. Quarkus mounts the access-log handler according to the context
+path; the line is proven by test for the default context path `/` only, and a build with a
+link:../user/context-path.adoc[non-default context path] is not covered by a test.
+
+*What a line never carries.* No query string -- `%U` and `%r` are not used, because in Quarkus 3.40.1
+both carry it (`%U` reads the request URI, `%r` the request line). No request or response header value,
+so no `Authorization`, `Cookie`, `Set-Cookie` or `Referer` value. No cookie, no query parameter and no
+client address or host name. A path segment is logged as sent, so a credential an application puts in
+the *path* would reach the line; the gateway's own reserved paths carry none.
+
+*The pattern is fixed.* `gateway.yaml` has no key for it. The gateway projects the switch and the
+pattern at a configuration ordinal above the environment, so neither `QUARKUS_HTTP_ACCESS_LOG_ENABLED`
+nor `QUARKUS_HTTP_ACCESS_LOG_PATTERN` changes them, and it refuses to start when the running
+configuration resolved anything else -- including a `-Dquarkus.http.access-log.enabled` or
+`-Dquarkus.http.access-log.pattern` system property, the one source that outranks the projection.
+There is therefore no system-property residual for the content of the line: a deployment chooses only
+where the line goes and which paths it skips, never what it holds.
+
 [[_threat_alert_document]]
 == The Threat ALERT Document
 
