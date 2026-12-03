@@ -36,6 +36,7 @@ import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpClientOptions;
 import io.vertx.core.http.PoolOptions;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -51,6 +52,7 @@ import org.junit.jupiter.params.provider.ValueSource;
  */
 @EnableTestLogger
 @DisplayName("EgressClients — the wait-queue bound and the dial timeout of every upstream client")
+@Tag("isolated-fork")
 class EgressClientsTest {
 
     @ParameterizedTest(name = "admission_cap {0}")
