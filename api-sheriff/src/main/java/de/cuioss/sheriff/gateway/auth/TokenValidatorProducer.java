@@ -267,7 +267,7 @@ public class TokenValidatorProducer {
         IssuerConfig.Jwks jwks = issuer.jwks();
         if (jwks == null) {
             throw new GatewayException(EventType.CONFIG_INVALID,
-                    issuerSubject(issuer) +"' declares no jwks source");
+                    issuerSubject(issuer) + "' declares no jwks source");
         }
         if (SOURCE_HTTP.equals(jwks.source())) {
             HttpJwksLoaderConfig first = toHttpJwksLoaderConfig(issuer, jwks);
@@ -287,14 +287,14 @@ public class TokenValidatorProducer {
             String file = jwks.file();
             if (file == null) {
                 throw new GatewayException(EventType.CONFIG_INVALID,
-                        issuerSubject(issuer) +"' jwks source 'file' declares no file path");
+                        issuerSubject(issuer) + "' jwks source 'file' declares no file path");
             }
             return new RetryingJwksLoader(issuer.name(), () -> JwksLoaderFactory.createFileLoader(file),
                     Duration.ZERO, Duration.ZERO, Duration.ZERO);
         }
         throw new GatewayException(EventType.CONFIG_INVALID,
-                issuerSubject(issuer) +"' declares unsupported jwks source '"
-                + RuleSupport.renderForMessage(String.valueOf(jwks.source())) + "'");
+                issuerSubject(issuer) + "' declares unsupported jwks source '"
+                        + RuleSupport.renderForMessage(String.valueOf(jwks.source())) + "'");
     }
 
     /**
@@ -390,14 +390,14 @@ public class TokenValidatorProducer {
         String url = jwks.url();
         if (url == null) {
             throw new GatewayException(EventType.CONFIG_INVALID,
-                    issuerSubject(issuer) +"' jwks source 'http' declares no url");
+                    issuerSubject(issuer) + "' jwks source 'http' declares no url");
         }
         String tlsProfile = jwks.tlsProfile();
         // Refused BEFORE the builder is touched, so the operator gets a CONFIG_INVALID naming both
         // keys and the issuer instead of token-sheriff's IllegalArgumentException from build().
         if (!jwksVerifyHostname && tlsProfile != null) {
             throw new GatewayException(EventType.CONFIG_INVALID,
-                    issuerSubject(issuer) +"' names jwks.tls_profile '" + RuleSupport.renderForMessage(tlsProfile)
+                    issuerSubject(issuer) + "' names jwks.tls_profile '" + RuleSupport.renderForMessage(tlsProfile)
                             + "' while egress_tls.jwks_verify_hostname is false — the two are mutually "
                             + "exclusive. The hostname relaxation applies only to the default-trust-store "
                             + "context the JWKS client derives, so a profile-supplied context leaves "
@@ -472,7 +472,7 @@ public class TokenValidatorProducer {
         }
         if (host == null) {
             throw new GatewayException(EventType.CONFIG_INVALID,
-                    issuerSubject(issuer) +"' jwks source 'http' declares no allowed_egress_hosts and its "
+                    issuerSubject(issuer) + "' jwks source 'http' declares no allowed_egress_hosts and its "
                             + "jwks.url names no host to derive the egress allowance from; declare a jwks.url "
                             + "with a host, or list the JWKS host in allowed_egress_hosts");
         }

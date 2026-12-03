@@ -288,7 +288,7 @@ class RetryingJwksLoaderTest {
                             message.contains("primary\\u000AApiSheriff-200 forged")), () -> "got: " + retries),
                     () -> assertFalse(captured.isEmpty(), "the loader's own records were captured"),
                     () -> assertTrue(captured.stream().noneMatch(message -> message != null
-                            && message.indexOf('\n') >= 0),
+                                    && message.indexOf('\n') >= 0),
                             () -> "no record of the loader may carry a raw line feed: " + captured));
         } finally {
             loader.close();

@@ -87,7 +87,7 @@ class PortalProducerTest {
 
     @Test
     @DisplayName("An escape character in the template directory reaches PORTAL_ENABLED escaped")
-    void escapesAnEscapeCharacterInTheEnabledTemplateSource() throws IOException {
+    void escapesAnEscapeCharacterInTheEnabledTemplateSource() throws Exception {
         Path templateDir = createDirectory(root, "templates" + (char) 0x1B + "dir");
         assumeTrue(templateDir != null, "the file system refuses an escape character in a directory name");
         Files.writeString(templateDir.resolve("portal.html"), "<h1>{title}</h1>", StandardCharsets.UTF_8);
