@@ -146,9 +146,11 @@ can add content to the line, so they stay deployment-bound and are not projected
   `AccessLogRedactionTest` drives the shipped pattern against a live gateway with a query string, an
   `Authorization` header and a `Cookie` header and fails when any of their values reaches the line, so
   an upgrade that widened `%R` would turn it red.
-* *The projection and the bind drift.* Both derive the access-log keys from one method,
-  `NeutralPolicyConfigSource.accessLogProjection`, and the boot refuses a running configuration that
-  differs from it.
+* *The projection and the bind drift.* The source derives the access-log keys through
+  `NeutralPolicyConfigSource.accessLogProjection`. The boot check does not call that method: it
+  refuses a running configuration whose resolved switch or pattern differs from the bound switch and
+  the fixed pattern constant. A key added to the projection alone, such as
+  `quarkus.http.record-request-start-time` today, is therefore not covered by the check.
 
 == Alternatives Considered
 
