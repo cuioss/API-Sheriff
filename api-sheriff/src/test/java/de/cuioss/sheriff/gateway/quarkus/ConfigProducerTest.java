@@ -486,6 +486,29 @@ class ConfigProducerTest {
                         "only the log rendering is escaped; the bound value stays as configured"));
     }
 
+    /**
+     * {@code metadata.config_version} is the audit stamp of the loaded configuration, so the
+     * {@code CONFIG_LOADED} record carries it whole: two long stamps may differ only at their end.
+     */
+    @Test
+    void shouldKeepTheWholeConfigVersionInTheLoadedRecord() throws Exception {
+        String stamp = "release-" + "0".repeat(80) + "-tail";
+        Files.writeString(configDir.resolve("gateway.yaml"), """
+                version: 1
+                metadata:
+                  config_version: "%s"
+                """.formatted(stamp));
+        ConfigProducer producer = new ConfigProducer();
+        producer.configDir = configDir.toString();
+        producer.frameworkBodyLimit = MemorySize.of(FRAMEWORK_LIMIT_BYTES);
+        producer.resolvedAccessLogEnabled = false;
+        producer.resolvedAccessLogPattern = "common";
+
+        producer.onStartup(null);
+
+        LogAsserts.assertLogMessagePresentContaining(TestLogLevel.INFO, "config_version='" + stamp + "'");
+    }
+
     @Test
     void shouldBuildOnceAndCacheTheResult() throws Exception {
         ConfigProducer producer = producerForValidConfig();

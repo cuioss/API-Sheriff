@@ -157,11 +157,10 @@ can add content to the line, so they stay deployment-bound and are not projected
   `AccessLogRedactionTest` drives the shipped pattern against a live gateway with a query string, an
   `Authorization` header and a `Cookie` header and fails when any of their values reaches the line, so
   an upgrade that widened `%R` would turn it red.
-* *The projection and the bind drift.* The source derives the access-log keys through
-  `NeutralPolicyConfigSource.accessLogProjection`. The boot check does not call that method: it
-  compares each resolved key -- the switch, the pattern and the start-time key -- with the bound switch
-  and a fixed expectation of its own. It covers every key the projection emits today, but a key added
-  to the projection later is not covered until the check compares it too.
+* *The projection and the bind drift.* The source and the boot check both derive the access-log keys
+  from `NeutralPolicyConfigSource.accessLogProjection`. The check reads the resolved value of each key
+  separately, so a key added to the projection without a resolved value in the check refuses every
+  boot with the log on until the check reads it.
 
 == Alternatives Considered
 

@@ -17,6 +17,7 @@ package de.cuioss.sheriff.gateway.quarkus;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 import de.cuioss.sheriff.gateway.config.ConfigLogMessages;
@@ -257,8 +258,10 @@ public class ConfigProducer {
         this.routeTable = assembly.routeTable();
         this.portalCatalog = PortalCatalog.from(assembly.enabledEndpoints());
         this.built = true;
+        // Escaped but never cut: config_version is the audit stamp, and two long values may differ only
+        // at their end.
         LOGGER.info(ConfigLogMessages.INFO.CONFIG_LOADED,
-                RuleSupport.renderForMessage(configVersion(assembly.gateway())));
+                RuleSupport.renderForLog(configVersion(assembly.gateway())));
     }
 
     /**
@@ -279,12 +282,12 @@ public class ConfigProducer {
      * the bound documents alone and also runs offline (ADR-0062), where the bound block's only judgement
      * is the schema's boolean typing.
      * <p>
-     * Three keys are compared, which are every key the projection emits for the access log: the switch
-     * always, and — only while the log is on, because a line that is never written cannot carry or lose
-     * anything — the pattern, which must be the fixed one, and
-     * {@code quarkus.http.record-request-start-time}, which must be {@code true}: without it the
-     * line's duration token renders {@code -}, so a {@code -D} override of it would silently drop the
-     * duration from every line. A refusal names the keys and never echoes the resolved pattern.
+     * The switch is compared always. While the log is on — and only then, because a line that is never
+     * written cannot carry or lose anything — every key of
+     * {@link NeutralPolicyConfigSource#accessLogProjection} must resolve to its projected value: today
+     * the fixed pattern, and {@code quarkus.http.record-request-start-time} as {@code true}, without
+     * which the line's duration token renders {@code -}. A refusal names the keys and never echoes the
+     * resolved pattern.
      *
      * @param gateway                  the bound gateway document
      * @param resolvedEnabled          the {@code quarkus.http.access-log.enabled} value the running gateway
@@ -308,23 +311,40 @@ public class ConfigProducer {
                             NeutralPolicyConfigSource.ACCESS_LOG_ENABLED, resolvedEnabled,
                             NeutralPolicyConfigSource.ACCESS_LOG_ENABLED)));
         }
-        if (resolvedEnabled && !NeutralPolicyConfigSource.ACCESS_LOG_LINE_PATTERN.equals(resolvedPattern)) {
-            return List.of(new ConfigError(RuleSupport.GATEWAY_FILE, ACCESS_LOG_POINTER,
-                    ("the access log is on, but the running gateway resolved a %s other than the gateway's fixed "
-                            + "pattern, so the line could carry a query string, a header or a cookie value. The "
-                            + "pattern is not configurable: remove the -D%s override (ADR-0088)").formatted(
-                            NeutralPolicyConfigSource.ACCESS_LOG_PATTERN,
-                            NeutralPolicyConfigSource.ACCESS_LOG_PATTERN)));
+        if (!resolvedEnabled) {
+            return List.of();
         }
-        if (resolvedEnabled && !resolvedRecordStartTime) {
-            return List.of(new ConfigError(RuleSupport.GATEWAY_FILE, ACCESS_LOG_POINTER,
-                    ("the access log is on, but the running gateway resolved %s=false, so the duration field of "
-                            + "every line would render '-'. The key is projected true while the log is on and "
-                            + "is not configurable: remove the -D%s override (ADR-0088)").formatted(
-                            NeutralPolicyConfigSource.RECORD_REQUEST_START_TIME,
-                            NeutralPolicyConfigSource.RECORD_REQUEST_START_TIME)));
-        }
-        return List.of();
+        Map<String, String> resolved = Map.of(
+                NeutralPolicyConfigSource.ACCESS_LOG_ENABLED, Boolean.TRUE.toString(),
+                NeutralPolicyConfigSource.ACCESS_LOG_PATTERN, resolvedPattern,
+                NeutralPolicyConfigSource.RECORD_REQUEST_START_TIME, Boolean.toString(resolvedRecordStartTime));
+        // The expectations are the projection itself, so a key added there is compared here as well; one
+        // this method resolves no value for differs by definition and refuses the boot.
+        return NeutralPolicyConfigSource.accessLogProjection(true).entrySet().stream()
+                .filter(projected -> !projected.getValue().equals(resolved.get(projected.getKey())))
+                .map(Map.Entry::getKey)
+                .sorted()
+                .findFirst()
+                .map(key -> List.of(accessLogKeyRefusal(key)))
+                .orElseGet(List::of);
+    }
+
+    /** The refusal for a projected access-log key the running gateway resolved differently. */
+    private static ConfigError accessLogKeyRefusal(String key) {
+        String message = switch (key) {
+            case NeutralPolicyConfigSource.ACCESS_LOG_PATTERN ->
+                ("the access log is on, but the running gateway resolved a %s other than the gateway's fixed "
+                        + "pattern, so the line could carry a query string, a header or a cookie value. The "
+                        + "pattern is not configurable: remove the -D%s override (ADR-0088)").formatted(key, key);
+            case NeutralPolicyConfigSource.RECORD_REQUEST_START_TIME ->
+                ("the access log is on, but the running gateway resolved %s=false, so the duration field of "
+                        + "every line would render '-'. The key is projected true while the log is on and "
+                        + "is not configurable: remove the -D%s override (ADR-0088)").formatted(key, key);
+            default ->
+                ("the access log is on, but the running gateway did not resolve %s as projected: remove the "
+                        + "-D%s override (ADR-0088)").formatted(key, key);
+        };
+        return new ConfigError(RuleSupport.GATEWAY_FILE, ACCESS_LOG_POINTER, message);
     }
 
     /**
