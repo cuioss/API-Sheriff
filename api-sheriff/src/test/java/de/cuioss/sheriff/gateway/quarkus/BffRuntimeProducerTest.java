@@ -6167,9 +6167,10 @@ class BffRuntimeProducerTest {
             try {
                 BffRuntimeProducer producer = producerWith(new EgressTlsConfig(true, true, null, false, FORGED_PROFILE),
                         vertx);
+                OidcConfig oidc = serverModeOidc();
 
                 GatewayException refused = assertThrows(GatewayException.class,
-                        () -> producer.reportBackChannelPosture(serverModeOidc()));
+                        () -> producer.reportBackChannelPosture(oidc));
 
                 assertAll("the escaped collision refusal",
                         () -> assertEquals(EventType.CONFIG_INVALID, refused.getEventType()),

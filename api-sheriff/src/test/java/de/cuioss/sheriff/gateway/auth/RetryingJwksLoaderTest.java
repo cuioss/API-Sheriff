@@ -268,11 +268,9 @@ class RetryingJwksLoaderTest {
     @DisplayName("an issuer name carrying a line feed reaches the retry WARN escaped")
     void escapesALineFeedInTheIssuerNameOfTheRetryWarning() throws Exception {
         failuresBeforeSuccess.set(1);
-        RetryingJwksLoader loader = new RetryingJwksLoader("primary\nApiSheriff-200 forged",
+        try (RetryingJwksLoader loader = new RetryingJwksLoader("primary\nApiSheriff-200 forged",
                 () -> JwksLoaderFactory.createHttpLoader(httpConfig()), REFRESH_INTERVAL, WINDOW, GRACE,
-                NEVER_WITHIN_TEST, scheduler, now::get, nanos::get);
-
-        try {
+                NEVER_WITHIN_TEST, scheduler, now::get, nanos::get)) {
             initialise(loader);
             String retryWarning = ConfigLogMessages.WARN.JWKS_KEY_SET_RETRY.resolveIdentifierString();
             awaitLog(TestLogLevel.WARN, retryWarning);
@@ -290,8 +288,6 @@ class RetryingJwksLoaderTest {
                     () -> assertTrue(captured.stream().noneMatch(message -> message != null
                                     && message.indexOf('\n') >= 0),
                             () -> "no record of the loader may carry a raw line feed: " + captured));
-        } finally {
-            loader.close();
         }
     }
 

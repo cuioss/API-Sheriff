@@ -296,7 +296,7 @@ class PortalRendererTest {
         private static @Nullable Path createDirectory(Path root, String name) {
             try {
                 return Files.createDirectory(root.resolve(name));
-            } catch (IOException | InvalidPathException e) {
+            } catch (IOException | InvalidPathException _) {
                 return null;
             }
         }

@@ -120,7 +120,7 @@ class PortalProducerTest {
     private static @Nullable Path createDirectory(Path parent, String name) {
         try {
             return Files.createDirectory(parent.resolve(name));
-        } catch (IOException | InvalidPathException e) {
+        } catch (IOException | InvalidPathException _) {
             return null;
         }
     }

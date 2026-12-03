@@ -257,7 +257,8 @@ public class ConfigProducer {
         this.routeTable = assembly.routeTable();
         this.portalCatalog = PortalCatalog.from(assembly.enabledEndpoints());
         this.built = true;
-        LOGGER.info(ConfigLogMessages.INFO.CONFIG_LOADED, RuleSupport.renderForMessage(configVersion(gateway)));
+        LOGGER.info(ConfigLogMessages.INFO.CONFIG_LOADED,
+                RuleSupport.renderForMessage(configVersion(assembly.gateway())));
     }
 
     /**

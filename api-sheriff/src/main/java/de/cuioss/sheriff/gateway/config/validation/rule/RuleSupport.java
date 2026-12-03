@@ -192,13 +192,19 @@ public class RuleSupport {
         for (Throwable link = failure; link != null && visited.add(link); link = link.getCause()) {
             chain.add(link);
         }
-        EscapedThrowable copy = null;
+        // The chain always holds the failure itself, so the copy starts from its last link.
+        EscapedThrowable copy = escapedLink(chain.removeLast(), null);
         for (Throwable link : chain.reversed()) {
-            String message = link.getMessage();
-            copy = new EscapedThrowable(link.getClass().getName(), message == null ? null : renderForLog(message),
-                    copy);
-            copy.setStackTrace(link.getStackTrace());
+            copy = escapedLink(link, copy);
         }
+        return copy;
+    }
+
+    private static EscapedThrowable escapedLink(Throwable link, @Nullable Throwable escapedCause) {
+        String message = link.getMessage();
+        EscapedThrowable copy = new EscapedThrowable(link.getClass().getName(),
+                message == null ? null : renderForLog(message), escapedCause);
+        copy.setStackTrace(link.getStackTrace());
         return copy;
     }
 
