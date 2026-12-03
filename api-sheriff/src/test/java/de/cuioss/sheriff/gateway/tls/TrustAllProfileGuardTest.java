@@ -121,8 +121,8 @@ class TrustAllProfileGuardTest {
                 () -> TrustAllProfileGuard.refuseTrustAll(configuration, subject, longProfile, consequence));
 
         assertEquals(subject + " but that profile sets quarkus.tls." + longProfile + ".trust-all — "
-                        + consequence + "; bind the profile to real anchors via quarkus.tls." + longProfile
-                        + ".trust-store.*", thrown.getMessage(),
+                + consequence + "; bind the profile to real anchors via quarkus.tls." + longProfile
+                + ".trust-store.*", thrown.getMessage(),
                 "both keys must carry the whole profile name the runtime looks up");
     }
 

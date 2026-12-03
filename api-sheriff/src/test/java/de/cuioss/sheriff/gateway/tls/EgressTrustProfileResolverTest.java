@@ -209,7 +209,7 @@ class EgressTrustProfileResolverTest {
                 () -> "the diagnostic must name the failing profile, got: " + message);
         Throwable cause = thrown.getCause();
         assertAll("the underlying load failure is attached, or the operator loses the only detail that says "
-                        + "which store failed and why",
+                + "which store failed and why",
                 () -> assertNotNull(cause, "a cause must be attached"),
                 () -> assertEquals(failure.toString(), String.valueOf(cause),
                         "the attached cause renders as the load failure: its class and its message"),

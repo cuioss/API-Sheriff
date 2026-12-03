@@ -317,7 +317,7 @@ class NeutralPolicyConfigSourceTest {
             writeGateway(placeholderDocument(placeholder));
 
             assertEquals("false", resolveWith(environmentWith(ACCESS_LOG_VARIABLE, null),
-                            Map.of(ACCESS_LOG_ENABLED, "true"), ACCESS_LOG_ENABLED),
+                    Map.of(ACCESS_LOG_ENABLED, "true"), ACCESS_LOG_ENABLED),
                     "an unset variable without a default, a malformed placeholder and a non-boolean resolution "
                             + "are refused by ConfigLoader moments later, so the early reader stays silent and "
                             + "projects the fail-safe off");
