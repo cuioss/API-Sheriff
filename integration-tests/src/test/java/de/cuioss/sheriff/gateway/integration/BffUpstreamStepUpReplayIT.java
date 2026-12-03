@@ -27,6 +27,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 import de.cuioss.sheriff.gateway.integration.BffKeycloakLoginFlow.Session;
 import de.cuioss.sheriff.gateway.integration.ChallengingUpstreamRig.RecordedRequest;
@@ -110,18 +111,15 @@ class BffUpstreamStepUpReplayIT {
     /** A navigation on the shared scoped route: a login for it asks for {@value #SCOPE} as well. */
     private static final String LOGIN_PATH = "/app/scoped/get";
 
-    /**
-     * The scope set the login asks for and is granted, spelled out: this suite asserts what is sent on
-     * the wire, so it states the names itself.
-     */
-    private static final Set<String> FULL_SCOPES = Set.of("openid", "profile", "email", "sheriff_it_endpoint");
+    /** The scope set the login on the scoped route asks for and is granted. */
+    private static final Set<String> FULL_SCOPES = BffEndpointScopesIT.SCOPED_ROUTE_SCOPES;
 
     /** What the stub narrows the near-expiry refresh to: {@code oidc.scopes}, without {@value #SCOPE}. */
-    private static final List<String> NARROWED_SCOPES = List.of("openid", "profile", "email");
+    private static final List<String> NARROWED_SCOPES = BffEndpointScopesIT.OIDC_SCOPES.stream().sorted().toList();
 
     /** {@link #NARROWED_SCOPES} plus {@value #SCOPE}: what the leg's refresh asks for and is granted. */
     private static final List<String> NARROWED_PLUS_CHALLENGED_SCOPES =
-            List.of("openid", "profile", "email", "sheriff_it_endpoint");
+            Stream.concat(NARROWED_SCOPES.stream(), Stream.of(SCOPE)).toList();
 
     /**
      * A token lifetime below the descriptor's {@code session.refresh.leeway_seconds} of 30, so the first
