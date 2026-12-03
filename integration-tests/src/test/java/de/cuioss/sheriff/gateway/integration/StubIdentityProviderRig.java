@@ -602,15 +602,14 @@ final class StubIdentityProviderRig implements AutoCloseable {
      * Removes the gateway, the stub, the challenging upstream of the upstream step-up variant and the
      * network, and disconnects the echo container, without the proof check of {@link #close()}. Every
      * step is attempted whatever the outcome of the one before, and none of them fails the caller.
-     * Idempotent. The challenging upstream is removed by its container name whenever the variant runs
-     * one, so a container an aborted earlier run left on the network does not keep it from being removed.
+     * Idempotent. The challenging upstream is removed by its container name for every variant: an
+     * aborted earlier run of the upstream step-up variant may have left it on the shared network, which
+     * could then not be removed.
      */
     private void removeEverything() {
         removeContainer(GATEWAY);
         removeContainer(STUB);
-        if (variant.challengesUpstream()) {
-            removeContainer(ChallengingUpstreamRig.CONTAINER);
-        }
+        removeContainer(ChallengingUpstreamRig.CONTAINER);
         if (!echoContainer.isEmpty()) {
             disconnectFromNetwork(NETWORK, echoContainer);
         }
