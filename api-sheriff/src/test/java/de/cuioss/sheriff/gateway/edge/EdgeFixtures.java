@@ -28,6 +28,7 @@ import de.cuioss.sheriff.gateway.quarkus.SheriffMetrics;
 import de.cuioss.sheriff.gateway.routing.Route;
 import de.cuioss.sheriff.gateway.routing.RouteTable;
 import de.cuioss.sheriff.gateway.testsupport.Awaits;
+import de.cuioss.sheriff.gateway.testsupport.ClosingTokenValidators;
 import de.cuioss.sheriff.gateway.testsupport.ConfigFixtures;
 import de.cuioss.sheriff.gateway.testsupport.EgressTrustProfiles;
 import de.cuioss.sheriff.gateway.testsupport.LoopbackHost;
@@ -41,18 +42,25 @@ import io.vertx.core.http.HttpServer;
 import io.vertx.ext.web.Router;
 import jakarta.enterprise.inject.Instance;
 import jakarta.enterprise.util.TypeLiteral;
+import org.jspecify.annotations.Nullable;
 
 /**
  * The setup the tests that drive a live {@link GatewayEdgeRoute} share: a token validator, the
  * {@link Instance} the edge resolves it through, and the edge itself with every collaborator a case
  * does not name left at its inert default.
  * {@snippet :
- * GatewayEdgeRoute edge = EdgeFixtures.edge(vertx, virtualThreadExecutor)
+ * @RegisterExtension
+ * static final ClosingTokenValidators VALIDATORS = new ClosingTokenValidators();
+ *
+ * GatewayEdgeRoute edge = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor)
  *         .routes(route)
  *         .runtime(runtime)
  *         .build();
  * HttpServer front = EdgeFixtures.serve(vertx, edge);
  * }
+ * Every validator the fixture builds is registered with the {@link ClosingTokenValidators} the caller
+ * hands in, so it is closed once the scope that built it is over: the edge's default validator is built
+ * only when the case names none, at {@link Edge#build()}.
  * <p>
  * <strong>It never creates a Vert.x instance.</strong> The calling test class owns its
  * {@link Vertx} and hands it in. {@code SurefireForkGroupContractTest} reads the source of a test
@@ -72,13 +80,15 @@ public final class EdgeFixtures {
     }
 
     /**
-     * A bearer-token validator trusting the issuer of a freshly generated access token.
+     * A bearer-token validator trusting the issuer of a freshly generated access token, registered with
+     * {@code validators} so it is closed once the scope that built it is over.
      *
+     * @param validators the calling test class's registry the validator is closed through
      * @return the validator
      */
-    public static TokenValidator tokenValidator() {
-        return TokenValidator.builder()
-                .issuerConfig(TestTokenGenerators.accessTokens().next().getIssuerConfig()).build();
+    public static TokenValidator tokenValidator(ClosingTokenValidators validators) {
+        return validators.register(TokenValidator.builder()
+                .issuerConfig(TestTokenGenerators.accessTokens().next().getIssuerConfig()).build());
     }
 
     /**
@@ -99,12 +109,14 @@ public final class EdgeFixtures {
     /**
      * Starts building an edge on the caller's Vert.x and virtual-thread executor.
      *
+     * @param validators            the calling test class's registry; the default validator, built only
+     *                              when the case names none, is closed through it
      * @param vertx                 the Vert.x instance the calling test class created
      * @param virtualThreadExecutor the executor the edge runs its pipeline on
      * @return the builder
      */
-    public static Edge edge(Vertx vertx, ExecutorService virtualThreadExecutor) {
-        return new Edge(vertx, virtualThreadExecutor);
+    public static Edge edge(ClosingTokenValidators validators, Vertx vertx, ExecutorService virtualThreadExecutor) {
+        return new Edge(validators, vertx, virtualThreadExecutor);
     }
 
     /**
@@ -128,11 +140,13 @@ public final class EdgeFixtures {
      */
     public static final class Edge {
 
+        private final ClosingTokenValidators validators;
         private final Vertx vertx;
         private final ExecutorService virtualThreadExecutor;
         private RouteTable routeTable = new RouteTable(List.of());
         private GatewayConfig gatewayConfig = ConfigFixtures.gateway().build();
-        private TokenValidator tokenValidator = EdgeFixtures.tokenValidator();
+        /** The case's validator; {@code null} until set, and then the default is built at {@link #build()}. */
+        private @Nullable TokenValidator tokenValidator;
         private EdgeHardeningOptions hardening = new EdgeHardeningOptions();
         private SheriffMetrics metrics = new SheriffMetrics(new SimpleMeterRegistry());
         private BffRuntime runtime = BffRuntime.inert();
@@ -140,7 +154,8 @@ public final class EdgeFixtures {
         private PortalEndpoint portal = PortalEndpoint.inert();
         private RelayedPeerRegistry relayedPeers = new RelayedPeerRegistry();
 
-        private Edge(Vertx vertx, ExecutorService virtualThreadExecutor) {
+        private Edge(ClosingTokenValidators validators, Vertx vertx, ExecutorService virtualThreadExecutor) {
+            this.validators = validators;
             this.vertx = vertx;
             this.virtualThreadExecutor = virtualThreadExecutor;
         }
@@ -172,7 +187,9 @@ public final class EdgeFixtures {
         }
 
         /**
-         * @param validator the bearer-token validator; default {@link EdgeFixtures#tokenValidator()}
+         * @param validator the bearer-token validator, closed by whoever built it; default
+         *                  {@link EdgeFixtures#tokenValidator(ClosingTokenValidators)} over the registry the
+         *                  builder was started with, built only when the case names no validator
          * @return this builder
          */
         public Edge tokenValidator(TokenValidator validator) {
@@ -241,7 +258,8 @@ public final class EdgeFixtures {
          * @return the edge
          */
         public GatewayEdgeRoute build() {
-            return new GatewayEdgeRoute(routeTable, gatewayConfig, singleton(tokenValidator), vertx,
+            TokenValidator validator = tokenValidator != null ? tokenValidator : EdgeFixtures.tokenValidator(validators);
+            return new GatewayEdgeRoute(routeTable, gatewayConfig, singleton(validator), vertx,
                     virtualThreadExecutor, hardening, metrics, runtime, egressTrust, portal,
                     GatewayEdgeRouteBffWiringTest.gatewayJson(), relayedPeers);
         }

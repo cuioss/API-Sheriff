@@ -49,6 +49,7 @@ import de.cuioss.sheriff.gateway.portal.PortalRenderer;
 import de.cuioss.sheriff.gateway.routing.Route;
 import de.cuioss.sheriff.gateway.routing.RouteTable;
 import de.cuioss.sheriff.gateway.testsupport.Awaits;
+import de.cuioss.sheriff.gateway.testsupport.ClosingTokenValidators;
 import de.cuioss.sheriff.gateway.testsupport.ConfigFixtures;
 import de.cuioss.sheriff.gateway.testsupport.LoopbackHost;
 import de.cuioss.sheriff.gateway.testsupport.UnreachablePort;
@@ -68,6 +69,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -90,6 +92,10 @@ import org.junit.jupiter.params.provider.ValueSource;
 @DisplayName("GatewayEdgeRoute — negotiated HTML error pages for gateway-originated errors")
 @Tag("isolated-fork")
 class GatewayEdgeErrorPageTest {
+
+    /** Closes every validator a test builds once that test is over. */
+    @RegisterExtension
+    static final ClosingTokenValidators VALIDATORS = new ClosingTokenValidators();
 
     private static final String OIDC_HOST = "gw.example.com";
     private static final String CALLBACK_PATH = "/auth/callback";
@@ -143,13 +149,15 @@ class GatewayEdgeErrorPageTest {
                 })).listen(0, LoopbackHost.ADDRESS), "the stub upstream server to start listening");
         TestTokenHolder tokenHolder = TestTokenGenerators.accessTokens().next();
         validBearerToken = tokenHolder.getRawToken();
-        TokenValidator tokenValidator = TokenValidator.builder().issuerConfig(tokenHolder.getIssuerConfig()).build();
+        TokenValidator tokenValidator =
+                VALIDATORS.register(TokenValidator.builder().issuerConfig(tokenHolder.getIssuerConfig()).build());
         // Below the ephemeral range: a released ephemeral probe port could be handed to an edge itself,
         // which then proxies /dead into itself and relays its own 400 instead of answering 502.
         int[] unreachable = UnreachablePort.pick(4);
         int deadPort = unreachable[0];
-        // Each edge gets its own breaker target: the breaker name derives from the target, and a second
-        // edge in the same JVM whose breaker carries an already-used name was observed never to open.
+        // Each edge gets its own breaker target. Each edge builds its own guard, and the breaker is
+        // identified by that guard and registered nowhere (ADR-0087), so the edges share no breaker either
+        // way; a target of its own keeps each edge's breaker name in the log apart from the others'.
         enabledFront = startFront(routes(deadPort, unreachable[1]), tokenValidator, true, true);
         disabledFront = startFront(routes(deadPort, unreachable[2]), tokenValidator, false, true);
         honestFront = startFront(routes(deadPort, unreachable[3]), tokenValidator, true, false);
@@ -501,7 +509,7 @@ class GatewayEdgeErrorPageTest {
                 GatewayEdgeRouteBffWiringTest.serverBinding(GatewayEdgeRouteBffWiringTest.newStore()));
         PortalEndpoint portalEndpoint = PortalEndpoint.of(portal, new PortalCatalog(List.of()),
                 PortalRenderer.builtIn(), runtime::sessionIdentity, oidc, true, "/");
-        return EdgeFixtures.edge(vertx, virtualThreadExecutor).routes(routes).gatewayConfig(gatewayConfig)
+        return EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor).routes(routes).gatewayConfig(gatewayConfig)
                 .tokenValidator(tokenValidator).runtime(runtime).portal(portalEndpoint).serve();
     }
 

@@ -40,6 +40,7 @@ import de.cuioss.sheriff.gateway.bff.pending.InMemoryPendingAuthorizationStore;
 import de.cuioss.sheriff.gateway.bff.pending.PendingAuthorizationRecord;
 import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.events.GatewayException;
+import de.cuioss.sheriff.gateway.testsupport.ClosingTokenValidators;
 import de.cuioss.sheriff.gateway.testsupport.SettableClock;
 import de.cuioss.sheriff.token.client.auth.ClientAuthentication;
 import de.cuioss.sheriff.token.client.auth.ClientSecretBasicAuth;
@@ -67,6 +68,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -103,6 +105,10 @@ class LoginFlowTest {
     private static final String IDP_AUTHORIZATION_ENDPOINT = "https://idp.example.com/authorize";
     private static final String CLIENT_ID = "api-sheriff";
     private static final String REQUEST_URI = "urn:ietf:params:oauth:request_uri:login-flow-test";
+
+    /** Closes the validator a composed case builds once that case is over. */
+    @RegisterExtension
+    final ClosingTokenValidators validators = new ClosingTokenValidators();
 
     private InMemoryPendingAuthorizationStore pendingStore;
     private BindingCookieCodec bindingCodec;
@@ -235,8 +241,8 @@ class LoginFlowTest {
                 .scopes(List.of()).redirectUri(GATEWAY_ORIGIN + "/auth/callback")
                 .allowInsecureHttp(true).allowLoopbackEgress(true)
                 .build();
-        TokenValidator validator = TokenValidator.builder()
-                .issuerConfig(TestTokenGenerators.accessTokens().next().getIssuerConfig()).build();
+        TokenValidator validator = validators.register(TokenValidator.builder()
+                .issuerConfig(TestTokenGenerators.accessTokens().next().getIssuerConfig()).build());
         TokenEndpointClient tokenClient = new TokenEndpointClient(configuration);
         TokenValidationBridge tokenBridge = new TokenValidationBridge(validator);
         ClientAuthentication authentication = new ClientSecretBasicAuth(CLIENT_ID, "secret");

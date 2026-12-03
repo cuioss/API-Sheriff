@@ -101,7 +101,9 @@ import de.cuioss.sheriff.gateway.bff.login.LoginFlow;
 import de.cuioss.sheriff.gateway.bff.login.ReturnTargetScopes;
 import de.cuioss.sheriff.gateway.bff.login.ScopedEngineFlows;
 import de.cuioss.sheriff.gateway.bff.login.SessionWidening;
+import de.cuioss.sheriff.gateway.bff.logout.BackchannelLogoutReceiver;
 import de.cuioss.sheriff.gateway.bff.logout.RpInitiatedLogout;
+import de.cuioss.sheriff.gateway.bff.logout.VerifiedLogoutToken;
 import de.cuioss.sheriff.gateway.bff.pending.BindingCookieCodec;
 import de.cuioss.sheriff.gateway.bff.pending.InMemoryPendingAuthorizationStore;
 import de.cuioss.sheriff.gateway.bff.pending.PendingAuthorizationRecord;
@@ -112,6 +114,7 @@ import de.cuioss.sheriff.gateway.bff.refresh.TokenRefreshCoordinator;
 import de.cuioss.sheriff.gateway.bff.reserved.ReservedPathRegistry;
 import de.cuioss.sheriff.gateway.bff.reserved.ReservedPathRegistry.ReservedEndpoint;
 import de.cuioss.sheriff.gateway.bff.reserved.StepUpEndpoint;
+import de.cuioss.sheriff.gateway.bff.reserved.UserInfoEndpoint;
 import de.cuioss.sheriff.gateway.bff.runtime.BffRuntime;
 import de.cuioss.sheriff.gateway.bff.runtime.ForwardedTrust;
 import de.cuioss.sheriff.gateway.bff.runtime.GatewayJson;
@@ -142,6 +145,7 @@ import de.cuioss.sheriff.gateway.pipeline.PipelineRequest;
 import de.cuioss.sheriff.gateway.routing.Route;
 import de.cuioss.sheriff.gateway.routing.RouteTable;
 import de.cuioss.sheriff.gateway.testsupport.Awaits;
+import de.cuioss.sheriff.gateway.testsupport.ClosingTokenValidators;
 import de.cuioss.sheriff.gateway.testsupport.ConfigFixtures;
 import de.cuioss.sheriff.gateway.testsupport.LoopbackHost;
 import de.cuioss.sheriff.gateway.testsupport.SheriffDebugCapture;
@@ -168,13 +172,17 @@ import de.cuioss.sheriff.token.client.token.IdTokenValidationBridge;
 import de.cuioss.sheriff.token.client.token.RotationResult;
 import de.cuioss.sheriff.token.commons.error.TransportException;
 import de.cuioss.sheriff.token.validation.IssuerConfig;
+import de.cuioss.sheriff.token.validation.TokenType;
 import de.cuioss.sheriff.token.validation.TokenValidator;
 import de.cuioss.sheriff.token.validation.domain.claim.ClaimName;
 import de.cuioss.sheriff.token.validation.domain.claim.ClaimValue;
 import de.cuioss.sheriff.token.validation.domain.token.AccessTokenContent;
 import de.cuioss.sheriff.token.validation.domain.token.IdTokenContent;
+import de.cuioss.sheriff.token.validation.exception.TokenValidationException;
 import de.cuioss.sheriff.token.validation.test.InMemoryKeyMaterialHandler;
+import de.cuioss.sheriff.token.validation.test.JwtTokenTamperingUtil;
 import de.cuioss.sheriff.token.validation.test.TestTokenHolder;
+import de.cuioss.sheriff.token.validation.test.generator.ClaimControlParameter;
 import de.cuioss.sheriff.token.validation.test.generator.TestTokenGenerators;
 import de.cuioss.sheriff.token.validation.util.JwkThumbprintUtil;
 import de.cuioss.test.generator.Generators;
@@ -200,6 +208,7 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -259,7 +268,15 @@ class BffRuntimeProducerTest {
      */
     private static final IssuerConfig TEST_ISSUER = TestTokenGenerators.accessTokens().next().getIssuerConfig();
 
-    private static final TokenValidator TOKEN_VALIDATOR = TokenValidator.builder().issuerConfig(TEST_ISSUER).build();
+    /**
+     * Closes {@link #TOKEN_VALIDATOR} once the class is over, and any validator a test builds once that
+     * test is over. Declared ahead of the validator, whose static initializer registers with it.
+     */
+    @RegisterExtension
+    static final ClosingTokenValidators VALIDATORS = new ClosingTokenValidators();
+
+    private static final TokenValidator TOKEN_VALIDATOR =
+            VALIDATORS.register(TokenValidator.builder().issuerConfig(TEST_ISSUER).build());
 
     /**
      * The engine ID-token bridge the directly built refresh coordinators verify a refreshed ID token
@@ -274,6 +291,172 @@ class BffRuntimeProducerTest {
     /** The directory every cookie-mode sealing-key file of this class is written to. */
     @TempDir
     static Path sealingKeyDirectory;
+
+    /**
+     * The three engine bindings the producer makes, each pinned so that changing it turns a case red:
+     * the back-channel logout receiver verifies through the signature-only entry point
+     * ({@code VerifiedLogoutToken.of(validator.verifySignature(..))}), the user-info endpoint discloses the
+     * raw claims of the engine-validated ID token ({@code getRawClaims(..validateRefreshedIdToken(..))}),
+     * and the caching discovery resolver is built with {@link BffRuntimeProducer#DISCOVERY_TTL} and
+     * {@link BffRuntimeProducer#DISCOVERY_GRACE_PERIOD} in that order. Each positive case has a matched
+     * control that differs only in the input the binding judges.
+     */
+    @Nested
+    @DisplayName("Engine bindings — back-channel verification, user-info claims, discovery cache")
+    class EngineBindings {
+
+        private static final String BACKCHANNEL_LOGOUT_EVENT = "http://schemas.openid.net/event/backchannel-logout";
+        private static final Instant NOW = Instant.parse("2026-07-25T10:00:00Z");
+
+        /**
+         * A spec-shaped back-channel logout token of the class's test issuer: signed, carrying
+         * {@code sid}, {@code jti} and the logout event, and no {@code sub} and no {@code azp}. The ID-token
+         * pipeline refuses exactly this shape, so only the signature-only binding accepts it.
+         */
+        private TestTokenHolder logoutToken() {
+            return new TestTokenHolder(TokenType.ID_TOKEN, ClaimControlParameter.builder()
+                    .missingSubject(true)
+                    .missingAuthorizedParty(true)
+                    .build())
+                    .withClaim("sid", ClaimValue.forPlainString(Generators.letterStrings(8, 16).next()))
+                    .withClaim("jti", ClaimValue.forPlainString(Generators.letterStrings(16, 24).next()))
+                    .withClaim("events", ClaimValue.forPlainString("{\"" + BACKCHANNEL_LOGOUT_EVENT + "\":{}}"));
+        }
+
+        /** The signature seam the produced server-mode runtime bound its back-channel receiver to. */
+        private BackchannelLogoutReceiver.LogoutTokenVerifier producedVerifier() {
+            return single(reachableInstancesOf(producer(serverModeOidc()).bffRuntime(),
+                    BackchannelLogoutReceiver.LogoutTokenVerifier.class), "back-channel logout verifier");
+        }
+
+        @Test
+        @DisplayName("the produced back-channel verifier accepts a signed sid-only, azp-less logout token")
+        void backchannelAcceptsSpecShapedLogoutToken() {
+            TestTokenHolder token = logoutToken();
+
+            VerifiedLogoutToken verified = producedVerifier().verify(token.getRawToken());
+
+            assertAll("only the signature-only binding hands this token on; the ID-token pipeline refuses it",
+                    () -> assertEquals(token.getRawToken(), verified.content().getRawToken()),
+                    () -> assertTrue(verified.content().getSubject().isEmpty(),
+                            "the token carries no sub, and none is invented on the way"));
+        }
+
+        @Test
+        @DisplayName("the produced back-channel verifier refuses the same token with a tampered signature (matched control)")
+        void backchannelRefusesTamperedLogoutToken() {
+            String tampered = JwtTokenTamperingUtil.applyTamperingStrategy(logoutToken().getRawToken(),
+                    JwtTokenTamperingUtil.TamperingStrategy.MODIFY_SIGNATURE_LAST_CHAR);
+            BackchannelLogoutReceiver.LogoutTokenVerifier verifier = producedVerifier();
+
+            assertThrows(TokenValidationException.class, () -> verifier.verify(tampered),
+                    "the acceptance above rests on a signature the binding verified");
+        }
+
+        @Test
+        @DisplayName("the produced user-info claim source discloses the raw claims of the validated ID token")
+        void producedUserInfoClaimSourceIsTheRawClaimsBinding() {
+            TestTokenHolder idToken = new TestTokenHolder(TokenType.ID_TOKEN,
+                    ClaimControlParameter.defaultForTokenType(TokenType.ID_TOKEN))
+                    .withClaim(ClaimName.SUBJECT.getName(), ClaimValue.forPlainString(SUBJECT));
+            SessionRecord session = SessionRecord.builder().sessionId(SessionRecord.newSessionId())
+                    .accessToken("access").idToken(idToken.getRawToken()).sub(SUBJECT)
+                    .expiresAt(NOW.plusSeconds(3600)).build();
+            UserInfoEndpoint.ClaimSource produced = single(reachableInstancesOf(
+                    producer(serverModeOidc()).bffRuntime(), UserInfoEndpoint.ClaimSource.class), "user-info claim source");
+
+            Map<String, Object> claims = produced.claims(session);
+
+            assertInstanceOf(Number.class, claims.get(ClaimName.EXPIRATION.getName()),
+                    "the produced runtime reads the raw-claims view, so exp keeps its native JSON number type");
+        }
+
+        @Test
+        @DisplayName("the user-info claim source reads the validated ID token's claims in their native JSON types")
+        void userInfoClaimsAreTheRawClaimsOfTheValidatedIdToken() {
+            TestTokenHolder idToken = new TestTokenHolder(TokenType.ID_TOKEN,
+                    ClaimControlParameter.defaultForTokenType(TokenType.ID_TOKEN))
+                    .withClaim(ClaimName.SUBJECT.getName(), ClaimValue.forPlainString(SUBJECT));
+            SessionRecord session = SessionRecord.builder().sessionId(SessionRecord.newSessionId())
+                    .accessToken("access").idToken(idToken.getRawToken()).sub(SUBJECT)
+                    .expiresAt(NOW.plusSeconds(3600)).build();
+
+            Map<String, Object> claims = BffRuntimeProducer
+                    .userInfoClaims(TOKEN_VALIDATOR, new IdTokenValidationBridge(TOKEN_VALIDATOR)).claims(session);
+
+            assertAll("the raw-claims view of the validated ID token",
+                    () -> assertEquals(SUBJECT, claims.get(ClaimName.SUBJECT.getName())),
+                    () -> assertInstanceOf(Number.class, claims.get(ClaimName.EXPIRATION.getName()),
+                            "exp keeps its native JSON number type; the mapped claim model would hand on a string"));
+        }
+
+        @Test
+        @DisplayName("the user-info claim source refuses an ID token with a tampered signature (matched control)")
+        void userInfoClaimsRefuseATamperedIdToken() {
+            TestTokenHolder idToken = new TestTokenHolder(TokenType.ID_TOKEN,
+                    ClaimControlParameter.defaultForTokenType(TokenType.ID_TOKEN));
+            SessionRecord session = SessionRecord.builder().sessionId(SessionRecord.newSessionId())
+                    .accessToken("access")
+                    .idToken(JwtTokenTamperingUtil.applyTamperingStrategy(idToken.getRawToken(),
+                            JwtTokenTamperingUtil.TamperingStrategy.MODIFY_SIGNATURE_LAST_CHAR))
+                    .sub(SUBJECT).expiresAt(NOW.plusSeconds(3600)).build();
+            UserInfoEndpoint.ClaimSource claimSource = BffRuntimeProducer
+                    .userInfoClaims(TOKEN_VALIDATOR, new IdTokenValidationBridge(TOKEN_VALIDATOR));
+
+            assertThrows(TokenValidationException.class, () -> claimSource.claims(session),
+                    "the claims are read only off an ID token the engine validated");
+        }
+
+        @Test
+        @DisplayName("the discovery cache serves a resolved document for DISCOVERY_TTL, then refreshes it")
+        void discoveryCacheRefreshesAfterTheTimeToLive() {
+            AtomicInteger fetches = new AtomicInteger();
+            AtomicReference<Instant> now = new AtomicReference<>(NOW);
+            CachingDiscoveryResolver cache = BffRuntimeProducer.cachingDiscovery(StubDiscovery.fetching(() -> {
+                fetches.incrementAndGet();
+                return StubDiscovery.metadata();
+            }), now::get);
+
+            cache.resolve();
+            now.set(NOW.plus(BffRuntimeProducer.DISCOVERY_TTL).minusSeconds(1));
+            cache.resolve();
+            int withinTheTimeToLive = fetches.get();
+            now.set(NOW.plus(BffRuntimeProducer.DISCOVERY_TTL).plusSeconds(1));
+            cache.resolve();
+
+            assertAll("the time to live the producer hands the engine",
+                    () -> assertEquals(BffRuntimeProducer.DISCOVERY_TTL, Duration.ofHours(1)),
+                    () -> assertEquals(1, withinTheTimeToLive, "a fresh document is served from the cache"),
+                    () -> assertEquals(2, fetches.get(), "a document past its time to live is refreshed on use"));
+        }
+
+        @Test
+        @DisplayName("while refreshes fail the last document is served for DISCOVERY_GRACE_PERIOD past its TTL, then resolution fails closed")
+        void discoveryCacheServesStaleForTheGracePeriodOnly() {
+            AtomicBoolean failing = new AtomicBoolean();
+            AtomicReference<Instant> now = new AtomicReference<>(NOW);
+            CachingDiscoveryResolver cache = BffRuntimeProducer.cachingDiscovery(StubDiscovery.fetching(() -> {
+                if (failing.get()) {
+                    throw new IllegalStateException("discovery refused");
+                }
+                return StubDiscovery.metadata();
+            }), now::get);
+            ProviderMetadata resolved = cache.resolve();
+            failing.set(true);
+            Instant expired = NOW.plus(BffRuntimeProducer.DISCOVERY_TTL);
+
+            now.set(expired.plus(BffRuntimeProducer.DISCOVERY_GRACE_PERIOD).minusSeconds(1));
+            ProviderMetadata insideGrace = cache.resolve();
+            now.set(expired.plus(BffRuntimeProducer.DISCOVERY_GRACE_PERIOD).plusSeconds(1));
+
+            assertAll("the grace period the producer hands the engine",
+                    () -> assertEquals(BffRuntimeProducer.DISCOVERY_GRACE_PERIOD, Duration.ofHours(24)),
+                    () -> assertEquals(resolved.issuer, insideGrace.issuer,
+                            "the last document is still served just inside the grace period"),
+                    () -> assertThrows(RuntimeException.class, cache::resolve,
+                            "past the grace period the resolution fails closed"));
+        }
+    }
 
     @Nested
     @DisplayName("Active server-mode runtime")

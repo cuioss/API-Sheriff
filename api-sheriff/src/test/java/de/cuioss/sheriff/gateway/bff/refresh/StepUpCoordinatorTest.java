@@ -242,18 +242,21 @@ class StepUpCoordinatorTest {
         }
 
         @Test
-        @DisplayName("Should persist a widening record naming the live subject with the opener landing")
+        @DisplayName("Should persist a widening record naming the live subject, the opener landing and the demand")
         void shouldPersistAWideningRecordOfTheLiveSession() {
             StepUpCoordinator coordinator = reDrivingCoordinator();
+            StepUpChallenge challenge = challenge();
 
-            StepUpOutcome outcome = coordinator.coordinate(session("urn:example:silver"), challenge(), null,
+            StepUpOutcome outcome = coordinator.coordinate(session("urn:example:silver"), challenge, null,
                     QUOTA_KEY, NOW);
 
             PendingAuthorizationRecord pending = pendingStore.consume(recordIdFrom(outcome), reDriveContext.state(), NOW).orElseThrow();
             assertAll("the callback merges into the live session and answers the completion page",
                     () -> assertEquals(new Widening(SUBJECT, Widening.Attempt.INTERACTIVE, Widening.Landing.OPENER,
-                                    Widening.Purpose.AUTHENTICATION), pending.widening(),
+                                    Widening.Purpose.AUTHENTICATION, challenge), pending.widening(),
                             "a widening record of the live subject — never a plain login that mints a new session"),
+                    () -> assertEquals(challenge, pending.widening().stepUpDemand(),
+                            "the challenge's acr_values / max_age are recorded as the demand the callback verifies"),
                     () -> assertEquals(QUOTA_KEY, pending.quotaKey(), "the re-drive record is counted under its requester"),
                     () -> assertEquals(CONFIGURED_DEFAULT, pending.returnUrl(),
                             "the default is recorded; an opener landing never redirects to it"));

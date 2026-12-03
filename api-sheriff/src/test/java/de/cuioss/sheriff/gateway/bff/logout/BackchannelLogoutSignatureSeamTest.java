@@ -35,6 +35,7 @@ import de.cuioss.sheriff.gateway.bff.logout.BackchannelLogoutReceiver.Backchanne
 import de.cuioss.sheriff.gateway.bff.session.InMemorySessionStore;
 import de.cuioss.sheriff.gateway.bff.session.ServerSessionBinding;
 import de.cuioss.sheriff.gateway.bff.session.SessionCookieCodec;
+import de.cuioss.sheriff.gateway.testsupport.ClosingTokenValidators;
 import de.cuioss.sheriff.gateway.testsupport.SheriffDebugCapture;
 import de.cuioss.sheriff.token.client.token.IdTokenValidationBridge;
 import de.cuioss.sheriff.token.commons.events.SecurityEventCounter;
@@ -60,6 +61,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
@@ -124,7 +126,15 @@ class BackchannelLogoutSignatureSeamTest {
 
     private final IssuerConfig issuerConfig = logoutToken.getIssuerConfig();
 
-    private final TokenValidator tokenValidator = TokenValidator.builder().issuerConfig(issuerConfig).build();
+    /**
+     * Closes every validator the fixture and the tests build once the test is over. Declared ahead of
+     * {@link #tokenValidator}, whose initializer registers with it.
+     */
+    @RegisterExtension
+    final ClosingTokenValidators validators = new ClosingTokenValidators();
+
+    private final TokenValidator tokenValidator =
+            validators.register(TokenValidator.builder().issuerConfig(issuerConfig).build());
 
     /**
      * The seam exactly as the session runtime binds it — through the engine factory — over
@@ -226,7 +236,7 @@ class BackchannelLogoutSignatureSeamTest {
                     .withClaim("jti", ClaimValue.forPlainString(JTI))
                     .withClaim("events", ClaimValue.forPlainString(EVENTS));
             TokenValidator expirylessValidator =
-                    TokenValidator.builder().issuerConfig(withoutExpiry.getIssuerConfig()).build();
+                    validators.register(TokenValidator.builder().issuerConfig(withoutExpiry.getIssuerConfig()).build());
 
             LogoutTokenValidator.Verdict verdict = claimResidualFor(withoutExpiry)
                     .validate(BackchannelLogoutReceiver.LogoutTokenVerifier.engine(expirylessValidator,
@@ -336,7 +346,8 @@ class BackchannelLogoutSignatureSeamTest {
                     ClaimControlParameter.builder().missingSubject(true).missingAuthorizedParty(true).build())
                     .withClaim("sid", ClaimValue.forPlainString(SID))
                     .withClaim("padding", ClaimValue.forPlainString("a".repeat(20_000)));
-            TokenValidator validator = TokenValidator.builder().issuerConfig(overlong.getIssuerConfig()).build();
+            TokenValidator validator =
+                    validators.register(TokenValidator.builder().issuerConfig(overlong.getIssuerConfig()).build());
             BackchannelLogoutReceiver.LogoutTokenVerifier seam =
                     BackchannelLogoutReceiver.LogoutTokenVerifier.engine(validator, overlong.getIssuer());
             String raw = overlong.getRawToken();
@@ -405,7 +416,7 @@ class BackchannelLogoutSignatureSeamTest {
                     .audienceValidationDisabled(true)
                     .jwksLoader(loader)
                     .build();
-            return TokenValidator.builder().issuerConfig(issuer).build();
+            return validators.register(TokenValidator.builder().issuerConfig(issuer).build());
         }
     }
 
@@ -444,7 +455,8 @@ class BackchannelLogoutSignatureSeamTest {
             assertFalse(result.accepted(), "an issuer the gateway does not configure is refused");
             assertEquals(1, signatureRejections(), "refused as SIGNATURE_REJECTED");
             assertEquals(0, keySourceOutages(),
-                    "the configured issuer's key source is healthy, so a foreign issuer is no key-source outage");
+                    "the configured issuer's key source is healthy, so an issuer the gateway does not configure "
+                            + "is no key-source outage");
             List<LogRecord> gateway = gatewayRecords();
             assertAll("gateway records after an unknown-issuer logout token",
                     () -> assertTrue(gateway.stream().anyMatch(captured -> Level.FINE.equals(captured.getLevel())

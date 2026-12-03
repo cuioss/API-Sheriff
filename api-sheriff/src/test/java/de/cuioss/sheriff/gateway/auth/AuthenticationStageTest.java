@@ -49,6 +49,7 @@ import de.cuioss.sheriff.gateway.events.GatewayException;
 import de.cuioss.sheriff.gateway.forward.TcpPeerGate;
 import de.cuioss.sheriff.gateway.pipeline.PipelineRequest;
 import de.cuioss.sheriff.gateway.routing.Route;
+import de.cuioss.sheriff.gateway.testsupport.ClosingTokenValidators;
 import de.cuioss.sheriff.token.validation.TokenValidator;
 import de.cuioss.sheriff.token.validation.test.TestTokenHolder;
 import de.cuioss.sheriff.token.validation.test.generator.TestTokenGenerators;
@@ -58,6 +59,7 @@ import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -67,6 +69,10 @@ import org.junit.jupiter.params.provider.ValueSource;
 @EnableGeneratorController
 @DisplayName("AuthenticationStage — stage 4 auth dispatch (offline bearer validation and session dispatch)")
 class AuthenticationStageTest {
+
+    /** Closes every validator a test builds once that test is over. */
+    @RegisterExtension
+    static final ClosingTokenValidators VALIDATORS = new ClosingTokenValidators();
 
     /** An endpoint-level scope no generated token ever carries. */
     private static final String ABSENT_ENDPOINT_SCOPE = "gateway:definitely-absent-scope-xyz";
@@ -648,12 +654,14 @@ class AuthenticationStageTest {
     }
 
     private static AuthenticationStage stageFor(TestTokenHolder holder) {
-        TokenValidator validator = TokenValidator.builder().issuerConfig(holder.getIssuerConfig()).build();
+        TokenValidator validator = VALIDATORS.register(
+                TokenValidator.builder().issuerConfig(holder.getIssuerConfig()).build());
         return new AuthenticationStage(() -> validator);
     }
 
     private static AuthenticationStage stageFor(TestTokenHolder holder, SessionAuthenticationStage sessionStage) {
-        TokenValidator validator = TokenValidator.builder().issuerConfig(holder.getIssuerConfig()).build();
+        TokenValidator validator = VALIDATORS.register(
+                TokenValidator.builder().issuerConfig(holder.getIssuerConfig()).build());
         return new AuthenticationStage(() -> validator, sessionStage);
     }
 

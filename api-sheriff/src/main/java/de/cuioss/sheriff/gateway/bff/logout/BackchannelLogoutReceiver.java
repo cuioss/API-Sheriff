@@ -48,6 +48,18 @@ import de.cuioss.tools.logging.CuiLogger;
  * {@link LogoutRejection#SIGNATURE_REJECTED}. Either way the refusal's detail stays at {@code DEBUG},
  * sanitized and without the throwable attached, and nothing is destroyed.
  * <p>
+ * <strong>The hold while a key set loads is bounded by the engine, and kept.</strong> The engine holds a
+ * token naming the configured issuer while that issuer's <em>first</em> key-set load is still in flight:
+ * each call waits for that load at most five seconds (token-sheriff's {@code IssuerConfigCache}, a fixed
+ * bound the gateway does not configure), on the request's own thread, and then verifies the token
+ * against the loaded key set or refuses it as {@link LogoutRejection#KEY_SOURCE_UNAVAILABLE}. The window
+ * closes when that first attempt completes, whether it loaded a key set or failed: from then on no call
+ * waits, and a refusal of an unusable key source is immediate. A token naming another issuer is never
+ * held. The receiver deliberately does not refuse up front while the first load runs: a logout delivered
+ * in the seconds after boot would then be refused although its key set was about to load, and an
+ * identity provider need not deliver it again, which would leave the session it names alive. A bounded
+ * wait on one thread is the cheaper of the two.
+ * <p>
  * <strong>Each token is acted on once.</strong> A token that passed every claim check is handed to the
  * {@link LogoutTokenReplayGuard}, which remembers its {@code jti} for as long as the token stays
  * inside its freshness window. A second delivery of the same token in that time is rejected and

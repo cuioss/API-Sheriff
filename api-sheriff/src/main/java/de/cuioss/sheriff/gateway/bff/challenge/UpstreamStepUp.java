@@ -103,6 +103,11 @@ import org.jspecify.annotations.Nullable;
  *   <li>{@code {oidc.step_up.path}?acr_values={…}&max_age={…}} for an RFC 9470 challenge, each parameter
  *       present only when the challenge names it, {@code acr_values} percent-encoded.</li>
  * </ul>
+ * Every {@code step_up_url} carries at least one parameter, so it reaches the endpoint's upstream-signalled
+ * trigger and its completion page, never the route trigger a parameterless URL would be read as. An RFC 9470
+ * challenge naming neither {@code acr_values} nor {@code max_age} never reaches the leg: the engine's parser
+ * reads it as no challenge, so {@link UpstreamChallenge#parse} classifies it {@link UpstreamChallenge.None}
+ * and the upstream answer is relayed.
  * The application opens that URL in a popup or a hidden iframe; the step-up endpoint widens or steps up
  * the live session and lands on a completion page that reports the outcome to the application. The URL
  * carries no request query, no token and no session id, and the problem carries no

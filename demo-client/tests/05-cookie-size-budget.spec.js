@@ -1,6 +1,6 @@
 import { expect, test } from '../fixtures/test-fixtures.js';
 import { login } from '../utils/keycloak-login.js';
-import { BROWSER_COOKIE_BUDGET_BYTES } from '../utils/constants.js';
+import { BROWSER_COOKIE_BUDGET_BYTES, REALM_USER, RESERVED, SPA } from '../utils/constants.js';
 
 /**
  * The per-cookie size budget, measured in a real browser.
@@ -11,12 +11,16 @@ import { BROWSER_COOKIE_BUDGET_BYTES } from '../utils/constants.js';
  * browser discards it silently — no error, no header, no session. That asymmetry is how a session
  * cookie no browser could hold once shipped green through nine cookie-mode integration tests.
  *
- * Two legs, each proving something the other cannot:
+ * Three legs, each proving something the others cannot:
  *
  *   (a) the threshold measurement — what THIS browser actually enforces, bisected from inside the
  *       page context over the two arms the two specifications budget differently;
  *   (b) the live-session deliverability check — whether the cookie the gateway just set was in fact
- *       stored, which is the end-to-end form of the same question.
+ *       stored, which is the end-to-end form of the same question;
+ *   (c) the four-slot check — whether the browser keeps all four login-binding slots, and whether the
+ *       one Cookie header it then sends (the session next to three outstanding slots) is accepted by
+ *       the gateway's inbound cap. Its measured header size is attached to the test as the
+ *       `cookie-header` annotation, so a run reports the figure rather than only a colour.
  *
  * A measured threshold above the RFC floor is observed HEADROOM, never a relaxed bar: the gateway
  * ships to every browser, and the floor is what all of them guarantee.
@@ -53,6 +57,20 @@ const ATTRIBUTE_ARM_CEILING_BYTES = 8192;
  * `Secure`, `Path=/` and no `Domain`.
  */
 const SESSION_COOKIE_NAME = '__Host-sheriff-session';
+
+/**
+ * The gateway's four login-binding slots, in slot order.
+ *
+ * Spelled out for the same reason as the session cookie name: they are wire contract. A login flow is
+ * bound in the lowest slot the start request does not hold, so a browser with several flows in flight
+ * holds several of these at once, next to the session cookie, in the one Cookie header it sends.
+ */
+const BINDING_SLOT_NAMES = [
+  '__Host-sheriff-binding',
+  '__Host-sheriff-binding-1',
+  '__Host-sheriff-binding-2',
+  '__Host-sheriff-binding-3',
+];
 
 /**
  * Bisects the largest storable size for one arm, evaluated entirely inside the page context.
@@ -227,5 +245,74 @@ test.describe('per-cookie size budget', () => {
     expect(stored.value, 'a stored session cookie with an empty value is not a session').not.toBe(
       ''
     );
+  });
+
+  test('a session next to three outstanding binding slots is stored, sent and accepted', async ({
+    demoPage,
+    context,
+    probe,
+  }) => {
+    const origin = new URL(demoPage.url()).origin;
+    const loginStart = `${RESERVED.login}?returnUrl=${encodeURIComponent(SPA.index)}`;
+
+    // Arrange — start one login flow per slot in this one browser without finishing any. Each
+    // start is a top-level navigation whose request carries the slots the earlier starts set, so
+    // the gateway binds each new flow in the lowest free slot: the fourth start fills the last one.
+    for (let start = 0; start < BINDING_SLOT_NAMES.length; start += 1) {
+      await demoPage.goto(loginStart);
+      await expect(demoPage.locator('#username')).toBeVisible();
+    }
+    const heldBeforeCallback = (await context.cookies(origin))
+      .map((cookie) => cookie.name)
+      .filter((name) => BINDING_SLOT_NAMES.includes(name));
+
+    // The per-domain side of the question: the browser must keep every slot the gateway set. A slot
+    // it dropped would leave that flow unable to complete, and nothing server-side would notice.
+    expect(
+      [...heldBeforeCallback].sort(),
+      `the browser must store all ${BINDING_SLOT_NAMES.length} login-binding slots the gateway set`
+    ).toEqual([...BINDING_SLOT_NAMES].sort());
+
+    // Act — complete the LAST flow only. Its callback consumes and clears its own slot and leaves the
+    // other three, so the browser now holds the session cookie next to three outstanding proofs: the
+    // largest Cookie header an ordinary login sequence produces.
+    await demoPage.locator('#username').fill(REALM_USER.username);
+    await demoPage.locator('#password').fill(REALM_USER.password);
+    await demoPage.locator('#kc-login').click();
+    await demoPage.waitForURL(`**${SPA.index}`);
+
+    const held = await context.cookies(origin);
+    const outstanding = held.filter((cookie) => BINDING_SLOT_NAMES.includes(cookie.name));
+    const session = held.find((cookie) => cookie.name === SESSION_COOKIE_NAME);
+    // Every cookie the browser holds for the origin travels in one Cookie header: name=value pairs
+    // joined by '; '. HttpOnly cookies are invisible to document.cookie, so the size is computed
+    // from the jar rather than read in the page.
+    const cookieHeaderBytes =
+      held.reduce((sum, cookie) => sum + cookie.name.length + 1 + cookie.value.length, 0) +
+      2 * Math.max(0, held.length - 1);
+    const figures =
+      `${held.length} cookies for the origin, ${outstanding.length} outstanding binding slot(s), ` +
+      `session value ${session?.value.length ?? 'absent'} bytes, ` +
+      `Cookie header ${cookieHeaderBytes} bytes`;
+    test.info().annotations.push({ type: 'cookie-header', description: figures });
+
+    expect(
+      session,
+      `the completed login must leave a stored ${SESSION_COOKIE_NAME} — ${figures}`
+    ).toBeDefined();
+    expect(
+      outstanding.length,
+      `the callback must clear only its own slot and leave the other three — ${figures}`
+    ).toBe(BINDING_SLOT_NAMES.length - 1);
+
+    // Assert — the gateway accepts that header: the identity probe is answered 200, not refused by
+    // the pre-route Cookie-header cap and not answered as no session. This is the black-box form of
+    // the headroom the inbound cap reserves for the binding slots.
+    const identity = await probe(RESERVED.userInfo);
+    expect(
+      identity.status,
+      'the gateway must accept a Cookie header carrying the session and three binding slots — ' +
+        figures
+    ).toBe(200);
   });
 });

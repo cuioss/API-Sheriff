@@ -42,6 +42,7 @@ import de.cuioss.sheriff.gateway.http.GatewayCookies;
 import de.cuioss.sheriff.gateway.routing.Route;
 import de.cuioss.sheriff.gateway.routing.RouteTable;
 import de.cuioss.sheriff.gateway.testsupport.Awaits;
+import de.cuioss.sheriff.gateway.testsupport.ClosingTokenValidators;
 import de.cuioss.sheriff.gateway.testsupport.ConfigFixtures;
 import de.cuioss.sheriff.gateway.testsupport.LoopbackHost;
 import io.vertx.core.Vertx;
@@ -65,6 +66,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
@@ -99,6 +101,10 @@ import org.junit.jupiter.params.provider.EnumSource;
 @DisplayName("GatewayEdgeRoute — the upstream Cookie header follows the route's cookies policy on every dispatch path")
 @Tag("isolated-fork")
 class GatewayEdgeCookiePolicyTest {
+
+    /** Closes the default validator of every edge a test builds once that test is over. */
+    @RegisterExtension
+    static final ClosingTokenValidators VALIDATORS = new ClosingTokenValidators();
 
     private static final String COOKIE = "Cookie";
     private static final String UPSTREAM_BODY = "upstream";
@@ -609,8 +615,8 @@ class GatewayEdgeCookiePolicyTest {
     }
 
     private void startFront() throws Exception {
-        front = EdgeFixtures.edge(vertx, virtualThreadExecutor).routes(new RouteTable(routes())).serve();
-        honestFront = EdgeFixtures.edge(vertx, virtualThreadExecutor).routes(new RouteTable(routes()))
+        front = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor).routes(new RouteTable(routes())).serve();
+        honestFront = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor).routes(new RouteTable(routes()))
                 .gatewayConfig(ConfigFixtures.gateway()
                         .securityDefaults(SecurityDefaultsConfig.builder().uniformNotFound(false).build()).build())
                 .serve();

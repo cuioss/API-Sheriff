@@ -21,6 +21,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -99,11 +100,14 @@ import de.cuioss.sheriff.gateway.quarkus.SheriffMetrics;
 import de.cuioss.sheriff.gateway.routing.Route;
 import de.cuioss.sheriff.gateway.routing.RouteTable;
 import de.cuioss.sheriff.gateway.testsupport.Awaits;
+import de.cuioss.sheriff.gateway.testsupport.ClosingTokenValidators;
 import de.cuioss.sheriff.gateway.testsupport.ConfigFixtures;
 import de.cuioss.sheriff.gateway.testsupport.LoopbackHost;
 import de.cuioss.sheriff.gateway.tls.RelayedPeerRegistry;
 import de.cuioss.sheriff.token.client.flow.AuthorizationCodeFlow;
 import de.cuioss.sheriff.token.client.flow.FlowContext;
+import de.cuioss.sheriff.token.client.flow.StepUpChallengeParser.StepUpChallenge;
+import de.cuioss.sheriff.token.client.flow.StepUpResultVerifier;
 import de.cuioss.sheriff.token.client.logout.EndSessionFlow;
 import de.cuioss.sheriff.token.client.logout.PostLogoutRedirectValidator;
 import de.cuioss.sheriff.token.validation.TokenValidator;
@@ -114,6 +118,9 @@ import de.cuioss.sheriff.token.validation.domain.token.IdTokenContent;
 import de.cuioss.sheriff.token.validation.test.TestTokenHolder;
 import de.cuioss.sheriff.token.validation.test.generator.TestTokenGenerators;
 import de.cuioss.test.generator.junit.EnableGeneratorController;
+import de.cuioss.test.juli.LogAsserts;
+import de.cuioss.test.juli.TestLogLevel;
+import de.cuioss.test.juli.junit5.EnableTestLogger;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.vertx.core.Context;
@@ -139,6 +146,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -158,6 +166,10 @@ import org.junit.jupiter.params.provider.ValueSource;
 // the shared activeRuntime(SessionBinding) and gatewayJson() fixtures without duplicating their assembly.
 @SuppressWarnings("java:S5786")
 public class GatewayEdgeRouteBffWiringTest {
+
+    /** Closes every validator a test or a nested class's set-up builds once that scope is over. */
+    @RegisterExtension
+    static final ClosingTokenValidators VALIDATORS = new ClosingTokenValidators();
 
     private static final String OIDC_HOST = "gw.example.com";
     private static final String ORIGIN = "https://gw.example.com";
@@ -329,7 +341,7 @@ public class GatewayEdgeRouteBffWiringTest {
          */
         private HttpClientResponse serveUnauthenticatedNavigation(RouteTable table, BffRuntime runtime,
                 GatewayConfig gatewayConfig, SimpleMeterRegistry meters) throws Exception {
-            HttpServer front = EdgeFixtures.serve(vertx, EdgeFixtures.edge(vertx, virtualThreadExecutor)
+            HttpServer front = EdgeFixtures.serve(vertx, EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor)
                     .routes(table).gatewayConfig(gatewayConfig).metrics(new SheriffMetrics(meters))
                     .runtime(runtime).build());
             HttpClient client = vertx.createHttpClient();
@@ -373,10 +385,10 @@ public class GatewayEdgeRouteBffWiringTest {
         void setUp() throws Exception {
             vertx = Vertx.vertx();
             virtualThreadExecutor = Executors.newVirtualThreadPerTaskExecutor();
-            front = EdgeFixtures.edge(vertx, virtualThreadExecutor).routes(rejectEverythingRoute())
+            front = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor).routes(rejectEverythingRoute())
                     .gatewayConfig(ConfigFixtures.gateway().oidc(fullOidc()).build())
                     .runtime(activeRuntime(serverBinding(newStore()))).serve();
-            honestFront = EdgeFixtures.edge(vertx, virtualThreadExecutor).routes(rejectEverythingRoute())
+            honestFront = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor).routes(rejectEverythingRoute())
                     .gatewayConfig(ConfigFixtures.gateway().oidc(fullOidc())
                             .securityDefaults(SecurityDefaultsConfig.builder().uniformNotFound(false).build()).build())
                     .runtime(activeRuntime(serverBinding(newStore()))).serve();
@@ -491,7 +503,7 @@ public class GatewayEdgeRouteBffWiringTest {
                     .expiresAt(Instant.now().plus(Duration.ofHours(1))).build(), cookieHandle, Instant.now());
             sessionCookie = SessionCookieCodec.DEFAULT_COOKIE_NAME + "=" + cookieHandle;
 
-            front = EdgeFixtures.edge(vertx, virtualThreadExecutor)
+            front = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor)
                     .gatewayConfig(ConfigFixtures.gateway().oidc(fullOidc()).build())
                     .runtime(activeRuntime(serverBinding(store))).serve();
             client = vertx.createHttpClient();
@@ -580,7 +592,7 @@ public class GatewayEdgeRouteBffWiringTest {
                     .expiresAt(Instant.now().plus(Duration.ofHours(1))).build(), cookieHandle, Instant.now());
             sessionCookie = SessionCookieCodec.DEFAULT_COOKIE_NAME + "=" + cookieHandle;
 
-            front = EdgeFixtures.edge(vertx, virtualThreadExecutor)
+            front = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor)
                     .gatewayConfig(ConfigFixtures.gateway().oidc(fullOidc()).build())
                     .runtime(activeRuntime(serverBinding(store))).serve();
             client = vertx.createHttpClient();
@@ -679,7 +691,7 @@ public class GatewayEdgeRouteBffWiringTest {
             store.create(SessionRecord.builder().sessionId(SessionRecord.newSessionId()).accessToken("a")
                             .idToken("i").sub("sub").expiresAt(Instant.now().plus(Duration.ofHours(1))).build(),
                     cookieHandle, Instant.now());
-            front = EdgeFixtures.edge(vertx, virtualThreadExecutor)
+            front = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor)
                     .gatewayConfig(ConfigFixtures.gateway().oidc(fullOidc()).build())
                     .runtime(activeRuntime(serverBinding(store))).serve();
             client = vertx.createHttpClient();
@@ -1111,21 +1123,133 @@ public class GatewayEdgeRouteBffWiringTest {
                     "an absent form body normalizes to the empty string and fails for a missing state");
         }
 
+        /**
+         * The RFC 9470 result check through the edge: a step-up callback dispatched by the assembled runtime
+         * is verified against the {@code acr_values} / {@code max_age} on its pending record before it is
+         * merged. Removing the callback's call of the engine's check turns both refusals green-for-merge and
+         * therefore red here; the satisfying grant is their matched control.
+         */
+        @Nested
+        @EnableTestLogger
+        @DisplayName("RFC 9470 step-up result verified at the callback")
+        class StepUpResultAtTheCallback {
+
+            private static final String DEMANDED_ACR = "urn:acr:gold";
+            private static final String LIVE_ACR = "urn:acr:silver";
+
+            private SessionRecord live;
+            private String sessionCookie;
+            private String stepUpState;
+            private String stepUpBindingCookie;
+
+            @BeforeEach
+            void pendStepUp() {
+                SessionBinding.BoundSession bound = sessionBinding.bind(SessionRecord.builder()
+                        .sessionId(SessionRecord.newSessionId()).accessToken("live-access").idToken("live-id")
+                        .sub(SUBJECT).acr(LIVE_ACR).authTime(now.minusSeconds(7200))
+                        .expiresAt(now.plus(Duration.ofHours(1)))
+                        .activeScopes(Set.of("openid")).grantedScopes(Set.of("openid")).build(), now);
+                live = bound.session();
+                sessionCookie = bound.setCookieHeaders().getFirst().split(";", 2)[0];
+                FlowContext flow = FlowContext.create(ORIGIN + CALLBACK_PATH);
+                stepUpState = flow.state();
+                PendingAuthorizationRecord stepUp = PendingAuthorizationRecord.createWidening(flow, RETURN_URL,
+                        List.of("openid"), new PendingAuthorizationRecord.Widening(SUBJECT,
+                                PendingAuthorizationRecord.Widening.Attempt.INTERACTIVE,
+                                PendingAuthorizationRecord.Widening.Landing.OPENER,
+                                PendingAuthorizationRecord.Widening.Purpose.AUTHENTICATION,
+                                new StepUpChallenge(DEMANDED_ACR, 60)),
+                        QUOTA_KEY, now);
+                pendingStore.store(stepUp, now);
+                stepUpBindingCookie = bindingCodec.toSetCookieHeader(stepUp.id(), null).split(";", 2)[0];
+            }
+
+            private BffRuntime.ReservedHttpResponse stepUpCallback(String acr, Instant authTime) {
+                BffRuntime stepUpRuntime = callbackRuntime(grantWithIdClaims(Map.of("acr", acr,
+                        "auth_time", Long.toString(authTime.getEpochSecond()))));
+                return stepUpRuntime.dispatch(ReservedEndpoint.CALLBACK, new BffRuntime.ReservedHttpRequest(
+                        "code=step-up-code&state=" + stepUpState, stepUpBindingCookie + "; " + sessionCookie, null,
+                        null, null, null, null, null, null, "GET", QUOTA_KEY), now);
+            }
+
+            private void assertRefusedAndUnchanged(BffRuntime.ReservedHttpResponse response) {
+                assertAll("the step-up result is refused and nothing is merged",
+                        () -> assertEquals(200, response.status(), "the opener learns of the refusal from the page"),
+                        () -> assertTrue(response.body().contains("\"outcome\": \"refused\""), response.body()),
+                        () -> assertTrue(response.setCookieHeaders().stream().noneMatch(
+                                        cookie -> cookie.startsWith(SessionCookieCodec.DEFAULT_COOKIE_NAME + "=")),
+                                "no session cookie is re-issued"),
+                        () -> assertEquals(Optional.of(live), sessionBinding.resolve(sessionCookie, now),
+                                "the live session is unchanged and still resolves from the cookie it had"));
+                LogAsserts.assertSingleLogMessagePresentContaining(TestLogLevel.WARN, "ApiSheriff-131");
+                LogAsserts.assertSingleLogMessagePresentContaining(TestLogLevel.WARN, "(step-up-not-satisfied)");
+            }
+
+            @Test
+            @DisplayName("A step-up whose new ID token carries a non-demanded acr is refused, the session unchanged")
+            void shouldRefuseANonSatisfyingAcr() {
+                assertRefusedAndUnchanged(stepUpCallback(LIVE_ACR, now));
+            }
+
+            @Test
+            @DisplayName("A step-up whose new ID token carries an auth_time older than max_age is refused")
+            void shouldRefuseAStaleAuthTime() {
+                assertRefusedAndUnchanged(stepUpCallback(DEMANDED_ACR, now.minusSeconds(600)));
+            }
+
+            @Test
+            @DisplayName("A step-up whose new ID token satisfies the demand is merged into the live session")
+            void shouldMergeASatisfyingResult() {
+                Instant freshAuthTime = now.minusSeconds(5);
+
+                BffRuntime.ReservedHttpResponse response = stepUpCallback(DEMANDED_ACR, freshAuthTime);
+
+                assertEquals(200, response.status());
+                assertTrue(response.body().contains("\"outcome\": \"completed\""), response.body());
+                String reissued = response.setCookieHeaders().stream()
+                        .filter(cookie -> cookie.startsWith(SessionCookieCodec.DEFAULT_COOKIE_NAME + "="))
+                        .findFirst().orElseThrow().split(";", 2)[0];
+                SessionRecord merged = sessionBinding.resolve(reissued, now).orElseThrow();
+                assertAll("merged into the live session",
+                        () -> assertEquals(live.sessionId(), merged.sessionId(), "the same session"),
+                        () -> assertEquals(DEMANDED_ACR, merged.acr(), "the stronger acr is taken"),
+                        () -> assertEquals(freshAuthTime, merged.authTime(), "the fresh auth_time is taken"));
+                LogAsserts.assertNoLogMessagePresent(TestLogLevel.WARN, "ApiSheriff-131");
+            }
+        }
+
+        /**
+         * The exchange this fixture's callback is bound to: a grant for {@link #SUBJECT} whose ID token
+         * carries {@code idClaims} beside the subject. It grants no refresh token — this fixture asserts
+         * edge dispatch, never the refresh path — the shape an authorization server that issues none
+         * produces, and the one that keeps this runtime's session inert.
+         */
+        private CallbackEndpoint.CodeExchange grantWithIdClaims(Map<String, String> idClaims) {
+            return (context, params) -> {
+                Map<String, ClaimValue> accessClaims = new HashMap<>();
+                accessClaims.put(ClaimName.SUBJECT.getName(), ClaimValue.forPlainString(SUBJECT));
+                AccessTokenContent access = new AccessTokenContent(accessClaims, RAW_ACCESS_TOKEN);
+                Map<String, ClaimValue> claims = new HashMap<>();
+                claims.put(ClaimName.SUBJECT.getName(), ClaimValue.forPlainString(SUBJECT));
+                idClaims.forEach((name, value) -> claims.put(name, ClaimValue.forPlainString(value)));
+                IdTokenContent id = new IdTokenContent(claims, RAW_ID_TOKEN);
+                return new AuthorizationCodeFlow.AuthenticationResult(access, id, null);
+            };
+        }
+
         private BffRuntime callbackRuntime() {
+            return callbackRuntime(grantWithIdClaims(Map.of()));
+        }
+
+        /**
+         * The engine-free runtime over this fixture's stores, whose callback exchanges through
+         * {@code exchange} and judges a step-up result with the engine's check at this fixture's instant.
+         */
+        private BffRuntime callbackRuntime(CallbackEndpoint.CodeExchange exchange) {
             SessionWidening widening = engineFreeSessionWidening(pendingStore, bindingCodec);
-            CallbackEndpoint callback = new CallbackEndpoint((context, params) -> {
-                        Map<String, ClaimValue> accessClaims = new HashMap<>();
-                        accessClaims.put(ClaimName.SUBJECT.getName(), ClaimValue.forPlainString(SUBJECT));
-                        AccessTokenContent access = new AccessTokenContent(accessClaims, RAW_ACCESS_TOKEN);
-                        Map<String, ClaimValue> idClaims = new HashMap<>();
-                        idClaims.put(ClaimName.SUBJECT.getName(), ClaimValue.forPlainString(SUBJECT));
-                        IdTokenContent id = new IdTokenContent(idClaims, RAW_ID_TOKEN);
-                        // This fixture asserts edge dispatch and the raw-query hand-off, never the refresh
-                        // path, so the exchange grants no refresh token — the shape an authorization server
-                        // that issues none produces, and the one that keeps this runtime's session inert.
-                        return new AuthorizationCodeFlow.AuthenticationResult(access, id, null);
-                    }, pendingStore, bindingCodec, sessionBinding, Duration.ofHours(1), widening,
-                    new StepUpCompletionPage(ORIGIN));
+            CallbackEndpoint callback = new CallbackEndpoint(exchange, pendingStore, bindingCodec, sessionBinding,
+                    Duration.ofHours(1), widening, new StepUpCompletionPage(ORIGIN),
+                    new StepUpResultVerifier(Clock.fixed(now, ZoneOffset.UTC), Duration.ZERO));
 
             SessionAuthenticationStage sessionStage = engineFreeSessionStage(sessionBinding);
             StepUpCoordinator stepUp = new StepUpCoordinator(
@@ -1329,7 +1453,7 @@ public class GatewayEdgeRouteBffWiringTest {
         }
 
         private HttpServer startEdge(ClientJwksEndpoint jwksEndpoint) throws Exception {
-            return EdgeFixtures.edge(vertx, virtualThreadExecutor).routes(bffPrefixRoute(upstream.actualPort()))
+            return EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor).routes(bffPrefixRoute(upstream.actualPort()))
                     .gatewayConfig(ConfigFixtures.gateway().oidc(fullOidc()).build())
                     .runtime(activeRuntime(serverBinding(newStore()), jwksEndpoint)).serve();
         }
@@ -1509,7 +1633,7 @@ public class GatewayEdgeRouteBffWiringTest {
                     .build();
             GatewayConfig gatewayConfig = ConfigFixtures.gateway().oidc(oidc)
                     .securityDefaults(SecurityDefaultsConfig.builder().profile(profile).build()).build();
-            HttpServer front = EdgeFixtures.edge(vertx, virtualThreadExecutor)
+            HttpServer front = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor)
                     .routes(keysPrefixRoute(upstream.actualPort())).gatewayConfig(gatewayConfig)
                     .runtime(activeRuntime(serverBinding(newStore()), new ClientJwksEndpoint(signingKey.publicJwk())))
                     .serve();
@@ -1612,11 +1736,12 @@ public class GatewayEdgeRouteBffWiringTest {
             sessionCookie = SessionCookieCodec.DEFAULT_COOKIE_NAME + "=" + cookieHandle;
 
             int upstreamPort = upstream.actualPort();
-            front = EdgeFixtures.edge(vertx, virtualThreadExecutor)
+            front = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor)
                     .routes(bearerRoute(FALLBACK_ROUTE, "/fallback", Boolean.TRUE, upstreamPort),
                             bearerRoute(PLAIN_BEARER_ROUTE, "/plain", null, upstreamPort))
                     .gatewayConfig(ConfigFixtures.gateway().oidc(fullOidc()).build())
-                    .tokenValidator(TokenValidator.builder().issuerConfig(tokenHolder.getIssuerConfig()).build())
+                    .tokenValidator(VALIDATORS.register(
+                            TokenValidator.builder().issuerConfig(tokenHolder.getIssuerConfig()).build()))
                     .metrics(new SheriffMetrics(meterRegistry)).runtime(activeRuntime(serverBinding(store)))
                     .serve();
             client = vertx.createHttpClient();
@@ -1665,11 +1790,11 @@ public class GatewayEdgeRouteBffWiringTest {
         @Test
         @DisplayName("switch off: the same session-branch request is refused with the honest CSRF 403")
         void sessionBranchEnforcesCsrfDefenceSwitchOff() throws Exception {
-            HttpServer honest = EdgeFixtures.edge(vertx, virtualThreadExecutor)
+            HttpServer honest = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor)
                     .routes(bearerRoute(FALLBACK_ROUTE, "/fallback", Boolean.TRUE, upstream.actualPort()))
                     .gatewayConfig(ConfigFixtures.gateway().oidc(fullOidc())
                             .securityDefaults(SecurityDefaultsConfig.builder().uniformNotFound(false).build()).build())
-                    .tokenValidator(EdgeFixtures.tokenValidator())
+                    .tokenValidator(EdgeFixtures.tokenValidator(VALIDATORS))
                     .runtime(activeRuntime(serverBinding(newStore()))).serve();
             try {
                 HttpClientResponse response = send(honest, io.vertx.core.http.HttpMethod.POST, "/fallback/orders",
@@ -1823,7 +1948,7 @@ public class GatewayEdgeRouteBffWiringTest {
                     .upstream(new ResolvedUpstream("http", LoopbackHost.ADDRESS, upstream.actualPort(), ""))
                     .neededScopes(Set.of(NEEDED_SCOPE))
                     .build();
-            front = EdgeFixtures.edge(vertx, virtualThreadExecutor).routes(scopedRoute)
+            front = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor).routes(scopedRoute)
                     .gatewayConfig(ConfigFixtures.gateway().oidc(fullOidc()).build())
                     .runtime(activeRuntime(serverBinding(store))).serve();
             client = vertx.createHttpClient();
@@ -1985,7 +2110,7 @@ public class GatewayEdgeRouteBffWiringTest {
                     .redirectUri(ORIGIN + CALLBACK_PATH)
                     .session(OidcConfig.Session.builder().mode(OidcConfig.Session.MODE_COOKIE).build())
                     .build();
-            front = EdgeFixtures.edge(vertx, virtualThreadExecutor).routes(sessionRoute, grpcSessionRoute)
+            front = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor).routes(sessionRoute, grpcSessionRoute)
                     .gatewayConfig(ConfigFixtures.gateway().oidc(cookieModeOidc).build())
                     .runtime(activeRuntime(binding)).serve();
             client = vertx.createHttpClient();
@@ -2151,7 +2276,7 @@ public class GatewayEdgeRouteBffWiringTest {
         void setUp() throws Exception {
             vertx = Vertx.vertx();
             virtualThreadExecutor = Executors.newVirtualThreadPerTaskExecutor();
-            front = EdgeFixtures.edge(vertx, virtualThreadExecutor)
+            front = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor)
                     .routes(new RouteTable(List.of(sessionRoute())))
                     .gatewayConfig(ConfigFixtures.gateway().oidc(fullOidc()).build())
                     .runtime(saturatedStoreRuntime(serverBinding(newStore()))).serve();
@@ -2237,12 +2362,12 @@ public class GatewayEdgeRouteBffWiringTest {
         void setUp() throws Exception {
             vertx = Vertx.vertx();
             virtualThreadExecutor = Executors.newVirtualThreadPerTaskExecutor();
-            trustingFront = EdgeFixtures.edge(vertx, virtualThreadExecutor)
+            trustingFront = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor)
                     .gatewayConfig(ConfigFixtures.gateway().oidc(fullOidc()).build())
                     .runtime(loginStoringRuntime(serverBinding(newStore()), recordingStore(trustingKeys),
                             quotaKeysTrusting(List.of(LoopbackHost.ADDRESS + "/32"))))
                     .serve();
-            untrustingFront = EdgeFixtures.edge(vertx, virtualThreadExecutor)
+            untrustingFront = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor)
                     .gatewayConfig(ConfigFixtures.gateway().oidc(fullOidc()).build())
                     .runtime(loginStoringRuntime(serverBinding(newStore()), recordingStore(untrustingKeys),
                             untrustingQuotaKeys()))
@@ -2315,7 +2440,7 @@ public class GatewayEdgeRouteBffWiringTest {
         void setUp() throws Exception {
             vertx = Vertx.vertx();
             virtualThreadExecutor = Executors.newVirtualThreadPerTaskExecutor();
-            front = EdgeFixtures.edge(vertx, virtualThreadExecutor)
+            front = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor)
                     .gatewayConfig(ConfigFixtures.gateway().oidc(fullOidc()).build())
                     .runtime(loginStoringRuntime(serverBinding(newStore()), recordingStore(storedKeys),
                             untrustingQuotaKeys()))
@@ -2465,7 +2590,7 @@ public class GatewayEdgeRouteBffWiringTest {
 
         private HttpServer trustingLoopbackEdge(RelayedPeerRegistry registry, List<String> storedKeys)
                 throws Exception {
-            return EdgeFixtures.edge(vertx, virtualThreadExecutor)
+            return EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor)
                     .gatewayConfig(ConfigFixtures.gateway().oidc(fullOidc()).build())
                     .runtime(loginStoringRuntime(serverBinding(newStore()), recordingStore(storedKeys),
                             quotaKeysTrusting(List.of(LoopbackHost.ADDRESS + "/32"))))
@@ -2670,8 +2795,9 @@ public class GatewayEdgeRouteBffWiringTest {
 
         SessionWidening widening = engineFreeSessionWidening(pendingStore, bindingCodec);
         CallbackEndpoint callback = new CallbackEndpoint((context, params) -> {
-            throw new AssertionError("engine exchange must not be reached");
-        }, pendingStore, bindingCodec, binding, ttl, widening, new StepUpCompletionPage(ORIGIN));
+                    throw new AssertionError("engine exchange must not be reached");
+                }, pendingStore, bindingCodec, binding, ttl, widening, new StepUpCompletionPage(ORIGIN),
+                new StepUpResultVerifier(Clock.systemUTC(), Duration.ZERO));
 
         BackchannelLogoutEndpoint backchannel = new BackchannelLogoutEndpoint(new BackchannelLogoutReceiver(
                 rawToken -> {

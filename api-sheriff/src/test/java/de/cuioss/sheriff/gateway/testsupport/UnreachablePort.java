@@ -64,13 +64,13 @@ import java.util.concurrent.locks.ReentrantLock;
  * loopback bind accepts, skipping every port this JVM was already handed.
  *
  * <h2>Why no port is handed out twice</h2>
- * The edge names an upstream's circuit breaker after the upstream's host and port
- * ({@code UpstreamGuards#guardFor}), and a breaker name is registered once per JVM. Two fixtures
- * given the same unreachable port would therefore build two edges whose breakers carry one name, and
- * the second such breaker was observed never to open. The class remembers, for the lifetime of the
- * JVM, every port it handed out and never answers one again, so every caller — a second test class
- * in the same JVM, or the same fixture set up again for its next test — is given a target, and with
- * it a breaker name, of its own.
+ * The edge's circuit breaker for an upstream is identified by its guard, which each edge builds for
+ * itself ({@code UpstreamGuards#guardFor}). Its name is built from the guard's shape, the upstream's
+ * host and port among it, and is registered nowhere (ADR-0087), so two edges built for one port in one
+ * JVM never share a breaker. That name is still what the breaker's refusal and its transition log
+ * lines carry, so the class remembers, for the lifetime of the JVM, every port it handed out and never
+ * answers one again: every caller — a second test class in the same JVM, or the same fixture set up
+ * again for its next test — is given a target, and with it a breaker name in the log, of its own.
  *
  * <p>The ports are not reclaimed, so one JVM can be handed at most {@value #SEARCH_SPAN} of them,
  * less whatever in that span another process holds. A JVM that asks for more fails loudly with the

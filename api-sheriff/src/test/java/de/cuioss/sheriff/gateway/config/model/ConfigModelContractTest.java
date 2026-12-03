@@ -2320,6 +2320,14 @@ class ConfigModelContractTest {
      * {@link TokenValidationRules#validateJwksEgressHosts}, because no egress guard reads it. Each case
      * has an {@code http} twin that differs from it only in the source, so the outcome is attributable to
      * the source alone, and each goes red when the restriction it traces is deleted.
+     * <p>
+     * The admitted range of each of the four refresh keys is guarded once, in
+     * {@code TokenValidationRulesJwksRefreshTest.DocumentedRange}, and is deliberately not restated here:
+     * that guard holds the contract literal, the public bound constant of {@link TokenValidationRules} and
+     * the bound {@link TokenValidationRules.JwksRefreshKey} enforces to one another, requires each key's own
+     * {@code @param} section of the {@code IssuerConfig.Jwks} Javadoc to render both bounds through
+     * {@code {@value}} of those constants, and refuses a range stated there by hand. A range that drifts in
+     * any one of those places turns that class red.
      */
     @Nested
     @DisplayName("IssuerConfig.Jwks — the source: file restrictions act in their production reader")

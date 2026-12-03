@@ -43,6 +43,8 @@ import de.cuioss.sheriff.gateway.events.GatewayException;
 import de.cuioss.sheriff.token.client.flow.AuthorizationCodeFlow;
 import de.cuioss.sheriff.token.client.flow.CallbackParameters;
 import de.cuioss.sheriff.token.client.flow.FlowContext;
+import de.cuioss.sheriff.token.client.flow.StepUpChallengeParser.StepUpChallenge;
+import de.cuioss.sheriff.token.client.flow.StepUpResultVerifier;
 import de.cuioss.sheriff.token.commons.error.TokenSheriffException;
 import de.cuioss.sheriff.token.validation.domain.claim.ClaimValue;
 import de.cuioss.sheriff.token.validation.domain.token.AccessTokenContent;
@@ -199,8 +201,9 @@ import org.jspecify.annotations.Nullable;
  * {@link PendingAuthorizationRecord.Widening.Landing#OPENER OPENER} widening — an IdP error the widening
  * does not re-drive ({@code invalid_scope}, {@code access_denied}, an interaction-needed error on the
  * interactive attempt, …), a failed code exchange or token validation, validated tokens without a subject,
- * a subject mismatch, a callback without a live session, a grant still lacking a sought scope, a session
- * terminated before the write, and a push of the interactive re-drive that fails — is
+ * a subject mismatch, a callback without a live session, a grant still lacking a sought scope, a step-up
+ * result that does not satisfy the demanded authentication, a session terminated before the write, and a
+ * push of the interactive re-drive that fails — is
  * answered the completion page with the {@code refused} outcome, a {@code 200} carrying only the clear of
  * the consumed record's binding slot, instead of the bare {@code 400} / {@code 403} / {@code 502} a
  * {@code NAVIGATION} widening gets. It is the same refusal: nothing is written, the live session stays
@@ -212,13 +215,21 @@ import org.jspecify.annotations.Nullable;
  * cannot hold stays the {@code 500} of a failed write, and a saturated pending store on the re-drive stays
  * the bare {@code 503}, for an {@code OPENER} widening as for a {@code NAVIGATION} one.
  * <p>
- * <strong>An RFC 9470 step-up merges like a widening.</strong> A widening record of purpose
- * {@link PendingAuthorizationRecord.Widening.Purpose#AUTHENTICATION AUTHENTICATION} is the re-drive of the
- * step-up coordinator. Its callback is checked and merged exactly as a scope widening is — the same
- * subject checks, the same scope check, the same updating write — and the merged session additionally
- * takes the new ID token's {@code auth_time} (its own when the token carries none), beside the new
- * {@code acr} every merge takes. The session keeps its id, so a stronger authentication never destroys
- * the session it strengthens.
+ * <strong>An RFC 9470 step-up merges like a widening, once its result is verified.</strong> A widening
+ * record of purpose {@link PendingAuthorizationRecord.Widening.Purpose#AUTHENTICATION AUTHENTICATION} is
+ * the re-drive of the step-up coordinator, and it carries the {@code acr_values} / {@code max_age} the
+ * challenge demanded ({@link PendingAuthorizationRecord.Widening#stepUpDemand()}). Its callback is checked
+ * exactly as a scope widening is — the same subject checks, the same scope check — and then, before the
+ * merged session is built, the engine's {@link StepUpResultVerifier} checks the <em>new</em> ID token
+ * against that recorded demand: an {@code acr} outside the demanded values, a missing {@code acr}, or an
+ * {@code auth_time} missing or older than the demanded {@code max_age} is refused through the same terminal
+ * refusal as every other — {@code 403} or the {@code refused} completion page, nothing written, the live
+ * session unchanged — and recorded once as {@code ApiSheriff-131} with the reason
+ * {@code step-up-not-satisfied}. The demand is judged on the new token only; the session's own {@code acr}
+ * is never consulted. A satisfying result is merged with the same updating write, and the merged session
+ * additionally takes the new ID token's {@code auth_time} (its own when the token carries none), beside
+ * the new {@code acr} every merge takes. The session keeps its id, so a stronger authentication never
+ * destroys the session it strengthens.
  * <strong>A widening re-issues the cookie and keeps the session.</strong> The step-up endpoint and the
  * scope widening both land here, so this one write covers both. In server mode the browser receives a
  * new cookie value and the value it presented stops resolving at once; the session is the same
@@ -301,6 +312,14 @@ public final class CallbackEndpoint {
      */
     private static final String REASON_SESSION_TERMINATED = "session-terminated";
 
+    /**
+     * The bounded reason recorded when the new ID token of an RFC 9470 step-up does not satisfy the
+     * demand the step-up was started for — an {@code acr} outside the demanded {@code acr_values}, a
+     * missing {@code acr}, or an {@code auth_time} missing or older than the demanded {@code max_age}.
+     * The engine verifier's own message is never logged at {@code WARN}.
+     */
+    private static final String REASON_STEP_UP_NOT_SATISFIED = "step-up-not-satisfied";
+
     private final CodeExchange codeExchange;
     private final PendingAuthorizationStore pendingStore;
     private final BindingCookieCodec bindingCookieCodec;
@@ -308,25 +327,33 @@ public final class CallbackEndpoint {
     private final Duration sessionTtl;
     private final SessionWidening sessionWidening;
     private final StepUpCompletionPage completionPage;
+    private final StepUpResultVerifier stepUpResultVerifier;
 
     /**
      * Assembles the callback endpoint with the exchange seam and the gateway-side collaborators it drives.
      *
-     * @param codeExchange       the engine code-exchange seam (bound to {@link AuthorizationCodeFlow#exchange})
-     * @param pendingStore       the single-use pending-authorization store
-     * @param bindingCookieCodec the browser-binding cookie codec
-     * @param sessionBinding     the mode-neutral session binding
-     * @param sessionTtl         the absolute session lifetime from login
-     * @param sessionWidening    the widening coordinator the single interactive re-drive of a silent
-     *                           widening goes through; required, because a widening pending record
-     *                           can only exist once it has run
-     * @param completionPage     the page a widening with the
-     *                           {@link PendingAuthorizationRecord.Widening.Landing#OPENER OPENER}
-     *                           landing is answered with
+     * @param codeExchange         the engine code-exchange seam (bound to {@link AuthorizationCodeFlow#exchange})
+     * @param pendingStore         the single-use pending-authorization store
+     * @param bindingCookieCodec   the browser-binding cookie codec
+     * @param sessionBinding       the mode-neutral session binding
+     * @param sessionTtl           the absolute session lifetime from login
+     * @param sessionWidening      the widening coordinator the single interactive re-drive of a silent
+     *                             widening goes through; required, because a widening pending record
+     *                             can only exist once it has run
+     * @param completionPage       the page a widening with the
+     *                             {@link PendingAuthorizationRecord.Widening.Landing#OPENER OPENER}
+     *                             landing is answered with
+     * @param stepUpResultVerifier the engine's RFC 9470 result check the new ID token of a step-up is
+     *                             verified with against the recorded demand before anything is merged;
+     *                             its clock is the instant a demanded {@code max_age} is judged at
      */
+    // Each parameter is one independent collaborator of the callback; a parameter object would only
+    // regroup the runtime's wiring without removing one.
+    @SuppressWarnings("java:S107")
     public CallbackEndpoint(CodeExchange codeExchange, PendingAuthorizationStore pendingStore,
             BindingCookieCodec bindingCookieCodec, SessionBinding sessionBinding, Duration sessionTtl,
-            SessionWidening sessionWidening, StepUpCompletionPage completionPage) {
+            SessionWidening sessionWidening, StepUpCompletionPage completionPage,
+            StepUpResultVerifier stepUpResultVerifier) {
         this.codeExchange = Objects.requireNonNull(codeExchange, "codeExchange");
         this.pendingStore = Objects.requireNonNull(pendingStore, "pendingStore");
         this.bindingCookieCodec = Objects.requireNonNull(bindingCookieCodec, "bindingCookieCodec");
@@ -334,6 +361,7 @@ public final class CallbackEndpoint {
         this.sessionTtl = Objects.requireNonNull(sessionTtl, "sessionTtl");
         this.sessionWidening = Objects.requireNonNull(sessionWidening, "sessionWidening");
         this.completionPage = Objects.requireNonNull(completionPage, "completionPage");
+        this.stepUpResultVerifier = Objects.requireNonNull(stepUpResultVerifier, "stepUpResultVerifier");
     }
 
     /**
@@ -491,7 +519,8 @@ public final class CallbackEndpoint {
 
     /**
      * Merges a successful widening grant into the live session the request carries, after checking
-     * that it is the same identity and that the grant carries the scopes the widening sought. The
+     * that it is the same identity, that the grant carries the scopes the widening sought and — for an
+     * RFC 9470 step-up — that the new ID token satisfies the recorded demand. The
      * merge is written through the binding's re-issuing updating write, so a session the binding
      * reports gone at that point is refused instead of being created anew, and the cookies that write
      * produced are the ones the redirect or the completion page carries. Every refusal goes through
@@ -526,6 +555,13 @@ public final class CallbackEndpoint {
             // A narrower grant merged into the session would leave the route's scope missing and send
             // the browser round the widening again — refuse instead, the session unchanged.
             LOGGER.warn(BffLogMessages.WARN.SESSION_WIDENING_REFUSED, REASON_SCOPE_NOT_GRANTED);
+            return refuse(widening, slot, FORBIDDEN);
+        }
+        if (!satisfiesStepUpDemand(widening, idToken)) {
+            // An RFC 9470 step-up whose new ID token does not meet the demand it was started for would
+            // merge a weaker or staler authentication than the upstream asked for — refuse instead, the
+            // session unchanged. The demand is checked on the NEW token; the session keeps no live acr.
+            LOGGER.warn(BffLogMessages.WARN.SESSION_WIDENING_REFUSED, REASON_STEP_UP_NOT_SATISFIED);
             return refuse(widening, slot, FORBIDDEN);
         }
         // The merged tokens belong to the identity-provider session that answered this widening, so the
@@ -580,6 +616,28 @@ public final class CallbackEndpoint {
             return CallbackOutcome.page(completionPage.render(StepUpCompletionPage.Outcome.COMPLETED), setCookies);
         }
         return CallbackOutcome.redirect(pending.returnUrl(), setCookies);
+    }
+
+    /**
+     * Whether the grant of a widening satisfies the authentication the widening demanded. A scope widening
+     * demands none. An RFC 9470 step-up hands its recorded demand and the grant's new ID token to the
+     * engine's {@link StepUpResultVerifier}, which refuses an {@code acr} outside the demanded
+     * {@code acr_values}, a missing {@code acr}, and an {@code auth_time} that is missing, unparsable or
+     * older than the demanded {@code max_age}. The verifier's message is fixed text and is logged at
+     * {@code DEBUG} only.
+     */
+    private boolean satisfiesStepUpDemand(PendingAuthorizationRecord.Widening widening, IdTokenContent idToken) {
+        StepUpChallenge demand = widening.stepUpDemand();
+        if (demand == null) {
+            return true;
+        }
+        try {
+            stepUpResultVerifier.verify(demand, idToken);
+            return true;
+        } catch (TokenSheriffException unsatisfied) {
+            LOGGER.debug(unsatisfied, "OIDC step-up callback result does not satisfy the demanded authentication");
+            return false;
+        }
     }
 
     /**

@@ -50,6 +50,7 @@ import de.cuioss.sheriff.gateway.quarkus.SheriffMetrics;
 import de.cuioss.sheriff.gateway.routing.Route;
 import de.cuioss.sheriff.gateway.routing.RouteTable;
 import de.cuioss.sheriff.gateway.testsupport.Awaits;
+import de.cuioss.sheriff.gateway.testsupport.ClosingTokenValidators;
 import de.cuioss.sheriff.gateway.testsupport.ConfigFixtures;
 import de.cuioss.sheriff.gateway.testsupport.LoopbackHost;
 import de.cuioss.sheriff.token.validation.TokenValidator;
@@ -69,6 +70,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -90,6 +92,10 @@ import org.junit.jupiter.api.io.TempDir;
 @DisplayName("GatewayEdgeRoute — end-to-end request pipeline over a live Vert.x server")
 @Tag("isolated-fork")
 class GatewayEdgePipelineTest {
+
+    /** Closes every validator a test builds once that test is over. */
+    @RegisterExtension
+    static final ClosingTokenValidators VALIDATORS = new ClosingTokenValidators();
 
     private static final String ORIGIN = "https://app.example";
     /** The {@code max_body_bytes} the {@code profile: minimal} route declares, retained under that mode. */
@@ -178,8 +184,8 @@ class GatewayEdgePipelineTest {
         // the field null for every test that reads it.
         TestTokenHolder tokenHolder = TestTokenGenerators.accessTokens().next();
         validBearerToken = tokenHolder.getRawToken();
-        tokenValidator = TokenValidator.builder()
-                .issuerConfig(tokenHolder.getIssuerConfig()).build();
+        tokenValidator = VALIDATORS.register(TokenValidator.builder()
+                .issuerConfig(tokenHolder.getIssuerConfig()).build());
 
         routeTable = new RouteTable(List.of(
                 route("secure", "/secure", Require.BEARER, upstreamPort, HttpMethod.GET),
@@ -208,7 +214,7 @@ class GatewayEdgePipelineTest {
 
     /** Boots a real edge over the shared route table for {@code gatewayConfig} on its own front server. */
     private HttpServer startFront(GatewayConfig gatewayConfig) throws Exception {
-        return EdgeFixtures.edge(vertx, virtualThreadExecutor).routes(routeTable).gatewayConfig(gatewayConfig)
+        return EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor).routes(routeTable).gatewayConfig(gatewayConfig)
                 .tokenValidator(tokenValidator).metrics(new SheriffMetrics(meterRegistry)).serve();
     }
 

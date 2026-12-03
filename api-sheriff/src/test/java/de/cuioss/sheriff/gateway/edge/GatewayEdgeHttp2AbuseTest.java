@@ -33,6 +33,7 @@ import de.cuioss.sheriff.gateway.config.model.ResolvedUpstream;
 import de.cuioss.sheriff.gateway.edge.admission.EdgeHardeningOptions;
 import de.cuioss.sheriff.gateway.quarkus.SheriffMetrics;
 import de.cuioss.sheriff.gateway.testsupport.Awaits;
+import de.cuioss.sheriff.gateway.testsupport.ClosingTokenValidators;
 import de.cuioss.sheriff.gateway.testsupport.ConfigFixtures;
 import de.cuioss.sheriff.gateway.testsupport.LoopbackHost;
 import de.cuioss.test.generator.Generators;
@@ -59,6 +60,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 /**
  * The HTTP/2 stream-abuse bounds of the inbound transport (threat {@code GW-08}), driven over a live
@@ -90,6 +92,10 @@ import org.junit.jupiter.api.Test;
 @DisplayName("GatewayEdgeRoute — HTTP/2 stream-abuse bounds of the inbound transport")
 @Tag("isolated-fork")
 class GatewayEdgeHttp2AbuseTest {
+
+    /** Closes the default validator of every edge a test builds once that test is over. */
+    @RegisterExtension
+    static final ClosingTokenValidators VALIDATORS = new ClosingTokenValidators();
 
     /** The upstream path prefix the stub answers at once, before reading the request body. */
     private static final String EARLY = "/early";
@@ -159,7 +165,7 @@ class GatewayEdgeHttp2AbuseTest {
                 .setMaxHeaderSize(4 * HEADER_LIST_BOUND))
                 .requestHandler(this::handleUpstreamRequest)
                 .listen(0, LoopbackHost.ADDRESS), "the stub upstream server to start listening");
-        GatewayEdgeRoute edge = EdgeFixtures.edge(vertx, virtualThreadExecutor)
+        GatewayEdgeRoute edge = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor)
                 .routes(ConfigFixtures.route("echo", "/echo")
                         .effectiveAllowedMethods(Set.of(HttpMethod.GET, HttpMethod.POST))
                         .upstream(new ResolvedUpstream("http", LoopbackHost.ADDRESS, upstreamServer.actualPort(), ""))

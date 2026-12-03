@@ -6,7 +6,7 @@
 :source-highlighter: highlight.js
 
 // adr-metadata
-// summary: On a session route whose effective auth block declares upstream_step_up: true (off by default, anchor/endpoint/route, refused at boot on a posture without a session or without oidc.step_up.path, each on its own), the gateway reads the upstream answer before any client byte is written; a malformed or over-bound challenge is no challenge and is relayed unchanged; an RFC 6750 insufficient_scope challenge for scopes inside the session's granted set on a bodyless GET or HEAD is answered by one scope-driven refresh and, when the refreshed session carries the named scopes and every scope the route needs, exactly one replay with only Authorization changed, every other actionable challenge (a scope outside the grant, a body-bearing or other-method request, a refresh that obtained less, an RFC 9470 insufficient_user_authentication challenge) by 403 UPSTREAM_STEP_UP_REQUIRED carrying only a step_up_url on the shared oidc.step_up.path, whose upstream-signalled trigger demands a same-origin navigation proof and a live session, merges the scope widening or the acr step-up into the live session and lands on a nonce-CSP completion page that posts completed or refused to its opener; a challenge the session already satisfies is the terminal 403 without step_up_url (ApiSheriff-155); the leg adds at most one refresh, replay and step-up answer to a request, beside any refresh the session stage made before dispatch; a request-body replay buffer, an unbounded replay, a separate reserved path and reusing the gateway-declared leg are rejected; the two inert oidc.step_up switches are removed; no ADR-0018 amendment is owed.
+// summary: On a session route whose effective auth block declares upstream_step_up: true (off by default, anchor/endpoint/route, refused at boot on a posture without a session or without oidc.step_up.path, each on its own), the gateway reads the upstream answer before any client byte is written; a malformed or over-bound challenge is no challenge and is relayed unchanged; an RFC 6750 insufficient_scope challenge for scopes inside the session's granted set on a bodyless GET or HEAD is answered by one scope-driven refresh and, when the refreshed session carries the named scopes and every scope the route needs, exactly one replay with only Authorization changed, every other actionable challenge (a scope outside the grant, a body-bearing or other-method request, a refresh that obtained less, an RFC 9470 insufficient_user_authentication challenge) by 403 UPSTREAM_STEP_UP_REQUIRED carrying only a step_up_url on the shared oidc.step_up.path, whose upstream-signalled trigger demands a same-origin navigation proof and a live session, merges the scope widening or the acr step-up into the live session -- the step-up only once the engine's StepUpResultVerifier has accepted the new ID token against the recorded acr_values / max_age, a refusal being ApiSheriff-131 step-up-not-satisfied -- and lands on a nonce-CSP completion page that posts completed or refused to its opener; a challenge the session already satisfies is the terminal 403 without step_up_url (ApiSheriff-155); the leg adds at most one refresh, replay and step-up answer to a request, beside any refresh the session stage made before dispatch; a request-body replay buffer, an unbounded replay, a separate reserved path and reusing the gateway-declared leg are rejected; the two inert oidc.step_up switches are removed; no ADR-0018 amendment is owed.
 // tags: auth, bff, session, oidc, step-up, scopes, replay, rfc6750, rfc9470, security
 // affects: api-sheriff, integration-tests
 // supersedes:
@@ -85,7 +85,17 @@ scope the route needs (`neededScopes`): it is then sent to the upstream once mor
 method, URI and forwarded headers and only `Authorization` changed, emitting the refresh's
 `Set-Cookie`. A refresh that obtains less -- a processed refresh may narrow the active set -- is
 answered with the browser leg, still emitting the refresh's `Set-Cookie`, so no request is replayed
-with a token short of what the route needs.
+with a token short of what the route needs. Only cookie mode has such a `Set-Cookie`: there the
+session's tokens travel in the cookie. In server mode the refresh writes the session in place under
+the handle the browser already holds, and no cookie is set.
+
+*The leg has one entry state.* A scope inside `S` but outside `A` arises only after a refresh that
+was not scope-driven narrowed `A`. A login and a widening leave `S = A`, and the scope-driven refresh
+removes from `S` exactly what its answer did not return, so it opens no new gap between the two
+sets. A near-expiry refresh, by contrast, requests `A` and leaves `S` as it is: when the identity
+provider answers it with fewer scopes than requested, `A` follows the answer and `S` keeps the
+scopes the provider granted before. Every scope challenge outside that state is either the loop
+guard's terminal answer (the scope is in `A`) or the browser leg (the scope is outside `S`).
 
 The answer to that one replay is never refreshed or replayed again. It is relayed as the client's
 response only when it carries no challenge; a scope challenge the replayed token already carries is
@@ -136,8 +146,23 @@ completion page instead of a redirect. The callback therefore *merges into the l
 cases: the subject is re-checked, the session keeps its identity, authentication time and absolute
 expiry, and takes the new tokens and the new ID token's `acr`, which the loop guard judges a
 challenge against; only the RFC 9470 merge also takes `auth_time`. For the `acr` leg this replaces ADR-0057's statement that its re-drive lands as a new
-session. Every terminal refusal -- an identity-provider error, a subject mismatch, a missing session,
-a grant still lacking a sought scope, a push the identity provider refused at the step-up start or on
+session.
+
+*The RFC 9470 result is verified before it is merged.* The step-up pending record also carries the
+`acr_values` and `max_age` the challenge demanded; a scope widening's record carries none. Before the
+merged session is built, the callback hands that recorded demand and the *new* ID token to the
+engine's `StepUpResultVerifier` (token-sheriff-client): an `acr` outside the demanded values, a
+missing `acr`, or an `auth_time` that is missing or older than the demanded `max_age` is refused like
+every other terminal refusal below, and recorded as `WARN` `ApiSheriff-131` with the closed reason
+`step-up-not-satisfied`. An identity provider that answers the elevated request with a weaker or
+staler authentication therefore cannot upgrade the session. The check reads the new token only; the
+session's own `acr` is not consulted, so the merge never rests on a value the session merely kept. The
+gateway hand-rolls no comparison of its own for this check -- the engine owns the RFC 9470 result
+rules, as it owns the challenge grammar.
+
+Every terminal refusal -- an identity-provider error, a subject mismatch, a missing session,
+a grant still lacking a sought scope, an RFC 9470 result that does not satisfy the recorded demand, a
+push the identity provider refused at the step-up start or on
 the callback's interactive re-drive -- answers the page with the `refused` outcome and leaves the
 session byte-identical; the re-drive pushes before it stores anything, so a refused re-drive push
 stores nothing either. A failure that is not a judgement of the step-up answers its bare status
@@ -227,7 +252,8 @@ opt-in per route. They share the step-up path and the scope-driven refresh leg a
   only encoded inside a gateway-built URL, and is never logged.
 * No refusal can loop: the leg adds to each request at most one refresh, one replay and one step-up
   answer, and a challenge nothing can cure is answered terminally and reported once.
-* A refused step-up, at any stage, leaves the session exactly as it was.
+* A refused step-up, at any stage, leaves the session exactly as it was -- including a step-up whose
+  new ID token the engine's result check finds weaker or staler than the upstream demanded.
 * Several step-ups, or a step-up and a login, in flight in one browser keep their proofs apart. Each
   start binds its own proof in one of four browser-binding slots the start request's cookies do not
   hold, and a callback consumes only the pending record whose `state` it returns among the records its
@@ -278,17 +304,28 @@ opt-in per route. They share the step-up path and the scope-driven refresh leg a
   carries the earlier cookie value, and merges into the new session only when it carries the new one
   and the same user signed in. The login completes in either order. The cookie re-issue is the BFF-21
   control and is kept; the limit is documented for application authors.
-* *The refresh-first replay for a scope inside a narrowed active set is proven at unit level only.*
+* *The refresh-first replay is proven against a scripted identity provider, not against Keycloak.*
+  Its entry state needs a near-expiry refresh answered with fewer scopes than requested, and Keycloak
+  cannot be made to answer a refresh that way: against the integration realm `S = A` after a login
+  and after a widening, so a scope inside `S` is always inside `A` there. `BffUpstreamStepUpReplayIT`
+  therefore proves the leg end to end, through the native image, against the stub identity provider
+  of `StubIdentityProviderRig` and the challenging upstream of `ChallengingUpstreamRig`: a near-expiry
+  refresh is answered with a narrowed scope, a bodyless `GET` on a key-on route is then challenged for
+  the scope inside `S` but outside `A`, and the suite asserts exactly one refresh grant carrying `A`
+  plus that scope at the stub, exactly two upstream calls -- the challenged one and one replay whose
+  bearer carries the scope -- and the replayed `200` relayed to the client. The same call on a key-off
+  route relays the challenge, and a call after the replay relays the refreshed token without a
+  further grant, which shows the refresh was written to the session. What the stub cannot show is how
+  a real identity provider validates and rotates the refresh token it is sent; the stub checks the
+  DPoP proof's `htu` and `htm` and nothing else of the grant.
   `UpstreamStepUpTest`, `GatewayEdgeRouteUpstreamStepUpTest` and `TokenRefreshCoordinatorTest` prove
-  it with a scripted refresh seam. Against the integration realm the active and granted sets are
-  equal after a login and after a widening, so a scope inside `S` is always inside `A` there, and the
-  integration suite cannot produce the case. `BffUpstreamStepUpIT` proves, against the native image
-  and Keycloak, a scope outside the grant answered with `step_up_url` and completed by the
-  `prompt=none` step-up in a page whose header and script nonces agree, with a successful retry; a
-  scope the realm assigns to no client refused with the session unchanged, the retry still `403` and
-  no further upstream call; the RFC 9470 answer; the same upstream relayed unchanged on a route
-  without the key; and the boot refusals. A stub identity provider that could narrow `A` is not part
-  of the suite.
+  the body rule, the refresh that obtains less and the refresh's `Set-Cookie` lines with a scripted
+  refresh seam. `BffUpstreamStepUpIT` proves, against the native image and
+  Keycloak, a scope outside the grant answered with `step_up_url` and completed by the `prompt=none`
+  step-up in a page whose header and script nonces agree, with a successful retry; a scope the realm
+  assigns to no client refused with the session unchanged, the retry still `403` and no further
+  upstream call; the RFC 9470 answer; the same upstream relayed unchanged on a route without the key;
+  the loop guard's terminal answer; and the boot refusals.
 
 == Alternatives Considered
 

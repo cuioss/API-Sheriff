@@ -47,6 +47,8 @@ import de.cuioss.sheriff.gateway.events.GatewayException;
 import de.cuioss.sheriff.gateway.testsupport.SheriffDebugCapture;
 import de.cuioss.sheriff.token.client.flow.AuthorizationCodeFlow;
 import de.cuioss.sheriff.token.client.flow.FlowContext;
+import de.cuioss.sheriff.token.client.flow.StepUpChallengeParser.StepUpChallenge;
+import de.cuioss.sheriff.token.client.flow.StepUpResultVerifier;
 import de.cuioss.sheriff.token.client.logout.EndSessionFlow;
 import de.cuioss.sheriff.token.client.logout.PostLogoutRedirectValidator;
 import de.cuioss.sheriff.token.commons.error.ClientProtocolException;
@@ -128,7 +130,8 @@ class ReservedEndpointLogHygieneTest {
             throw new AssertionError("no widening is driven here");
         }, pendingStore, bindingCodec, ORIGIN, "/dashboard", Clock.fixed(NOW, ZoneOffset.UTC));
         return new CallbackEndpoint(exchange, pendingStore, bindingCodec, sessionBinding, SESSION_TTL, widening,
-                new StepUpCompletionPage(ORIGIN));
+                new StepUpCompletionPage(ORIGIN), new StepUpResultVerifier(Clock.fixed(NOW, ZoneOffset.UTC),
+                        Duration.ZERO));
     }
 
     private CodeExchange successfulExchange() {
@@ -214,7 +217,7 @@ class ReservedEndpointLogHygieneTest {
                 List.of("openid"), new PendingAuthorizationRecord.Widening(SUBJECT,
                         PendingAuthorizationRecord.Widening.Attempt.SILENT,
                         PendingAuthorizationRecord.Widening.Landing.OPENER,
-                        PendingAuthorizationRecord.Widening.Purpose.SCOPE),
+                        PendingAuthorizationRecord.Widening.Purpose.SCOPE, null),
                 QUOTA_KEY, NOW);
         pendingStore.store(opener, NOW);
         String openerBinding = pair(bindingCodec.toSetCookieHeader(opener.id(), null));
@@ -236,6 +239,52 @@ class ReservedEndpointLogHygieneTest {
                 "ID token", idToken,
                 "refresh token", refreshToken,
                 "completion-page nonce", nonce));
+    }
+
+    @Test
+    @DisplayName("a step-up result refused by the engine's check logs no token, code, state, cookie value or claim value")
+    void refusedStepUpResultLogsNoCredential() {
+        SessionRecord live = SessionRecord.builder().sessionId(SessionRecord.newSessionId())
+                .accessToken(secret()).idToken(secret()).sub(SUBJECT)
+                .expiresAt(NOW.plus(SESSION_TTL)).activeScopes(Set.of("openid")).grantedScopes(Set.of("openid"))
+                .build();
+        String sessionCookie = pair(sessionBinding.bind(live, NOW).setCookieHeaders().getFirst());
+        String grantedAcr = "urn:acr:" + secret();
+        String demandedAcr = "urn:acr:" + secret();
+        FlowContext flow = FlowContext.create(CALLBACK_URI);
+        PendingAuthorizationRecord stepUp = PendingAuthorizationRecord.createWidening(flow, "/dashboard",
+                List.of("openid"), new PendingAuthorizationRecord.Widening(SUBJECT,
+                        PendingAuthorizationRecord.Widening.Attempt.INTERACTIVE,
+                        PendingAuthorizationRecord.Widening.Landing.OPENER,
+                        PendingAuthorizationRecord.Widening.Purpose.AUTHENTICATION,
+                        new StepUpChallenge(demandedAcr, null)),
+                QUOTA_KEY, NOW);
+        pendingStore.store(stepUp, NOW);
+        String stepUpBinding = pair(bindingCodec.toSetCookieHeader(stepUp.id(), null));
+        Map<String, ClaimValue> accessClaims = new HashMap<>();
+        accessClaims.put(ClaimName.SUBJECT.getName(), ClaimValue.forPlainString(SUBJECT));
+        Map<String, ClaimValue> idClaims = new HashMap<>();
+        idClaims.put(ClaimName.SUBJECT.getName(), ClaimValue.forPlainString(SUBJECT));
+        idClaims.put("acr", ClaimValue.forPlainString(grantedAcr));
+        AuthorizationCodeFlow.AuthenticationResult result = new AuthorizationCodeFlow.AuthenticationResult(
+                new AccessTokenContent(accessClaims, accessToken), new IdTokenContent(idClaims, idToken), refreshToken);
+
+        CallbackOutcome outcome = callback((context, params) -> result)
+                .handle("code=" + code + "&state=" + flow.state(), stepUpBinding + "; " + sessionCookie, QUOTA_KEY, NOW);
+
+        assertTrue(outcome.body().contains("\"outcome\": \"refused\""),
+                "precondition: the step-up result was refused: " + outcome.body());
+        LogAsserts.assertSingleLogMessagePresentContaining(TestLogLevel.WARN, "step-up-not-satisfied");
+        assertNowhereInTheLog(CallbackEndpoint.class, Map.of(
+                "authorization code", code,
+                "state", flow.state(),
+                "login-binding record id", stepUp.id(),
+                "session cookie value", valueOf(sessionCookie),
+                "access token", accessToken,
+                "ID token", idToken,
+                "refresh token", refreshToken,
+                "granted acr", grantedAcr,
+                "demanded acr", demandedAcr));
     }
 
     static Stream<Arguments> refusedCallbacks() {

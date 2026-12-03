@@ -72,6 +72,7 @@ import de.cuioss.sheriff.gateway.bff.session.SessionRecord;
 import de.cuioss.sheriff.gateway.config.model.ResolvedUpstream;
 import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.testsupport.Awaits;
+import de.cuioss.sheriff.gateway.testsupport.ClosingTokenValidators;
 import de.cuioss.sheriff.gateway.testsupport.ConfigFixtures;
 import de.cuioss.sheriff.gateway.testsupport.SheriffDebugCapture;
 import de.cuioss.sheriff.token.client.flow.CredentialRejectedException;
@@ -101,6 +102,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -126,6 +128,14 @@ import org.junit.jupiter.params.provider.MethodSource;
 @Tag("isolated-fork")
 class TokenRefreshCoordinatorTest {
 
+    /**
+     * Closes the validators this suite builds: the class-wide one behind {@link #ID_TOKEN_VALIDATION} after
+     * the class, any a test builds after that test. Declared first, because the static initializer of
+     * {@link #ID_TOKEN_VALIDATION} registers with it.
+     */
+    @RegisterExtension
+    static final ClosingTokenValidators VALIDATORS = new ClosingTokenValidators();
+
     private static final Instant NOW = Instant.parse("2026-07-23T10:00:00Z");
     private static final Duration LEEWAY = Duration.ofSeconds(60);
     private static final Instant NOT_NEAR = NOW.plusSeconds(600);
@@ -148,7 +158,7 @@ class TokenRefreshCoordinatorTest {
     private static final String ROTATED_ID = ID_TOKEN_SIGNER.getRawToken();
     /** The engine ID-token bridge over a validator that knows the test issuer, as the runtime binds it. */
     private static final IdTokenValidationBridge ID_TOKEN_VALIDATION = new IdTokenValidationBridge(
-            TokenValidator.builder().issuerConfig(ID_TOKEN_SIGNER.getIssuerConfig()).build());
+            VALIDATORS.register(TokenValidator.builder().issuerConfig(ID_TOKEN_SIGNER.getIssuerConfig()).build()));
     /** The session's active scope set A: the static oidc.scopes united with an endpoint scope. */
     private static final Set<String> ACTIVE_SCOPES = Set.of("openid", "profile", "email", "orders:read");
     /** The session's granted scope set S: A plus a scope a widening added and a refresh narrowed away. */
@@ -243,9 +253,19 @@ class TokenRefreshCoordinatorTest {
      */
     private static RotationResult rotationIssuing(@Nullable String rawIdToken, @Nullable String grantedScope,
             RotationResult.ScopeDelta delta) {
+        return rotationIssuing(rawIdToken, ID_TOKEN_SIGNER.getIssuer(), grantedScope, delta);
+    }
+
+    /**
+     * A processed rotation whose access token names the session's subject and {@code accessTokenIssuer},
+     * carrying {@code rawIdToken} as the refreshed ID token. Naming an issuer other than the ID token's
+     * is what drives the verifier's {@code iss}-consistency leg with an ID token that is itself valid.
+     */
+    private static RotationResult rotationIssuing(@Nullable String rawIdToken, String accessTokenIssuer,
+            @Nullable String grantedScope, RotationResult.ScopeDelta delta) {
         Map<String, ClaimValue> claims = new HashMap<>();
         claims.put(ClaimName.SUBJECT.getName(), ClaimValue.forPlainString(SUBJECT));
-        claims.put(ClaimName.ISSUER.getName(), ClaimValue.forPlainString(ID_TOKEN_SIGNER.getIssuer()));
+        claims.put(ClaimName.ISSUER.getName(), ClaimValue.forPlainString(accessTokenIssuer));
         AccessTokenContent rotatedAccess = new AccessTokenContent(claims, ROTATED_ACCESS);
         return new RotationResult(rotatedAccess, ROTATED_REFRESH, rawIdToken, 300L, true, grantedScope, delta);
     }
@@ -3450,7 +3470,7 @@ class TokenRefreshCoordinatorTest {
 
         @Test
         @DisplayName("Should end the session when the refreshed ID token names another issuer")
-        void shouldEndSessionOnForeignIssuer() {
+        void shouldEndSessionOnUntrustedIssuer() {
             SessionRecord live = storedSession();
             String foreignIssuerIdToken = new TestTokenHolder(TokenType.ID_TOKEN,
                     ClaimControlParameter.builder().build())
@@ -3501,12 +3521,41 @@ class TokenRefreshCoordinatorTest {
             assertSessionEndedByRefusal(refreshReturning(foreignAccess));
         }
 
+        /**
+         * The {@code iss}-consistency leg on its own. The refreshed ID token is valid — signed by the
+         * configured issuer, naming the session's subject — and the refreshed access token names the same
+         * subject but another issuer. No other check refuses this result, so a verifier whose
+         * {@code iss}-consistency leg were dropped or loosened would persist it and turn this case red;
+         * {@link #shouldPersistRotationWhoseAccessTokenNamesTheIdTokenIssuer()} is the same rotation with the
+         * two issuers agreeing.
+         */
+        @Test
+        @DisplayName("Should end the session when the refreshed access token names another iss than the valid refreshed ID token")
+        void shouldEndSessionOnIssuerInconsistentAccessToken() {
+            String otherIssuer = ID_TOKEN_SIGNER.getIssuer() + "/another-realm";
+
+            RefreshOutcome outcome = refreshReturning(TokenRefreshCoordinatorTest.rotationIssuing(ROTATED_ID,
+                    otherIssuer, null, RotationResult.ScopeDelta.UNDECLARED));
+
+            assertSessionEndedByRefusal(outcome);
+        }
+
+        @Test
+        @DisplayName("Should persist the same rotation when its access token names the ID token's iss (matched control)")
+        void shouldPersistRotationWhoseAccessTokenNamesTheIdTokenIssuer() {
+            RefreshOutcome outcome = refreshReturning(TokenRefreshCoordinatorTest.rotationIssuing(ROTATED_ID,
+                    ID_TOKEN_SIGNER.getIssuer(), null, RotationResult.ScopeDelta.UNDECLARED));
+
+            assertRotatedAndPersisted(outcome, ROTATED_ID);
+            LogAsserts.assertNoLogMessagePresent(TestLogLevel.WARN, REFRESH_RESULT_REFUSED_ID);
+        }
+
         @Test
         @DisplayName("Should end the session when the verification fails in any other way")
         void shouldEndSessionWhenVerifierThrows() {
             SessionRecord live = storedSession();
-            IdTokenValidationBridge throwing = new IdTokenValidationBridge(
-                    TokenValidator.builder().issuerConfig(ID_TOKEN_SIGNER.getIssuerConfig()).build()) {
+            IdTokenValidationBridge throwing = new IdTokenValidationBridge(VALIDATORS.register(
+                    TokenValidator.builder().issuerConfig(ID_TOKEN_SIGNER.getIssuerConfig()).build())) {
                 @Override
                 public IdTokenContent validateRefreshedIdToken(String idToken) {
                     throw new IllegalStateException("verifier broke");

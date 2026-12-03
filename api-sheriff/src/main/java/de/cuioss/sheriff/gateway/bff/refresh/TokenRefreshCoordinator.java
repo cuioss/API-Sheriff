@@ -120,8 +120,9 @@ import org.jspecify.annotations.Nullable;
  *   <li><strong>Refresh result refused</strong> — the exchange succeeded, but the identity it returned is
  *       not the session's (OIDC Core 12.2): the engine's {@code RefreshResultVerifier}, run before
  *       anything of the rotation is built or persisted, refused the refreshed ID token — it failed
- *       validation (a foreign issuer, a bad signature, an expired token) or is inconsistent with the
- *       refreshed access token (another {@code iss} or {@code sub}) — or the refreshed access token does
+ *       validation (an issuer the gateway does not trust, a bad signature, an expired token) or is
+ *       inconsistent with the refreshed access token (another {@code iss} or {@code sub}) — or the refreshed
+ *       access token does
  *       not name the session's subject. Any other failure of the verification is treated the same way.
  *       The presented token is already redeemed, so the session is destroyed and the refresh token the
  *       exchange returned is revoked. {@code ApiSheriff-153} names the refusal and the outcome is
@@ -675,9 +676,11 @@ public final class TokenRefreshCoordinator {
 
     /**
      * The disposition of a processed refresh whose result {@link RefreshResultVerifier} refused, or whose
-     * verification failed in any other way: the refreshed ID token failed validation (a foreign issuer, a
-     * bad signature, an expired token), it is inconsistent with the refreshed access token (another
-     * {@code iss} or {@code sub}), or the refreshed access token does not name the session's subject.
+     * verification failed in any other way: the refreshed ID token failed validation (an issuer the gateway
+     * does not trust, a bad signature, an expired token), it is inconsistent with the refreshed access token
+     * (another {@code iss} or {@code sub}), or the refreshed access token does not name the session's
+     * subject. The refreshed issuer is checked against the trusted issuers only, never against the session's
+     * original issuer (ADR-0084).
      * <p>
      * The presented refresh token is already redeemed, so the session cannot be kept on it, and the
      * returned identity is not the session's, so nothing of the rotation may be stored. The session is

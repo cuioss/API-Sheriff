@@ -19,6 +19,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Parameter;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -32,6 +34,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -45,6 +48,7 @@ import de.cuioss.sheriff.gateway.config.model.TokenValidationConfig;
 import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.events.GatewayException;
 import de.cuioss.sheriff.gateway.testsupport.Awaits;
+import de.cuioss.sheriff.gateway.testsupport.ClosingTokenValidators;
 import de.cuioss.sheriff.token.client.dpop.DpopProofGenerator;
 import de.cuioss.sheriff.token.commons.error.TransportException;
 import de.cuioss.sheriff.token.commons.events.SecurityEventCounter;
@@ -63,6 +67,7 @@ import de.cuioss.sheriff.token.validation.test.InMemoryKeyMaterialHandler;
 import de.cuioss.sheriff.token.validation.test.TestTokenHolder;
 import de.cuioss.sheriff.token.validation.test.generator.TestTokenGenerators;
 import de.cuioss.test.generator.junit.EnableGeneratorController;
+import jakarta.enterprise.inject.Disposes;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -71,6 +76,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -79,6 +85,10 @@ import org.junit.jupiter.params.provider.ValueSource;
 @DisplayName("TokenValidatorProducer — builds the shared gateway validator from token_validation")
 @Tag("isolated-fork")
 class TokenValidatorProducerTest {
+
+    /** Closes every validator a test assembles once that test is over. */
+    @RegisterExtension
+    static final ClosingTokenValidators VALIDATORS = new ClosingTokenValidators();
 
     private static final String ISSUER = "https://issuer.example";
     private static final String JWKS_URL = "https://issuer.example/jwks";
@@ -278,7 +288,7 @@ class TokenValidatorProducerTest {
         if (audience != null) {
             issuer.audience(audience);
         }
-        return producerFor(issuer.build()).gatewayTokenValidator();
+        return VALIDATORS.register(producerFor(issuer.build()).gatewayTokenValidator());
     }
 
     @Test
@@ -453,7 +463,7 @@ class TokenValidatorProducerTest {
                     .build());
 
             // Act & Assert
-            assertDoesNotThrow(producer::gatewayTokenValidator,
+            assertDoesNotThrow(() -> VALIDATORS.register(producer.gatewayTokenValidator()),
                     "a jwks.url naming a host derives its allowance and assembles");
         }
 
@@ -574,7 +584,7 @@ class TokenValidatorProducerTest {
                     .jwks(jwks)
                     .build();
             TokenValidatorProducer producer = producerFor(issuer);
-            producer.gatewayTokenValidator();
+            VALIDATORS.register(producer.gatewayTokenValidator());
             return producer.toHttpJwksLoaderConfig(issuer, jwks).getEgressPolicy();
         }
     }
@@ -819,8 +829,9 @@ class TokenValidatorProducerTest {
                                 .allowedEgressHosts(List.of(SanMismatchedJwksServer.dialledHost()))
                                 .build())
                         .build();
-                TokenValidator relaxed = producerWith(new EgressTlsConfig(true, false, null, true, null), issuer,
-                        TestTlsConfigurationRegistry.empty()).gatewayTokenValidator();
+                TokenValidator relaxed = VALIDATORS.register(producerWith(
+                        new EgressTlsConfig(true, false, null, true, null), issuer,
+                        TestTlsConfigurationRegistry.empty()).gatewayTokenValidator());
                 // Built outside the lambda so the assertion below can only be satisfied by
                 // createAccessToken throwing — request construction is not the subject here.
                 AccessTokenRequest request = AccessTokenRequest.of(holder.getRawToken());
@@ -877,7 +888,7 @@ class TokenValidatorProducerTest {
                     withoutProfile, TestTlsConfigurationRegistry.with(PROFILE));
 
             // Act & Assert
-            assertDoesNotThrow(producer::gatewayTokenValidator,
+            assertDoesNotThrow(() -> VALIDATORS.register(producer.gatewayTokenValidator()),
                     "jwks_verify_hostname false is a legitimate posture on its own; only the collision "
                             + "with a per-issuer tls_profile is refused");
         }
@@ -952,8 +963,8 @@ class TokenValidatorProducerTest {
                             .allowedEgressHosts(allowedEgressHosts)
                             .build())
                     .build();
-            return producerWith(egressTls, issuer, TestTlsConfigurationRegistry.empty())
-                    .gatewayTokenValidator();
+            return VALIDATORS.register(producerWith(egressTls, issuer, TestTlsConfigurationRegistry.empty())
+                    .gatewayTokenValidator());
         }
 
         private IssuerConfig offlineIssuer(IssuerConfig.Jwks jwks) {
@@ -1138,11 +1149,113 @@ class TokenValidatorProducerTest {
                     .issuer(ISSUER)
                     .jwks(IssuerConfig.Jwks.builder().source("http").url(JWKS_URL).build())
                     .build());
-            TokenValidator validator = producer.gatewayTokenValidator();
+            TokenValidator validator = VALIDATORS.register(producer.gatewayTokenValidator());
 
             // Act & Assert — forcing assembly of a validly-configured validator must not fail startup
             assertDoesNotThrow(() -> producer.onStartup(null, validator),
                     "forcing eager assembly of a valid validator must not abort startup");
+        }
+    }
+
+    /**
+     * The gateway validator is closed when its context is destroyed. Nothing else closes it: the
+     * validation extension closes only the unqualified validator its own producer builds, and a CDI
+     * disposer is bound to the producer method of its own bean class — so the disposer must be declared
+     * here, on the {@link GatewayValidator} qualifier, and must close what it is handed.
+     */
+    @Nested
+    @DisplayName("closeGatewayTokenValidator — the CDI disposer of the gateway validator")
+    class Disposal {
+
+        @TempDir
+        Path jwksDir;
+
+        @Test
+        @DisplayName("is declared as the disposer of the @GatewayValidator validator")
+        void isTheDisposerOfTheGatewayValidator() throws Exception {
+            Method disposer = TokenValidatorProducer.class.getDeclaredMethod("closeGatewayTokenValidator",
+                    TokenValidator.class);
+
+            Parameter disposed = disposer.getParameters()[0];
+
+            assertAll("the container calls it for the gateway validator, and only for that one",
+                    () -> assertTrue(disposed.isAnnotationPresent(Disposes.class),
+                            "the parameter is the disposed parameter, so the container calls the method"),
+                    () -> assertTrue(disposed.isAnnotationPresent(GatewayValidator.class),
+                            "it disposes of the qualified gateway validator this class produces"));
+        }
+
+        @Test
+        @DisplayName("closes the validator it is handed, which closes the issuer loader the validator holds")
+        void closesTheValidatorAndItsLoader() throws Exception {
+            Path jwks = Files.writeString(jwksDir.resolve("jwks.json"), InMemoryKeyMaterialHandler.createDefaultJwks());
+            CloseTrackingLoader loader = new CloseTrackingLoader(jwks);
+            TokenValidator validator = TokenValidator.builder()
+                    .issuerConfig(de.cuioss.sheriff.token.validation.IssuerConfig.builder()
+                            .issuerIdentifier(ISSUER)
+                            .audienceValidationDisabled(true)
+                            .jwksLoader(loader)
+                            .build())
+                    .build();
+            TokenValidatorProducer producer = producerFor(IssuerConfig.builder()
+                    .name("primary")
+                    .issuer(ISSUER)
+                    .jwks(IssuerConfig.Jwks.builder().source("http").url(JWKS_URL).build())
+                    .build());
+            assertFalse(loader.closed.get(), "precondition: building the validator closes nothing");
+
+            producer.closeGatewayTokenValidator(validator);
+
+            assertTrue(loader.closed.get(), "disposing of the validator closes the loader it holds");
+        }
+    }
+
+    /**
+     * A file-backed library loader that records whether it was closed — the observable the validator's
+     * own close reaches for every {@link AutoCloseable} issuer loader it holds.
+     */
+    private static final class CloseTrackingLoader implements JwksLoader, AutoCloseable {
+
+        private final JwksLoader keys;
+        private final AtomicBoolean closed = new AtomicBoolean();
+
+        CloseTrackingLoader(Path jwks) {
+            this.keys = JwksLoaderFactory.createFileLoader(jwks.toString());
+        }
+
+        @Override
+        public Optional<KeyInfo> getKeyInfo(String kid) {
+            return keys.getKeyInfo(kid);
+        }
+
+        @Override
+        public Set<String> getKeyIds() {
+            return keys.getKeyIds();
+        }
+
+        @Override
+        public JwksType getJwksType() {
+            return keys.getJwksType();
+        }
+
+        @Override
+        public Optional<String> getIssuerIdentifier() {
+            return keys.getIssuerIdentifier();
+        }
+
+        @Override
+        public CompletableFuture<LoaderStatus> initJWKSLoader(SecurityEventCounter securityEventCounter) {
+            return keys.initJWKSLoader(securityEventCounter);
+        }
+
+        @Override
+        public LoaderStatus getLoaderStatus() {
+            return keys.getLoaderStatus();
+        }
+
+        @Override
+        public void close() {
+            closed.set(true);
         }
     }
 
@@ -1174,7 +1287,7 @@ class TokenValidatorProducerTest {
                     new JwksTrustProfileResolver(TestTlsConfigurationRegistry.empty()));
 
             // Act
-            TokenValidator validator = producer.gatewayTokenValidator();
+            TokenValidator validator = VALIDATORS.register(producer.gatewayTokenValidator());
             IssuerKeySetStatus status = producer.issuerKeySetStatus(validator);
 
             // Assert
@@ -1211,11 +1324,11 @@ class TokenValidatorProducerTest {
                     .issuer(ISSUER)
                     .jwks(IssuerConfig.Jwks.builder().source("http").url(JWKS_URL).build())
                     .build());
-            TokenValidator foreign = producerFor(IssuerConfig.builder()
+            TokenValidator foreign = VALIDATORS.register(producerFor(IssuerConfig.builder()
                     .name("other")
                     .issuer(ISSUER)
                     .jwks(IssuerConfig.Jwks.builder().source("http").url(JWKS_URL).build())
-                    .build()).gatewayTokenValidator();
+                    .build()).gatewayTokenValidator());
 
             // Act + Assert
             assertThrows(NullPointerException.class, () -> producer.issuerKeySetStatus(foreign));
@@ -1334,13 +1447,13 @@ class TokenValidatorProducerTest {
             RetryingJwksLoader loader = new RetryingJwksLoader("primary", () -> delegate, Duration.ZERO,
                     Duration.ZERO, Duration.ZERO);
             loader.initJWKSLoader(new SecurityEventCounter()).get(10, TimeUnit.SECONDS);
-            return TokenValidator.builder()
+            return VALIDATORS.register(TokenValidator.builder()
                     .issuerConfig(de.cuioss.sheriff.token.validation.IssuerConfig.builder()
                             .issuerIdentifier(holder.getIssuer())
                             .audienceValidationDisabled(true)
                             .jwksLoader(loader)
                             .build())
-                    .build();
+                    .build());
         }
     }
 

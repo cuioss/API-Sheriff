@@ -179,6 +179,7 @@ The schema and the model would keep the keys. A boot WARN would name every route
 
 * link:0008-data-plane-transport.adoc#_resilience[ADR-0008, Resilience]: the data-plane transport and the guard; its resilience section defers the breaker's shape to this record
 * link:0062-Platform_mechanisms_are_preferred_over_hand-rolled_equivalents_and_the_framework-agnostic_core_rule_is_retired.adoc[ADR-0062]: the platform-mechanism rule SmallRye Fault Tolerance is used under, and the amendment that keeps the breaker hand-rolled
+* link:0087-An_upstream_circuit_breaker_is_identified_by_its_guard_not_by_a_name_registered_with_the_fault-tolerance_runtime.adoc[ADR-0087]: how each guard `UpstreamGuards.guardFor` builds is keyed by its resilience shape, and why its breaker is identified by that guard rather than by a registered name
 * link:../architecture/terminal-actions-and-protocols.adoc#_downstream_client[Architecture, Downstream Client]: the resilience description and the `503` error row
 * link:../configuration/routing-and-forwarding.adoc#_upstream[Configuration Reference, `upstream`]: the keys a route declares, the `retry.enabled` toggle and the fixed timeout and retry policy
 * link:0077-The_unenforced_rate_limit_key_is_kept_parsed_and_warned_at_boot.adoc[ADR-0077]: the inert `rate_limit` block kept and warned at boot, the alternative the amendment rejects for the timeout and retry keys

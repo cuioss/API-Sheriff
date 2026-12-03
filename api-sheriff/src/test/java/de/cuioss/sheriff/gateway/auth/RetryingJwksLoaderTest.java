@@ -790,6 +790,50 @@ class RetryingJwksLoaderTest {
             assertEquals(KeySetState.NOT_LOADED, loader.keySetState(),
                     "a foreign delegate's success must not mark the current one loaded");
         }
+
+        /**
+         * The last-loaded instant the unknown-key-id WARN reports is the instant the wrapper recorded the
+         * loaded outcome, read from its own clock: the library reports no instant of its own load. For a
+         * failed first load the library recovered by its own background refresh, that is the instant of
+         * the retry that found the delegate recovered — not the instant of the failed first load, and not
+         * the earlier instant at which the library fetched the keys.
+         */
+        @Test
+        @DisplayName("the last-loaded instant is the one the wrapper observed: a retry finding the library "
+                + "recovered stamps its own instant")
+        void lastLoadedIsTheInstantTheRetryObservedTheRecovery() throws Exception {
+            // Arrange — the first load fails; the test holds the scheduler's one thread, so the fast retry
+            // runs only after the delegate has recovered and the wall clock has moved on. A zero window
+            // keeps the unknown-key-id WARN and schedules no refresh.
+            RecoveringLoader delegate = new RecoveringLoader();
+            RetryingJwksLoader loader = loader(() -> delegate, REFRESH_INTERVAL, FAST, Duration.ZERO, GRACE);
+            Instant firstLoadAt = now.get();
+            Instant retryAt = firstLoadAt.plusSeconds(30);
+            CountDownLatch release = new CountDownLatch(1);
+            scheduler.submit(() -> release.await(AWAIT_SECONDS, TimeUnit.SECONDS));
+            try {
+                assertEquals(LoaderStatus.ERROR, initialise(loader), "precondition: the first load failed");
+                assertTrue(loader.retryPending(), "precondition: the wrapper's retry is scheduled");
+                delegate.status.set(LoaderStatus.OK);
+                now.set(retryAt);
+            } finally {
+                release.countDown();
+            }
+            Awaits.until(() -> loader.keySetState() == KeySetState.LOADED, "the retry to record the recovery",
+                    Awaits.CONNECT_CEILING_SECONDS);
+
+            // Act
+            loader.getKeyInfo("invented");
+
+            // Assert
+            List<String> warnings = unknownKeyIdWarnings();
+            assertEquals(1, warnings.size(), () -> "one WARN for the claimed window, got " + warnings);
+            assertTrue(warnings.getFirst().contains("itself at " + retryAt + ";"),
+                    "the stamp is the instant the retry observed the recovery: " + warnings.getFirst());
+            assertFalse(warnings.getFirst().contains(firstLoadAt.toString()),
+                    "the failed first load stamps nothing: " + warnings.getFirst());
+            loader.close();
+        }
     }
 
     @Nested
@@ -1806,20 +1850,9 @@ class RetryingJwksLoaderTest {
             // when it closes the older retired delegate
             String failureMessage = "simulated failure to close the older retired delegate";
             AtomicInteger builds = new AtomicInteger();
-            RetryingJwksLoader loader = loader(() -> {
-                if (builds.incrementAndGet() != 1) {
-                    return trackedDelegate();
-                }
-                TrackedLoader failingOnClose = new TrackedLoader(httpConfig()) {
-                    @Override
-                    public void close() {
-                        super.close();
-                        throw new UnsupportedOperationException(failureMessage);
-                    }
-                };
-                built.add(failingOnClose);
-                return failingOnClose;
-            });
+            RetryingJwksLoader loader = loader(() -> builds.incrementAndGet() != 1
+                    ? trackedDelegate()
+                    : closeFailingTrackedDelegate(failureMessage));
             initialise(loader);
             rotateSigningKey();
             loader.getKeyInfo(ROTATED_KEY_ID);
@@ -1842,6 +1875,85 @@ class RetryingJwksLoaderTest {
             assertTrue(loader.getKeyInfo(secondRotation).isPresent(), "the published delegate answers");
             assertRefreshFailureWarnings(1, failureMessage);
             loader.close();
+        }
+
+        @Test
+        @DisplayName("a delegate replaced by a publication is still retired at its grace deadline when closing the "
+                + "older retired delegate fails")
+        void replacedDelegateIsRetiredAlthoughClosingTheOlderRetiredOneFails() throws Exception {
+            // Arrange — the first delegate fails when it is closed, which the second publication does when it
+            // closes the older retired delegate. The grace period is one the scheduler reaches within the
+            // test, and long enough for both refreshes to settle before the first retirement could run.
+            Duration grace = Duration.ofSeconds(3);
+            String failureMessage = "simulated failure to close the older retired delegate";
+            AtomicInteger builds = new AtomicInteger();
+            RetryingJwksLoader loader = loader(() -> builds.incrementAndGet() != 1
+                    ? trackedDelegate()
+                    : closeFailingTrackedDelegate(failureMessage), REFRESH_INTERVAL, NEVER_WITHIN_TEST, WINDOW, grace);
+            initialise(loader);
+            rotateSigningKey();
+            loader.getKeyInfo(ROTATED_KEY_ID);
+            awaitRotatedKeyPublished(loader);
+            String secondRotation = "rotated-again";
+            jwksBody.set(InMemoryKeyMaterialHandler.createDefaultJwks()
+                    .replace(InMemoryKeyMaterialHandler.DEFAULT_KEY_ID, secondRotation));
+
+            // Act — the second publication retires the first refresh's delegate and fails closing the first one
+            tick(WINDOW);
+            loader.getKeyInfo(secondRotation);
+            Awaits.until(() -> loader.getKeyIds().contains(secondRotation) && !loader.refreshInProgress(),
+                    "the second refresh to be published and settle", Awaits.CONNECT_CEILING_SECONDS);
+            boolean answersInsideItsGracePeriod = loader.getKeyInfo(ROTATED_KEY_ID).isPresent();
+            tick(grace);
+
+            // Assert — the replaced delegate answers until its deadline and is then closed on schedule: a
+            // failing close of the older one must not leave it held as retired with no retirement scheduled
+            assertRefreshFailureWarnings(1, failureMessage);
+            assertTrue(built.getFirst().closed.get(), "precondition: the older retired delegate's close ran");
+            assertTrue(answersInsideItsGracePeriod, "the replaced delegate answers inside its grace period");
+            assertTrue(loader.getKeyInfo(ROTATED_KEY_ID).isEmpty(), "and stops answering at its grace deadline");
+            awaitClosed(1);
+            assertFalse(built.get(2).closed.get(), "the published delegate is untouched by the retirement");
+            loader.close();
+        }
+
+        @Test
+        @DisplayName("close closes the retired delegate although closing the current one fails, and reports the failure")
+        void closeClosesTheRetiredDelegateAlthoughClosingTheCurrentOneFails() throws Exception {
+            // Arrange — one replacement done: the first delegate is retired for the whole test, and the
+            // current one, the refresh's, fails when it is closed
+            String failureMessage = "simulated failure to close the current delegate";
+            AtomicInteger builds = new AtomicInteger();
+            RetryingJwksLoader loader = loader(() -> builds.incrementAndGet() == 2
+                    ? closeFailingTrackedDelegate(failureMessage)
+                    : trackedDelegate());
+            initialise(loader);
+            rotateSigningKey();
+            loader.getKeyInfo(ROTATED_KEY_ID);
+            awaitRotatedKeyPublished(loader);
+
+            // Act
+            UnsupportedOperationException thrown = assertThrows(UnsupportedOperationException.class, loader::close,
+                    "the failure is reported once every delegate's close was attempted");
+
+            // Assert
+            assertEquals(failureMessage, thrown.getMessage());
+            assertTrue(built.get(1).closed.get(), "precondition: the current delegate's close ran");
+            assertTrue(built.getFirst().closed.get(),
+                    "the retired delegate is closed although closing the current one failed");
+        }
+
+        /** A tracked delegate whose close records itself and then fails with {@code failureMessage}. */
+        private TrackedLoader closeFailingTrackedDelegate(String failureMessage) {
+            TrackedLoader failingOnClose = new TrackedLoader(httpConfig()) {
+                @Override
+                public void close() {
+                    super.close();
+                    throw new UnsupportedOperationException(failureMessage);
+                }
+            };
+            built.add(failingOnClose);
+            return failingOnClose;
         }
 
         @Test
@@ -2409,6 +2521,48 @@ class RetryingJwksLoaderTest {
             Runnable captured = refresh.get();
             assertNotNull(captured, "precondition: the library loader scheduled its background refresh");
             captured.run();
+        }
+    }
+
+    /**
+     * A hand-written loader whose load reports the status a test holds, starting at
+     * {@link LoaderStatus#ERROR}; the test moves it to {@link LoaderStatus#OK}, playing the library
+     * recovering a failed first load by its own background refresh. It reports one key id and resolves
+     * no key, so every lookup is an unknown key id.
+     */
+    private static final class RecoveringLoader implements JwksLoader {
+
+        /** The status the load and {@link #getLoaderStatus()} report; a test moves it. */
+        private final AtomicReference<LoaderStatus> status = new AtomicReference<>(LoaderStatus.ERROR);
+
+        @Override
+        public Optional<KeyInfo> getKeyInfo(String kid) {
+            return Optional.empty();
+        }
+
+        @Override
+        public Set<String> getKeyIds() {
+            return Set.of(InMemoryKeyMaterialHandler.DEFAULT_KEY_ID);
+        }
+
+        @Override
+        public JwksType getJwksType() {
+            return JwksType.HTTP;
+        }
+
+        @Override
+        public Optional<String> getIssuerIdentifier() {
+            return Optional.empty();
+        }
+
+        @Override
+        public CompletableFuture<LoaderStatus> initJWKSLoader(SecurityEventCounter securityEventCounter) {
+            return CompletableFuture.completedFuture(status.get());
+        }
+
+        @Override
+        public LoaderStatus getLoaderStatus() {
+            return status.get();
         }
     }
 

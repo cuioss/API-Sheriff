@@ -56,6 +56,12 @@ import org.jspecify.annotations.Nullable;
  *       of the {@code step_up_url} the upstream-signalled step-up leg answers an upstream's challenge
  *       with, and it always lands on the {@link StepUpCompletionPage completion page}.</li>
  * </ul>
+ * The two are told apart by the parameters alone, so a request carrying none of them — the bare path,
+ * or the path followed by an empty query — is the route trigger. Every {@code step_up_url} the leg emits
+ * carries at least one parameter — an RFC 9470 challenge naming neither {@code acr_values} nor
+ * {@code max_age} is read as no challenge and relayed (see
+ * {@link de.cuioss.sheriff.gateway.bff.challenge.UpstreamStepUp}) — so a popup the application opens on a
+ * {@code step_up_url} always reaches the upstream-signalled trigger and its completion page.
  * <p>
  * <strong>Live session only.</strong> The endpoint widens an existing session; it never starts one.
  * Without a live session it answers {@code 401} {@code application/problem+json} — no IdP redirect,

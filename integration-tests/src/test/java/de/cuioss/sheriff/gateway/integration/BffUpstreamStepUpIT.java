@@ -133,11 +133,14 @@ import org.junit.jupiter.params.provider.ValueSource;
  * session's granted set {@code S} but outside its active set {@code A}. That state cannot be produced
  * against Keycloak through the gateway: {@code S = A} after a login, a widening replaces both with the
  * grant, a near-expiry refresh requests {@code A} and leaves {@code S} as it is, and a scope-driven
- * refresh only removes from {@code S} what the response did not return ({@code SessionRecord}). A
- * challenge for a scope inside {@code S} is therefore always one for a scope inside {@code A}, which is
- * the loop guard's terminal answer shown here — the same reason a body-bearing request inside the grant
- * cannot be told apart from it on this stack. The refresh-and-replay leg, and the body rule that
- * withholds it, are proven at unit level with a scripted refresh seam: {@code UpstreamStepUpTest},
+ * refresh only removes from {@code S} what the response did not return ({@code SessionRecord}). The two
+ * sets drift apart only when a near-expiry refresh is answered with fewer scopes than it asked for, and
+ * Keycloak cannot be made to answer one that way. A challenge for a scope inside {@code S} is therefore
+ * always one for a scope inside {@code A} here, which is the loop guard's terminal answer shown here —
+ * the same reason a body-bearing request inside the grant cannot be told apart from it on this stack.
+ * {@link BffUpstreamStepUpReplayIT} proves the refresh-and-replay leg end to end against the scripted
+ * identity provider of {@link StubIdentityProviderRig}, which narrows such a refresh. The body rule that
+ * withholds the leg is proven at unit level with a scripted refresh seam: {@code UpstreamStepUpTest},
  * {@code GatewayEdgeRouteUpstreamStepUpTest} and {@code TokenRefreshCoordinatorTest}.
  * <p>
  * Like every {@code Bff*IT}, the suite replays cookie maps and asserts nothing about browser cookie
@@ -176,7 +179,11 @@ class BffUpstreamStepUpIT {
      */
     static final List<String> REMOVED_BLOCKS = List.of("tls", "portal");
 
-    private static final Path ENDPOINT_FILE = DOCKER.resolve(
+    /**
+     * The committed key-on endpoint file, declaring {@value #KEY_ON}; the upstream step-up variant of
+     * {@link StubIdentityProviderRig} loads the same file.
+     */
+    static final Path ENDPOINT_FILE = DOCKER.resolve(
             Path.of("sheriff-config-upstream-step-up", "endpoints", "bff-upstream-step-up.yaml"));
 
     /** Where this suite assembles what it mounts; a build output, never committed. */

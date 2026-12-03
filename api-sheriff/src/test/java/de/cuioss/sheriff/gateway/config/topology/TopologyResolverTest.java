@@ -382,6 +382,32 @@ class TopologyResolverTest {
                 exception.errors());
     }
 
+    /**
+     * The unresolved-alias refusal echoes the endpoint's {@code base_url} as written, and the endpoint
+     * schema bounds that key to a string and nothing else, so a CR/LF in it would forge a boot log line
+     * if it reached the refusal message raw. The expected message is the exact escaped rendering: it goes
+     * red when the alias is formatted into the message without the boot refusals' escaper again.
+     */
+    @Test
+    @DisplayName("An unresolved base_url alias carrying CR/LF is echoed escaped in the refusal, never raw")
+    void echoesAControlCharacterInAnUnresolvedBaseUrlEscaped() throws Exception {
+        Path file = topologyFile("ORDERS=https://orders.internal\n");
+        TopologyResolver resolver = resolverWith(Map.of());
+        String forgedAlias = "MISSING\r\n[ERROR] forged";
+        List<EndpointConfig> endpoints = List.of(ConfigFixtures.openEndpointSeed("missing", forgedAlias).build());
+
+        TopologyResolutionException exception = assertThrows(TopologyResolutionException.class,
+                () -> resolver.resolve(file, endpoints, List.of(), IGNORE_DEFAULTED));
+
+        assertEquals(1, exception.errors().size(), () -> "one refusal for the one alias, got " + exception.errors());
+        String message = exception.errors().getFirst().message();
+        assertAll("the alias reaches the refusal message only through the escaper",
+                () -> assertEquals("Unresolved topology alias 'MISSING\\u000D\\u000A[ERROR] forged' "
+                        + "referenced by enabled endpoint 'missing'", message),
+                () -> assertFalse(message.contains("\r"), "no raw CR may reach the boot log"),
+                () -> assertFalse(message.contains("\n"), "no raw LF may reach the boot log"));
+    }
+
     @Test
     @DisplayName("An enabled endpoint declaring no base_url contributes no alias and never fails the resolution")
     void skipsEnabledEndpointWithoutBaseUrl() throws Exception {

@@ -17,6 +17,7 @@ package de.cuioss.sheriff.gateway.integration;
 
 import static de.cuioss.sheriff.gateway.integration.OneOffGatewayContainers.CERTIFICATES;
 import static de.cuioss.sheriff.gateway.integration.OneOffGatewayContainers.DOCKER;
+import static de.cuioss.sheriff.gateway.integration.OneOffGatewayContainers.assembleConfigurationDirectory;
 import static de.cuioss.sheriff.gateway.integration.OneOffGatewayContainers.assertApplicationPortAnswers;
 import static de.cuioss.sheriff.gateway.integration.OneOffGatewayContainers.awaitReadiness;
 import static de.cuioss.sheriff.gateway.integration.OneOffGatewayContainers.connectToNetwork;
@@ -67,6 +68,7 @@ import java.security.interfaces.RSAPublicKey;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collection;
@@ -141,9 +143,29 @@ import io.restassured.response.Response;
  * gateway admits, so a suite can wait a key replacement out. The derivation asserts, on the parsed
  * documents, that those two keys are all the variant's descriptor has beyond the other one's.
  * <p>
- * On either variant a suite may {@linkplain #replaceSigningKey() replace the stub's signing key},
+ * On every variant a suite may {@linkplain #replaceSigningKey() replace the stub's signing key},
  * mint an {@linkplain #accessToken(Collection, Duration) access token} for a bearer route and read
  * {@linkplain #keySetRequests(String) how often an issuer's key set was fetched}.
+ *
+ * <h2>The upstream step-up variant</h2>
+ *
+ * {@link #startForUpstreamStepUp()} starts the same topology with an upstream that challenges, for
+ * the refresh-and-replay leg of ADR-0086, which needs what only a scripted identity provider can
+ * produce: a near-expiry refresh answered with fewer scopes than it asked for. Three things differ:
+ * <ul>
+ *   <li>a {@link ChallengingUpstreamRig}, serving the scope {@value #UPSTREAM_STEP_UP_SCOPE}, joins the
+ *       rig's network and is removed with it;</li>
+ *   <li>the gateway's descriptor additionally declares {@code oidc.step_up.path:}
+ *       {@value #STEP_UP_PATH}, which a route declaring {@code upstream_step_up: true} needs to boot.
+ *       The derivation asserts, on the parsed documents, that this block is all it adds;</li>
+ *   <li>the gateway mounts a configuration directory assembled below {@code target/}: the shared tree,
+ *       that descriptor, and the key-on endpoint file {@code bff-upstream-step-up.yaml}
+ *       {@code BffUpstreamStepUpIT} loads, which declares {@code /app/challenged}. Its
+ *       {@code TOPOLOGY_UPSTREAM} points the shared {@code UPSTREAM} alias at the challenging upstream,
+ *       so the shared {@code /app} routes reach it too, without the key.</li>
+ * </ul>
+ * It is published on {@link #APPLICATION_PORT}, as the gateway {@link #start()} starts: its
+ * descriptor names the same origin, and one rig runs at a time.
  *
  * <h2>What the stub serves</h2>
  *
@@ -201,8 +223,9 @@ import io.restassured.response.Response;
  * <h2>Lifecycle</h2>
  *
  * {@link #start()} removes what an aborted earlier run left behind, and removes everything it started
- * when it fails part-way. {@link #close()} removes the gateway, the stub and the network and
- * disconnects the echo container, on every exit path a try-with-resources block has.
+ * when it fails part-way. {@link #close()} removes the gateway, the stub, the challenging upstream of
+ * the upstream step-up variant and the network and disconnects the echo container, on every exit path
+ * a try-with-resources block has.
  * <p>
  * A suite whose tests share one rig calls {@link #reset()} between them. That clears the script and
  * the journal the tests read; it does not give the next test a gateway that has served nothing, and
@@ -258,6 +281,15 @@ final class StubIdentityProviderRig implements AutoCloseable {
 
     /** {@code key_rotation_grace_period_seconds} of {@link #ROTATING_ISSUER} on the key-rotation variant. */
     static final int KEY_ROTATION_GRACE_PERIOD_SECONDS = 300;
+
+    /**
+     * The scope the challenging upstream of the upstream step-up variant serves: the endpoint scope of
+     * the shared scoped session route, so a login on that route is granted it.
+     */
+    static final String UPSTREAM_STEP_UP_SCOPE = BffEndpointScopesIT.ENDPOINT_SCOPE;
+
+    /** {@code oidc.step_up.path} of the upstream step-up variant's descriptor. */
+    static final String STEP_UP_PATH = "/bff/step-up";
 
     /** The gateway container, for the log and readiness helpers of {@link OneOffGatewayContainers}. */
     static final String GATEWAY = "sheriff-stub-idp-gateway";
@@ -316,6 +348,15 @@ final class StubIdentityProviderRig implements AutoCloseable {
     private static final String GRACE_PERIOD_KEY = "key_rotation_grace_period_seconds";
     private static final String TOKEN_VALIDATION = "token_validation";
     private static final String ISSUERS = "issuers";
+
+    /** The lines of the committed descriptor the upstream step-up variant's {@code step_up} block follows. */
+    private static final String LOGIN_BLOCK = "  login:\n    path: /bff/login\n";
+    private static final String STEP_UP_BLOCK = "  step_up:\n    path: " + STEP_UP_PATH + "\n";
+    private static final String OIDC = "oidc";
+    private static final String STEP_UP_KEY = "step_up";
+
+    /** Where the upstream step-up variant assembles the configuration directory its gateway mounts. */
+    private static final Path UPSTREAM_STEP_UP_CONFIGURATION = WORK_DIRECTORY.resolve("upstream-step-up-configuration");
 
     private static final Path KEY_STORE_DIRECTORY = WORK_DIRECTORY.resolve("tls");
     private static final String KEY_STORE_FILE = "keystore.p12";
@@ -388,6 +429,9 @@ final class StubIdentityProviderRig implements AutoCloseable {
     /** The compose echo container this rig connected to its network; empty until it is resolved. */
     private String echoContainer = "";
 
+    /** The challenging upstream of the upstream step-up variant; {@code null} on every other variant. */
+    private ChallengingUpstreamRig challengingUpstream;
+
     /** The stub's published admin origin; empty until the stub is started. */
     private String adminOrigin = "";
 
@@ -433,6 +477,19 @@ final class StubIdentityProviderRig implements AutoCloseable {
         return start(Variant.KEY_ROTATION);
     }
 
+    /**
+     * Starts the upstream step-up variant: the topology of {@link #start()} with a
+     * {@link ChallengingUpstreamRig} serving {@value #UPSTREAM_STEP_UP_SCOPE} on the rig's network, the
+     * shared {@code UPSTREAM} alias pointed at it, {@code oidc.step_up.path} declared and the key-on
+     * route {@code /app/challenged} loaded — see the class documentation.
+     *
+     * @return the running rig; close it to remove everything it started, the challenging upstream
+     *         included
+     */
+    static StubIdentityProviderRig startForUpstreamStepUp() {
+        return start(Variant.UPSTREAM_STEP_UP);
+    }
+
     private static StubIdentityProviderRig start(Variant variant) {
         StubIdentityProviderRig rig = new StubIdentityProviderRig(variant);
         boolean started = false;
@@ -473,13 +530,21 @@ final class StubIdentityProviderRig implements AutoCloseable {
         keySetPathByIssuer.putAll(keySetPaths(descriptor));
         registerDefaults(new LinkedHashSet<>(keySetPathByIssuer.values()));
 
+        // The stub checks no credential; the descriptor only needs both references resolved.
+        List<String> environment = new ArrayList<>(List.of("OIDC_CLIENT_SECRET=stub-identity-provider-checks-no-secret",
+                "OIDC_DPOP_KEY_FILE=" + SIGNING_KEYS_MOUNT + "/" + PROOF_KEY_FILE));
+        Path configuration = variant.descriptor();
+        if (variant.challengesUpstream()) {
+            challengingUpstream = ChallengingUpstreamRig.start(NETWORK, variant.challengedScopes);
+            environment.add("TOPOLOGY_UPSTREAM=" + ChallengingUpstreamRig.ORIGIN);
+            configuration = assembleConfigurationDirectory(UPSTREAM_STEP_UP_CONFIGURATION, variant.descriptor(),
+                    List.of(BffUpstreamStepUpIT.ENDPOINT_FILE));
+        }
+
         connectToNetwork(NETWORK, echo, ECHO_SERVICE);
         startBffGateway(
-                new BffGateway(GATEWAY, NETWORK, GATEWAY, variant.applicationPort, variant.descriptor(),
-                        "localhost.crt", "localhost.key",
-                        // The stub checks no credential; the descriptor only needs both references resolved.
-                        List.of("OIDC_CLIENT_SECRET=stub-identity-provider-checks-no-secret",
-                                "OIDC_DPOP_KEY_FILE=" + SIGNING_KEYS_MOUNT + "/" + PROOF_KEY_FILE)),
+                new BffGateway(GATEWAY, NETWORK, GATEWAY, variant.applicationPort, configuration,
+                        "localhost.crt", "localhost.key", environment),
                 List.of(new ReadOnlyMount(DOCKER.resolve("signing-keys"), SIGNING_KEYS_MOUNT)),
                 List.of());
         awaitReadiness(GATEWAY, "https://localhost:" + publishedPort(GATEWAY, 9000),
@@ -513,8 +578,9 @@ final class StubIdentityProviderRig implements AutoCloseable {
     }
 
     /**
-     * Checks the DPoP proofs journaled since the last check, then removes the gateway, the stub and the
-     * network, and disconnects the echo container. The removal runs whatever the check found. Every
+     * Checks the DPoP proofs journaled since the last check, then removes the gateway, the stub, the
+     * challenging upstream of the upstream step-up variant and the network, and disconnects the echo
+     * container. The removal runs whatever the check found. Every
      * removal step is attempted whatever the outcome of the one before, and none of them fails the
      * caller: a teardown failure must not mask the outcome of the test the rig served. Only the proof
      * check fails a close — a proof that names another request, or a request journal that cannot be
@@ -533,17 +599,30 @@ final class StubIdentityProviderRig implements AutoCloseable {
     }
 
     /**
-     * Removes the gateway, the stub and the network, and disconnects the echo container, without the
-     * proof check of {@link #close()}. Every step is attempted whatever the outcome of the one before,
-     * and none of them fails the caller. Idempotent.
+     * Removes the gateway, the stub, the challenging upstream of the upstream step-up variant and the
+     * network, and disconnects the echo container, without the proof check of {@link #close()}. Every
+     * step is attempted whatever the outcome of the one before, and none of them fails the caller.
+     * Idempotent. The challenging upstream is removed by its container name for every variant: an
+     * aborted earlier run of the upstream step-up variant may have left it on the shared network, which
+     * could then not be removed.
      */
     private void removeEverything() {
         removeContainer(GATEWAY);
         removeContainer(STUB);
+        removeContainer(ChallengingUpstreamRig.CONTAINER);
         if (!echoContainer.isEmpty()) {
             disconnectFromNetwork(NETWORK, echoContainer);
         }
         removeNetwork(NETWORK);
+    }
+
+    /**
+     * @return the challenging upstream of a rig {@link #startForUpstreamStepUp()} started, whose journal
+     *         records every request the gateway relays to the shared {@code UPSTREAM} alias
+     */
+    ChallengingUpstreamRig challengingUpstream() {
+        assertNotNull(challengingUpstream, "only a rig startForUpstreamStepUp() started runs a challenging upstream");
+        return challengingUpstream;
     }
 
     /**
@@ -1252,16 +1331,17 @@ final class StubIdentityProviderRig implements AutoCloseable {
     /**
      * Writes the gateway descriptor of a variant: the committed refresh descriptor with its origin
      * retargeted at the variant's, and — for the key-rotation variant — with the two refresh keys added
-     * to the {@code jwks} block of {@value #ROTATING_ISSUER}. The result is asserted to name the rig's
-     * origin in every key that names one, the published identity as its issuer and the stub as its
-     * {@code oidc.back_channel_origin}, so a change to the committed
+     * to the {@code jwks} block of {@value #ROTATING_ISSUER}, or — for the upstream step-up variant —
+     * with an {@code oidc.step_up} block declaring {@value #STEP_UP_PATH}. The result is asserted to name
+     * the rig's origin in every key that names one, the published identity as its issuer and the stub
+     * as its {@code oidc.back_channel_origin}, so a change to the committed
      * descriptor fails here instead of producing a gateway that differs from it in more than the stated
      * way.
      * <p>
      * The added keys are held to the same standard on the parsed documents: that one {@code jwks} block
-     * must hold each added key with its value, and the variant's descriptor without those keys must
-     * equal the retargeted one. An insertion that landed in another block, or changed anything else,
-     * fails here.
+     * must hold each added key with its value, {@code oidc.step_up.path} must be the declared path, and
+     * the variant's descriptor without those keys must equal the retargeted one. An insertion that
+     * landed in another block, or changed anything else, fails here.
      *
      * @return the parsed derived descriptor
      */
@@ -1274,14 +1354,15 @@ final class StubIdentityProviderRig implements AutoCloseable {
             assertTrue(source.contains(SOURCE_ORIGIN),
                     () -> SOURCE_DESCRIPTOR + " must name the origin " + SOURCE_ORIGIN + " the derivation retargets");
             String retargeted = source.replace(SOURCE_ORIGIN, origin);
-            String written = withJwksKeys(retargeted, variant.rotatingIssuerJwksKeys);
+            String written = withStepUpPath(withJwksKeys(retargeted, variant.rotatingIssuerJwksKeys),
+                    variant.challengesUpstream());
             Files.createDirectories(WORK_DIRECTORY);
             Files.writeString(derived, written);
             Files.setPosixFilePermissions(derived, PosixFilePermissions.fromString(FILE_MODE));
             try (InputStream in = Files.newInputStream(derived)) {
                 descriptor = mapping(new Yaml().load(in), derived.toString());
             }
-            assertAddsOnlyTheJwksKeys(variant, retargeted, written);
+            assertAddsOnlyTheVariantKeys(variant, retargeted, written);
         } catch (IOException e) {
             throw new UncheckedIOException("cannot derive the gateway descriptor from " + SOURCE_DESCRIPTOR, e);
         }
@@ -1323,23 +1404,48 @@ final class StubIdentityProviderRig implements AutoCloseable {
     }
 
     /**
+     * The descriptor text with the {@code oidc.step_up} block written directly after the
+     * {@code oidc.login} block when {@code stepUp} holds; the text unchanged otherwise. The lines the
+     * block is written after must occur exactly once, and the committed descriptor must declare no
+     * {@code step_up} block of its own.
+     */
+    private static String withStepUpPath(String descriptor, boolean stepUp) {
+        if (!stepUp) {
+            return descriptor;
+        }
+        int at = descriptor.indexOf(LOGIN_BLOCK);
+        assertTrue(at >= 0 && at == descriptor.lastIndexOf(LOGIN_BLOCK) && !descriptor.contains(STEP_UP_BLOCK),
+                () -> SOURCE_DESCRIPTOR + " must hold its oidc.login block exactly once, as '" + LOGIN_BLOCK.strip()
+                        + "', and no oidc.step_up block");
+        int after = at + LOGIN_BLOCK.length();
+        return descriptor.substring(0, after) + STEP_UP_BLOCK + descriptor.substring(after);
+    }
+
+    /**
      * Asserts, on the parsed documents, that a variant's descriptor is the retargeted one plus the
-     * variant's keys in the {@code jwks} block of {@value #ROTATING_ISSUER}, and nothing else.
+     * variant's keys in the {@code jwks} block of {@value #ROTATING_ISSUER} and, for the upstream step-up
+     * variant, its {@code oidc.step_up} block, and nothing else.
      *
      * @param retargeted the committed descriptor with the origin retargeted
      * @param written    the descriptor the variant's gateway is started over
      */
-    private static void assertAddsOnlyTheJwksKeys(Variant variant, String retargeted, String written) {
+    private static void assertAddsOnlyTheVariantKeys(Variant variant, String retargeted, String written) {
         Map<String, Integer> added = variant.rotatingIssuerJwksKeys;
         Map<?, ?> withoutTheKeys = mapping(new Yaml().load(written), variant.descriptor().toString());
         Map<?, ?> jwks = jwksOf(withoutTheKeys, ROTATING_ISSUER);
         added.forEach((key, value) -> assertEquals(value, jwks.get(key), () -> "the jwks block of the issuer "
                 + ROTATING_ISSUER + " in " + variant.descriptor() + " must declare " + key + ": " + value));
         added.keySet().forEach(jwks::remove);
+        if (variant.challengesUpstream()) {
+            Map<?, ?> oidc = mapping(withoutTheKeys.get(OIDC), OIDC);
+            assertEquals(Map.of("path", STEP_UP_PATH), oidc.get(STEP_UP_KEY), () -> "the oidc block of "
+                    + variant.descriptor() + " must declare step_up.path: " + STEP_UP_PATH + " and nothing else");
+            oidc.remove(STEP_UP_KEY);
+        }
         Map<?, ?> expected = mapping(new Yaml().load(retargeted), "the retargeted " + SOURCE_DESCRIPTOR);
         assertEquals(expected, withoutTheKeys, () -> variant.descriptor() + " must differ from "
-                + SOURCE_DESCRIPTOR + " in the gateway origin and in the keys " + added.keySet() + " of the issuer "
-                + ROTATING_ISSUER + ", and in nothing else");
+                + SOURCE_DESCRIPTOR + " in the gateway origin, in the keys " + added.keySet() + " of the issuer "
+                + ROTATING_ISSUER + " and in the variant's oidc.step_up block, and in nothing else");
     }
 
     /** The {@code jwks} block of the issuer a parsed descriptor configures under {@code name}. */
@@ -1517,29 +1623,47 @@ final class StubIdentityProviderRig implements AutoCloseable {
     // ---------------------------------------------------------------------------------------------
 
     /**
-     * What distinguishes the gateway of one start variant from the other's: its host port, and the keys
-     * its descriptor adds to the {@code jwks} block of {@link StubIdentityProviderRig#ROTATING_ISSUER}.
+     * What distinguishes the gateway of one start variant from the others': its host port, the keys
+     * its descriptor adds to the {@code jwks} block of {@link StubIdentityProviderRig#ROTATING_ISSUER},
+     * and the scopes a challenging upstream beside it serves — none for a variant without one.
      */
     private enum Variant {
 
         /** The gateway of {@link StubIdentityProviderRig#start()}: the committed refresh descriptor, retargeted. */
-        REFRESH(APPLICATION_PORT, "gateway.yaml", Map.of()),
+        REFRESH(APPLICATION_PORT, "gateway.yaml", Map.of(), List.of()),
 
         /**
          * The gateway of {@link StubIdentityProviderRig#startForKeyRotation()}: a short refresh window
          * and a grace period.
          */
         KEY_ROTATION(KEY_ROTATION_APPLICATION_PORT, "gateway-key-rotation.yaml",
-                Map.of(WINDOW_KEY, KEY_ROTATION_WINDOW_SECONDS, GRACE_PERIOD_KEY, KEY_ROTATION_GRACE_PERIOD_SECONDS));
+                Map.of(WINDOW_KEY, KEY_ROTATION_WINDOW_SECONDS, GRACE_PERIOD_KEY, KEY_ROTATION_GRACE_PERIOD_SECONDS),
+                List.of()),
+
+        /**
+         * The gateway of {@link StubIdentityProviderRig#startForUpstreamStepUp()}: the step-up path, the
+         * key-on route and a challenging upstream serving
+         * {@link StubIdentityProviderRig#UPSTREAM_STEP_UP_SCOPE}.
+         */
+        UPSTREAM_STEP_UP(APPLICATION_PORT, "gateway-upstream-step-up.yaml", Map.of(),
+                List.of(UPSTREAM_STEP_UP_SCOPE));
 
         private final int applicationPort;
         private final String descriptorFile;
         private final Map<String, Integer> rotatingIssuerJwksKeys;
+        private final List<String> challengedScopes;
 
-        Variant(int applicationPort, String descriptorFile, Map<String, Integer> rotatingIssuerJwksKeys) {
+        Variant(int applicationPort, String descriptorFile, Map<String, Integer> rotatingIssuerJwksKeys,
+                List<String> challengedScopes) {
             this.applicationPort = applicationPort;
             this.descriptorFile = descriptorFile;
             this.rotatingIssuerJwksKeys = rotatingIssuerJwksKeys;
+            this.challengedScopes = challengedScopes;
+        }
+
+        /** Whether the variant runs a challenging upstream, and with it the upstream step-up leg. */
+        boolean challengesUpstream() {
+            return !challengedScopes.isEmpty();
         }
 
         /** The browser-facing origin of the variant's gateway. */

@@ -31,6 +31,7 @@ import de.cuioss.sheriff.gateway.config.model.OidcConfig;
 import de.cuioss.sheriff.gateway.edge.EdgeFixtures;
 import de.cuioss.sheriff.gateway.edge.admission.EdgeHardeningOptions;
 import de.cuioss.sheriff.gateway.testsupport.Awaits;
+import de.cuioss.sheriff.gateway.testsupport.ClosingTokenValidators;
 import de.cuioss.sheriff.gateway.testsupport.ConfigFixtures;
 import de.cuioss.sheriff.gateway.testsupport.LoopbackHost;
 import de.cuioss.test.generator.Generators;
@@ -55,6 +56,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 /**
  * Pins the byte ceiling the edge enforces on a gateway-terminated reserved POST body, driven over a
@@ -88,6 +90,10 @@ import org.junit.jupiter.api.Test;
 @Tag("isolated-fork")
 class ReservedBodyCeilingTest {
 
+    /** Closes the default validator of every edge a test builds once that test is over. */
+    @RegisterExtension
+    static final ClosingTokenValidators VALIDATORS = new ClosingTokenValidators();
+
     private static final String CALLBACK_PATH = "/auth/callback";
     /**
      * The one reserved path that still consumes a request body, and therefore the path every
@@ -120,7 +126,7 @@ class ReservedBodyCeilingTest {
         EdgeHardeningOptions hardening = new EdgeHardeningOptions();
         ceiling = hardening.reservedBodyMaxBytes();
 
-        frontServer = EdgeFixtures.edge(vertx, virtualThreadExecutor)
+        frontServer = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor)
                 .gatewayConfig(ConfigFixtures.gateway().oidc(oidc).build())
                 .hardening(hardening)
                 .serve();

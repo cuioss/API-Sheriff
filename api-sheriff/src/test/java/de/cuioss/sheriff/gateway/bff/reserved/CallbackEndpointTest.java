@@ -61,6 +61,8 @@ import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.events.GatewayException;
 import de.cuioss.sheriff.token.client.flow.AuthorizationCodeFlow;
 import de.cuioss.sheriff.token.client.flow.FlowContext;
+import de.cuioss.sheriff.token.client.flow.StepUpChallengeParser.StepUpChallenge;
+import de.cuioss.sheriff.token.client.flow.StepUpResultVerifier;
 import de.cuioss.sheriff.token.commons.error.ClientProtocolException;
 import de.cuioss.sheriff.token.validation.domain.claim.ClaimName;
 import de.cuioss.sheriff.token.validation.domain.claim.ClaimValue;
@@ -104,6 +106,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 class CallbackEndpointTest {
 
     private static final Instant T0 = Instant.parse("2026-07-23T10:00:00Z");
+    /** The instant the step-up result check judges a demanded {@code max_age} at: the widening callbacks' instant. */
+    private static final Instant STEP_UP_VERIFIED_AT = T0.plusSeconds(30);
     private static final Duration SESSION_TTL = Duration.ofHours(8);
     private static final String RETURN_URL = "/dashboard";
     private static final String SUBJECT = "user-sub-1";
@@ -168,7 +172,15 @@ class CallbackEndpointTest {
     /** The callback endpoint over {@code exchange} and {@code binding}, sharing the fixture's widening. */
     private CallbackEndpoint endpoint(CodeExchange exchange, SessionBinding binding) {
         return new CallbackEndpoint(exchange, pendingStore, bindingCodec, binding, SESSION_TTL, sessionWidening,
-                new StepUpCompletionPage(GATEWAY_ORIGIN));
+                new StepUpCompletionPage(GATEWAY_ORIGIN), stepUpResultVerifier());
+    }
+
+    /**
+     * The engine's RFC 9470 result check exactly as the runtime builds it — no added clock skew — reading
+     * the instant the widening callbacks are handled at, so a demanded {@code max_age} is judged there.
+     */
+    private static StepUpResultVerifier stepUpResultVerifier() {
+        return new StepUpResultVerifier(Clock.fixed(STEP_UP_VERIFIED_AT, ZoneOffset.UTC), Duration.ZERO);
     }
 
     /** The {@code name=value} request-cookie pair of a {@code Set-Cookie} header value. */
@@ -1067,7 +1079,14 @@ class CallbackEndpointTest {
         /** The {@code sid} of the identity-provider session that answers the widening — not the live one. */
         private static final String WIDENED_SID = "idp-sid-other";
         private static final String OTHER_SUBJECT = "user-sub-2";
-        private static final Instant CALLBACK_AT = T0.plusSeconds(30);
+        private static final Instant CALLBACK_AT = STEP_UP_VERIFIED_AT;
+        /** The {@code auth_time} every grant of this fixture's ID token carries, unless a case names its own. */
+        private static final String GRANT_AUTH_TIME = "1790000000";
+        /**
+         * The step-up demand every grant of this fixture satisfies: its {@code acr} is demanded, and its
+         * {@code auth_time} lies after {@link #CALLBACK_AT}, inside any {@code max_age}.
+         */
+        private static final StepUpChallenge SATISFIED_DEMAND = new StepUpChallenge(WIDENED_ACR, 300);
 
         /** The live session as the binding holds it. */
         private SessionRecord live;
@@ -1113,13 +1132,25 @@ class CallbackEndpointTest {
                     PendingAuthorizationRecord.Widening.Purpose.SCOPE);
         }
 
-        /** As {@link #pendWidening(String, PendingAuthorizationRecord.Widening.Attempt)}, with its landing and purpose. */
+        /**
+         * As {@link #pendWidening(String, PendingAuthorizationRecord.Widening.Attempt)}, with its landing and
+         * purpose. An RFC 9470 step-up records {@link #SATISFIED_DEMAND}, which every grant of this fixture
+         * meets, so these cases exercise the merge exactly as they did before the result check existed.
+         */
         private void pendWidening(String sub, PendingAuthorizationRecord.Widening.Attempt attempt,
                 PendingAuthorizationRecord.Widening.Landing landing, PendingAuthorizationRecord.Widening.Purpose purpose) {
+            pendWidening(sub, attempt, landing, purpose,
+                    purpose == PendingAuthorizationRecord.Widening.Purpose.AUTHENTICATION ? SATISFIED_DEMAND : null);
+        }
+
+        /** As {@link #pendWidening(String, PendingAuthorizationRecord.Widening.Attempt)}, with every widening component. */
+        private void pendWidening(String sub, PendingAuthorizationRecord.Widening.Attempt attempt,
+                PendingAuthorizationRecord.Widening.Landing landing, PendingAuthorizationRecord.Widening.Purpose purpose,
+                @Nullable StepUpChallenge demand) {
             FlowContext flow = FlowContext.create(CALLBACK_URI);
             PendingAuthorizationRecord pending = PendingAuthorizationRecord.createWidening(flow, WIDEN_RETURN_URL,
-                    WIDENING_REQUEST, new PendingAuthorizationRecord.Widening(sub, attempt, landing, purpose), QUOTA_KEY,
-                    T0);
+                    WIDENING_REQUEST, new PendingAuthorizationRecord.Widening(sub, attempt, landing, purpose, demand),
+                    QUOTA_KEY, T0);
             pendingStore.store(pending, T0);
             wideningState = flow.state();
             wideningBindingCookie = cookiePair(bindingCodec.toSetCookieHeader(pending.id(), null));
@@ -1151,6 +1182,15 @@ class CallbackEndpointTest {
          * {@code sid} claim at all when {@code null}.
          */
         private static CodeExchange grant(String subject, @Nullable ClaimValue scopeClaim, @Nullable String sid) {
+            return grant(subject, scopeClaim, sid, WIDENED_ACR, GRANT_AUTH_TIME);
+        }
+
+        /**
+         * As {@link #grant(String, ClaimValue, String)}, with the ID token carrying {@code acr} and
+         * {@code authTime} (epoch seconds) — the two claims the step-up result check reads.
+         */
+        private static CodeExchange grant(String subject, @Nullable ClaimValue scopeClaim, @Nullable String sid,
+                String acr, String authTime) {
             Map<String, ClaimValue> accessClaims = new HashMap<>();
             accessClaims.put(ClaimName.SUBJECT.getName(), ClaimValue.forPlainString(subject));
             if (scopeClaim != null) {
@@ -1159,8 +1199,8 @@ class CallbackEndpointTest {
             AccessTokenContent access = new AccessTokenContent(accessClaims, WIDENED_ACCESS_TOKEN);
             Map<String, ClaimValue> idClaims = new HashMap<>(Map.of(
                     ClaimName.SUBJECT.getName(), ClaimValue.forPlainString(subject),
-                    "acr", ClaimValue.forPlainString(WIDENED_ACR),
-                    "auth_time", ClaimValue.forPlainString("1790000000")));
+                    "acr", ClaimValue.forPlainString(acr),
+                    "auth_time", ClaimValue.forPlainString(authTime)));
             if (sid != null) {
                 idClaims.put("sid", ClaimValue.forPlainString(sid));
             }
@@ -1469,7 +1509,8 @@ class CallbackEndpointTest {
                     return new AuthorizationCodeFlow.AuthorizationRedirect(WIDENING_AUTHORIZATION_URL, context);
                 }, saturated, bindingCodec, GATEWAY_ORIGIN, RETURN_URL, Clock.fixed(T0, ZoneOffset.UTC));
                 CallbackEndpoint refusing = new CallbackEndpoint(successfulExchange(), pendingStore, bindingCodec,
-                        sessionBinding, SESSION_TTL, refusingWidening, new StepUpCompletionPage(GATEWAY_ORIGIN));
+                        sessionBinding, SESSION_TTL, refusingWidening, new StepUpCompletionPage(GATEWAY_ORIGIN),
+                        stepUpResultVerifier());
                 String query = "error=login_required&state=" + wideningState;
                 String cookies = requestCookies();
 
@@ -1499,7 +1540,8 @@ class CallbackEndpointTest {
                     throw pushRefused;
                 }, pendingStore, bindingCodec, GATEWAY_ORIGIN, RETURN_URL, Clock.fixed(T0, ZoneOffset.UTC));
                 CallbackEndpoint refusing = new CallbackEndpoint(successfulExchange(), pendingStore, bindingCodec,
-                        sessionBinding, SESSION_TTL, refusingWidening, new StepUpCompletionPage(GATEWAY_ORIGIN));
+                        sessionBinding, SESSION_TTL, refusingWidening, new StepUpCompletionPage(GATEWAY_ORIGIN),
+                        stepUpResultVerifier());
                 String query = "error=login_required&state=" + wideningState;
                 String cookies = requestCookies();
                 int pendingBefore = pendingStore.size();
@@ -1535,7 +1577,8 @@ class CallbackEndpointTest {
                     throw new GatewayException(EventType.UPSTREAM_ERROR, "Pushed authorization request refused (push-failed)");
                 }, pendingStore, bindingCodec, GATEWAY_ORIGIN, RETURN_URL, Clock.fixed(T0, ZoneOffset.UTC));
                 CallbackEndpoint refusing = new CallbackEndpoint(successfulExchange(), pendingStore, bindingCodec,
-                        sessionBinding, SESSION_TTL, refusingWidening, new StepUpCompletionPage(GATEWAY_ORIGIN));
+                        sessionBinding, SESSION_TTL, refusingWidening, new StepUpCompletionPage(GATEWAY_ORIGIN),
+                        stepUpResultVerifier());
                 int pendingBefore = pendingStore.size();
 
                 CallbackOutcome outcome = refusing.handle("error=login_required&state=" + wideningState,
@@ -1570,7 +1613,8 @@ class CallbackEndpointTest {
                     return new AuthorizationCodeFlow.AuthorizationRedirect(WIDENING_AUTHORIZATION_URL, context);
                 }, saturated, bindingCodec, GATEWAY_ORIGIN, RETURN_URL, Clock.fixed(T0, ZoneOffset.UTC));
                 CallbackEndpoint refusing = new CallbackEndpoint(successfulExchange(), pendingStore, bindingCodec,
-                        sessionBinding, SESSION_TTL, refusingWidening, new StepUpCompletionPage(GATEWAY_ORIGIN));
+                        sessionBinding, SESSION_TTL, refusingWidening, new StepUpCompletionPage(GATEWAY_ORIGIN),
+                        stepUpResultVerifier());
                 String query = "error=login_required&state=" + wideningState;
                 String cookies = requestCookies();
 
@@ -1656,6 +1700,134 @@ class CallbackEndpointTest {
 
                 assertRefused(outcome);
                 assertTrue(wideningCalls.isEmpty(), "a forged error can never trigger a re-drive");
+            }
+        }
+
+        /**
+         * The RFC 9470 result check: the new ID token of a step-up must satisfy the {@code acr_values} /
+         * {@code max_age} recorded on its pending record before anything is merged. The refusals below go
+         * red when the callback's call of the engine's {@code StepUpResultVerifier} is removed, because the
+         * grant would then be merged; the satisfying grant and the scope widening are their matched
+         * controls.
+         */
+        @Nested
+        @DisplayName("Step-up result verification")
+        class StepUpResultVerification {
+
+            private static final String DEMANDED_ACR = "urn:acr:gold";
+            private static final String REFUSAL_RECORD = "ApiSheriff-131";
+            private static final String REFUSAL_REASON = "(step-up-not-satisfied)";
+
+            private static String epochSeconds(Instant instant) {
+                return Long.toString(instant.getEpochSecond());
+            }
+
+            private CallbackOutcome callbackFor(CodeExchange grant) {
+                return endpoint(grant, sessionBinding)
+                        .handle("code=widen-code&state=" + wideningState, requestCookies(), QUOTA_KEY, CALLBACK_AT);
+            }
+
+            private void pendStepUp(StepUpChallenge demand) {
+                bindLive(sessionBinding);
+                pendWidening(SUBJECT, PendingAuthorizationRecord.Widening.Attempt.INTERACTIVE,
+                        PendingAuthorizationRecord.Widening.Landing.OPENER,
+                        PendingAuthorizationRecord.Widening.Purpose.AUTHENTICATION, demand);
+            }
+
+            private void assertStepUpRefusalRecordedOnce() {
+                LogAsserts.assertSingleLogMessagePresentContaining(TestLogLevel.WARN, REFUSAL_RECORD);
+                LogAsserts.assertSingleLogMessagePresentContaining(TestLogLevel.WARN, REFUSAL_REASON);
+            }
+
+            @Test
+            @DisplayName("Should refuse a step-up whose new ID token carries an acr outside the demanded acr_values")
+            void shouldRefuseANonSatisfyingAcr() {
+                pendStepUp(new StepUpChallenge(DEMANDED_ACR, null));
+                CodeExchange weakerGrant = grant(SUBJECT, ClaimValue.forPlainString("openid profile orders:read"),
+                        WIDENED_SID, WIDENED_ACR, epochSeconds(CALLBACK_AT));
+
+                CallbackOutcome outcome = callbackFor(weakerGrant);
+
+                assertOpenerRefused(outcome);
+                assertAll("the weaker authentication is not merged",
+                        () -> assertEquals(live, resolveServerSession(), "the live session is unchanged"),
+                        () -> assertEquals(LIVE_ACR, resolveServerSession().acr(), "the session keeps its own acr"),
+                        () -> assertEquals(1, sessionStore.size(), "no session was created"));
+                assertStepUpRefusalRecordedOnce();
+            }
+
+            @Test
+            @DisplayName("Should refuse a step-up whose new ID token carries an auth_time older than the demanded max_age")
+            void shouldRefuseAStaleAuthTime() {
+                pendStepUp(new StepUpChallenge(null, 60));
+                CodeExchange staleGrant = grant(SUBJECT, ClaimValue.forPlainString("openid profile orders:read"),
+                        WIDENED_SID, WIDENED_ACR, epochSeconds(CALLBACK_AT.minusSeconds(3600)));
+
+                CallbackOutcome outcome = callbackFor(staleGrant);
+
+                assertOpenerRefused(outcome);
+                assertAll("the staler authentication is not merged",
+                        () -> assertEquals(live, resolveServerSession(), "the live session is unchanged"),
+                        () -> assertEquals(LIVE_AUTH_TIME, resolveServerSession().authTime(),
+                                "the session keeps its own auth_time"));
+                assertStepUpRefusalRecordedOnce();
+            }
+
+            @Test
+            @DisplayName("Should answer a navigation step-up's unsatisfied result with a bare 403")
+            void shouldRefuseANavigationStepUpWithForbidden() {
+                bindLive(sessionBinding);
+                pendWidening(SUBJECT, PendingAuthorizationRecord.Widening.Attempt.INTERACTIVE,
+                        PendingAuthorizationRecord.Widening.Landing.NAVIGATION,
+                        PendingAuthorizationRecord.Widening.Purpose.AUTHENTICATION,
+                        new StepUpChallenge(DEMANDED_ACR, null));
+
+                CallbackOutcome outcome = callbackFor(fullGrant());
+
+                assertRefused(outcome);
+                assertEquals(live, resolveServerSession(), "the live session is unchanged");
+                assertStepUpRefusalRecordedOnce();
+            }
+
+            @Test
+            @DisplayName("Should merge a step-up whose new ID token satisfies the demanded acr_values and max_age")
+            void shouldMergeASatisfyingResult() {
+                pendStepUp(new StepUpChallenge("urn:acr:gold " + WIDENED_ACR, 60));
+                Instant freshAuthTime = CALLBACK_AT.minusSeconds(10);
+                CodeExchange satisfyingGrant = grant(SUBJECT, ClaimValue.forPlainString("openid profile orders:read"),
+                        WIDENED_SID, WIDENED_ACR, epochSeconds(freshAuthTime));
+
+                CallbackOutcome outcome = callbackFor(satisfyingGrant);
+
+                assertEquals(200, outcome.status(), "the step-up lands on the completion page");
+                assertTrue(outcome.body().contains("\"outcome\": \"completed\""), outcome.body());
+                followReissuedCookie(outcome);
+                SessionRecord merged = resolveServerSession();
+                assertAll("merged exactly as before the result check existed",
+                        () -> assertEquals(live.sessionId(), merged.sessionId(), "the same session id"),
+                        () -> assertEquals(WIDENED_ACR, merged.acr(), "the new acr is taken"),
+                        () -> assertEquals(freshAuthTime, merged.authTime(), "the new auth_time is taken"),
+                        () -> assertEquals(WIDENED_ACCESS_TOKEN, merged.accessToken()));
+                LogAsserts.assertNoLogMessagePresent(TestLogLevel.WARN, REFUSAL_RECORD);
+            }
+
+            @Test
+            @DisplayName("Should not hold a scope widening to any authentication demand")
+            void shouldNotVerifyAScopeWidening() {
+                bindLive(sessionBinding);
+                pendWidening(SUBJECT, PendingAuthorizationRecord.Widening.Attempt.SILENT,
+                        PendingAuthorizationRecord.Widening.Landing.OPENER,
+                        PendingAuthorizationRecord.Widening.Purpose.SCOPE);
+                CodeExchange staleGrant = grant(SUBJECT, ClaimValue.forPlainString("openid profile orders:read"),
+                        WIDENED_SID, "urn:acr:none", epochSeconds(CALLBACK_AT.minusSeconds(86_400)));
+
+                CallbackOutcome outcome = callbackFor(staleGrant);
+
+                assertEquals(200, outcome.status());
+                assertTrue(outcome.body().contains("\"outcome\": \"completed\""), outcome.body());
+                followReissuedCookie(outcome);
+                assertEquals(WIDENING_REQUEST, resolveServerSession().activeScopes(), "the scope widening merged");
+                LogAsserts.assertNoLogMessagePresent(TestLogLevel.WARN, REFUSAL_RECORD);
             }
         }
 

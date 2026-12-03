@@ -34,6 +34,7 @@ import de.cuioss.sheriff.gateway.config.model.SecurityProfile;
 import de.cuioss.sheriff.gateway.routing.Route;
 import de.cuioss.sheriff.gateway.routing.RouteTable;
 import de.cuioss.sheriff.gateway.testsupport.Awaits;
+import de.cuioss.sheriff.gateway.testsupport.ClosingTokenValidators;
 import de.cuioss.sheriff.gateway.testsupport.ConfigFixtures;
 import de.cuioss.sheriff.gateway.testsupport.LoopbackHost;
 import de.cuioss.test.generator.junit.EnableGeneratorController;
@@ -49,6 +50,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -79,6 +81,10 @@ import org.junit.jupiter.params.provider.ValueSource;
 @DisplayName("GatewayEdgeRoute — the raw query is validated and forwarded as one form")
 @Tag("isolated-fork")
 class GatewayEdgeQueryHandoffTest {
+
+    /** Closes the default validator of every edge a test builds once that test is over. */
+    @RegisterExtension
+    static final ClosingTokenValidators VALIDATORS = new ClosingTokenValidators();
 
     /** The path the prefix-stripped request reaches the upstream at. */
     private static final String UPSTREAM_PATH = "/orders";
@@ -126,7 +132,7 @@ class GatewayEdgeQueryHandoffTest {
     }
 
     private HttpServer startFront(RouteTable routeTable, GatewayConfig gatewayConfig) throws Exception {
-        GatewayEdgeRoute edge = EdgeFixtures.edge(vertx, virtualThreadExecutor).routes(routeTable)
+        GatewayEdgeRoute edge = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor).routes(routeTable)
                 .gatewayConfig(gatewayConfig).build();
 
         Router router = Router.router(vertx);

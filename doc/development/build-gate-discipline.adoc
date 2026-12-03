@@ -20,18 +20,83 @@ Three distinct mechanisms in this repository mutate the working tree during a gr
 `verify -Ppre-commit` run. None of them is visible in the build result -- that is the whole
 difficulty. `BUILD SUCCESS` is printed either way.
 
-Where the tree stands today: a whole-reactor `verify -Ppre-commit` drives `rewrite:run` with the
-full `pre-commit` recipe list in every module, produces *zero* `Changes have been made to`
-attributions, and leaves the working tree clean. The repository is at the active recipes' fixed
-point. That is a property of the tree at a point in time, not a guarantee -- the fixed point is
-lost the moment a change lands that the recipes want to rewrite, and nothing announces the loss.
-The three mechanisms below are what happens on that run. They are dormant, not retired, and every
-rule on this page is written for the run on which they wake up.
+Where the tree stands (<<fixed-point-2026-12-01,measured 2026-12-01>>): `main` at `64fd737e` is at
+the active recipes' fixed point for *every file except one*. A whole-reactor `verify -Ppre-commit`
+on that tree exits 0 and leaves exactly one file dirty --
+`api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/model/AuthConfig.java`, whose record
+parameter list `org.openrewrite.java.format.AutoFormat` moves to column 0. The change that carries
+this paragraph commits that column-0 form, which removes the only hunk the run produced
+(<<record-header-de-indent>>). The earlier claim on this page that the whole tree sat at the fixed point was true when
+it was measured and had stopped being true long before anyone looked again: a fixed point is a
+property of the tree at a point in time, not a guarantee. It is lost the moment a change lands that
+the recipes want to rewrite, and nothing announces the loss. The three mechanisms below are what
+happens on that run. They are dormant, not retired, and every rule on this page is written for the
+run on which they wake up.
+
+[[fixed-point-2026-12-01]]
+*MEASURED (2026-12-01): the fixed point had been lost to 397 files of drift, regained by one
+committed pass, and holds for all but one file.*
+
+* *Base.* `main` at `945c29a0`, working tree clean.
+* *Gate run 1* (`verify -Ppre-commit`, 978 s, exit 0) rewrote *397 files*. Every one of them carries
+  the same single hunk -- one blank line deleted inside the import block -- and one of them,
+  `AuthConfig.java`, also carries a second hunk of a different kind (below).
+* *The committed pass.* The import hunks were committed as one whitespace-only formatter pass and
+  nothing else: *397 files, 397 deletions, 0 insertions*, merged to `main` as `64fd737e` (pull request
+  #682). The `AuthConfig.java` record hunk was deliberately left out of it.
+* *Gate run 2* (966 s, exit 0) on that committed tree left *one* file dirty: `AuthConfig.java`, with
+  the record hunk alone. Every import hunk stayed gone, so the import-order drift converged in one
+  pass, as <<formatter-converges-in-one-pass>> predicts.
+* *The committed record hunk.* `AuthConfig.java` is committed in the column-0 form the gate writes
+  (<<record-header-de-indent>>), on the branch that carries this page's revision.
+* *Gate run 3* (`verify -Ppre-commit`, 1086 s, exit 0, on the tree with that file committed, HEAD
+  `9e468c56`) is the idempotence check the fixed-point claim rests on. `git status --porcelain`
+  afterwards was empty.
+
+Typed measurement line for gate run 2: *dirty tree: 1 file, of kind record-parameter de-indent
+(`AuthConfig.java`)*.
+
+Typed measurement line for gate run 3: *clean tree*.
+
+*The shape of the import-order drift, so the next contributor recognizes it.* The committed sources
+carried a *double* blank line between two import groups -- for example between the `java.*` block and
+the `lombok` / `org.*` block that follows it -- and `org.openrewrite.java.OrderImports` collapses it
+to the single blank line its layout allows. In `git diff` it reads as exactly one deleted empty line
+per file, inside the import block, with no insertions anywhere. A gate run whose dirty set has that
+signature across hundreds of untouched files is this drift, not a change of yours; how the double
+blank line entered the committed sources is not established by this measurement.
+
+[[record-header-de-indent]]
+*The record-parameter de-indent is a different kind: attributed to `AutoFormat`, settled by
+committing its form.* On `AuthConfig.java` the gate moves the record header's component lines from
+their eight-space continuation indent to column 0. It is not import order, it survived the committed
+pass, and it reproduced on both runs, so it was a standing disagreement between the gate and the
+committed code rather than drift a pass would absorb.
+
+* *Attribution (2026-12-02).* `-Ppre-commit rewrite:dryRun -pl api-sheriff` at `64fd737e` reported
+  exactly one `Changes have been made to` block: `AuthConfig.java`, by
+  `org.openrewrite.java.format.AutoFormat` alone. `de.cuioss.rewrite.format.AnnotationNewlineFormat`,
+  the other suspect for a header whose components carry `@Nullable`, made no change. Note what that
+  probe is: `rewrite:dryRun` forks the lifecycle to `process-test-classes`, where this profile binds
+  `rewrite:run` with the full recipe list -- so the "dry" run rewrote `AuthConfig.java` in place before
+  the dry run proper reported nothing left to change. It is one more gate that exits 0 and changes
+  your files.
+* *Why column 0 is committed rather than `AutoFormat` reconfigured.* Column 0 is the form the other
+  multi-line record headers in the tree already carry -- `AnchorConfig`, `RouteConfig`, `TlsConfig`
+  and `SessionRecord` among them -- and gate run 2 left every one of them untouched, so it is
+  `AutoFormat`'s fixed point, not an accident of one file. Keeping the continuation indent would mean
+  authoring a custom style for `AutoFormat` and re-formatting all of those siblings to match; committing
+  the one file is the smaller change and leaves the gate and the code agreeing.
+* *How the case recurs.* A multi-line record header written with a continuation indent is de-indented
+  the same way on its first gate run -- `AuthConfig.java` acquired its indent when a fourth component
+  was added in `52e895a1`. Commit the column-0 form with the change that introduced the header; it is
+  that change's own file, not inherited churn.
 
 [[fixed-point-2026-09-21]]
 *MEASURED (2026-09-21), and it is the inherited tree that is at the fixed point, not every tree.*
-Re-measured against `main` at `3abc370`. The inherited sources still produce zero attributions --
-so the sentence above holds, and specifically *the standing two-file churn that a plan had predicted
+_Historical -- superseded by <<fixed-point-2026-12-01>>; kept for the distinction it draws._
+Re-measured against `main` at `3abc370`. The inherited sources then still produced zero
+attributions -- so the whole-tree fixed-point claim held on that date, and specifically *the standing two-file churn that a plan had predicted
 for `SniFrontListener.java` and `LoopbackEphemeralBindArchTest.java` did not reproduce*: neither file
 appeared in `git status --porcelain` after the gate, and neither appeared in any attribution block.
 That prediction is recorded here as *refuted by measurement* rather than dropped, because acting on
@@ -50,7 +115,8 @@ churn the same rule says to revert.
 
 The `pre-commit` profile's `activeRecipes` override in the root `pom.xml` activates
 `org.openrewrite.java.OrderImports` and `org.openrewrite.java.RemoveUnusedImports`. Against a tree
-that is not already at their fixed point, they rewrite import blocks across roughly *170 files* --
+that is not already at their fixed point, they rewrite import blocks across hundreds of files --
+roughly *170* at one earlier measurement, *397* at the <<fixed-point-2026-12-01,2026-12-01>> one --
 almost all of them untouched by whatever branch is running the gate.
 
 This one has a second-order effect that is easy to miss. The plan-marshall change-ledger stamps
@@ -59,11 +125,16 @@ pre-build sha, and the freshness check then reports `stale` for a commit whose g
 passed. A "the worktree was never verified" refusal immediately after a green gate is this
 interaction, not a lost build.
 
-A gate run against an unmodified `main` rewrites nothing today, so neither the churn nor the
-freshness interaction fires by default. Both return the moment the tree drifts away from the fixed
-point -- the mechanism is live, not retired -- and the churn a run does produce converges in one pass
-(next section), so it can be committed rather than reverted.
+Since the 2026-12-01 formatter pass, a gate run against an unmodified `main` rewrites no import block,
+so the import churn does not fire by default. On `64fd737e` the run was still not clean -- it
+rewrote `AuthConfig.java` (<<record-header-de-indent>>), and that one file was enough to trigger the
+freshness interaction above -- until that file was committed in the form the gate writes. Both
+return in full the moment the tree drifts away from the fixed point again --
+the mechanism is live, not retired, and the 397-file drift is what that looked like the last time --
+and the churn a run does produce converges in one pass (next section), so it can be committed rather
+than reverted.
 
+[[formatter-converges-in-one-pass]]
 === The pre-commit formatter converges in one pass
 
 `org.openrewrite.java.format.AutoFormat` and its companions reach their fixed point in a single pass,
@@ -169,13 +240,17 @@ request carries the files its change is about.
 The countervailing argument is real and should be stated rather than ignored: on a tree away from
 the fixed point the reverted diff *will reappear on the next run*, so reverting it is work that has
 to be repeated. That is true, and it is not a reason to commit the churn. Paying that cost once per
-pull request is cheaper than polluting every scoped pull request with roughly 170 unrelated files
--- which destroys the reviewability of each one and buries the actual change.
+pull request is cheaper than polluting every scoped pull request with hundreds of unrelated files
+-- 397 at the last measurement -- which destroys the reviewability of each one and buries the actual
+change. Drift of that size is retired by a dedicated formatter pass of its own, as `64fd737e` was,
+never by riding along in a feature change.
 
-The rule stands even though the tree is at the fixed point today, and it stands *because* of how
-that fixed point is held: it is a property of the current tree rather than a guarantee about future
-ones, and it is lost silently the first time a change the recipes want to rewrite lands. On that
-run the churn is back and the revert-versus-commit question is live again, with the same answer.
+The rule stands even when the tree is at the fixed point, and it stands *because* of how a fixed
+point is held: it is a property of the current tree rather than a guarantee about future ones, and
+it is lost silently the first time a change the recipes want to rewrite lands. The 2026-12-01
+measurement is that loss observed: a tree once recorded clean had drifted by 397 files while this
+page still said it was clean. On such a run the churn is back and the revert-versus-commit question is live again,
+with the same answer.
 Running `git status --porcelain` after the gate is what tells a contributor which kind of run they
 are on -- there is no other signal, because the gate exits 0 either way.
 
@@ -198,10 +273,12 @@ carries a `rewrite-report` job, named "OpenRewrite dirty-tree report (non-gating
 rewriting gate itself and then prints, into the job summary, the post-gate `git status --porcelain`
 listing and every `Changes have been made to <file> by:` block with its recipe chain.
 
-The job *deliberately never fails the build on a dirty verdict*. The tree is observed clean at the
-fixed point today, but that is not guaranteed to hold, and a hard fail-on-dirty gate would block
-every pull request from the moment any drift lands -- including the pull requests that did not
-cause it. So the job reports the dirty set and the recipe attribution and leaves the disposition to
+The job *deliberately never fails the build on a dirty verdict*. A clean observation is not
+guaranteed to hold -- on `64fd737e` the tree was not even observed clean, `AuthConfig.java` stayed
+dirty after the gate (<<fixed-point-2026-12-01>>) -- and a hard fail-on-dirty gate would block every
+pull request from the moment any drift lands -- including the pull requests that did not cause it.
+The cost of that choice is that a report changes nothing unless someone reads it; the 397-file drift
+recorded above was established by a deliberate measurement run, not read off the report. So the job reports the dirty set and the recipe attribution and leaves the disposition to
 the author. A genuine Maven or tooling failure still turns the check red; only the dirty verdict is
 non-gating.
 

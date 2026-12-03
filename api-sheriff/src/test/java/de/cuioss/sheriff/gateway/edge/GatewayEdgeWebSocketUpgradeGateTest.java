@@ -42,6 +42,7 @@ import de.cuioss.sheriff.gateway.config.model.SecurityHeadersConfig;
 import de.cuioss.sheriff.gateway.edge.admission.EdgeHardeningOptions;
 import de.cuioss.sheriff.gateway.routing.Route;
 import de.cuioss.sheriff.gateway.testsupport.Awaits;
+import de.cuioss.sheriff.gateway.testsupport.ClosingTokenValidators;
 import de.cuioss.sheriff.gateway.testsupport.ConfigFixtures;
 import de.cuioss.sheriff.gateway.testsupport.LoopbackHost;
 import de.cuioss.test.generator.Generators;
@@ -66,6 +67,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -92,6 +94,10 @@ import org.junit.jupiter.params.provider.ValueSource;
 @DisplayName("GatewayEdgeRoute — a request on a WebSocket route that is no valid upgrade is refused before any upstream dial")
 @Tag("isolated-fork")
 class GatewayEdgeWebSocketUpgradeGateTest {
+
+    /** Closes the default validator of every edge a test builds once that test is over. */
+    @RegisterExtension
+    static final ClosingTokenValidators VALIDATORS = new ClosingTokenValidators();
 
     private static final String ORIGIN = "https://gw.example.com";
     private static final String WS_PATH = "/ws";
@@ -158,7 +164,7 @@ class GatewayEdgeWebSocketUpgradeGateTest {
         // The GET-body opt-in lets a handshake declaring a Content-Length past the framing gate, so the
         // upgrade gate's body bound is reachable; only the over-bound cases declare a length, and none
         // sends a body byte.
-        front = EdgeFixtures.edge(vertx, virtualThreadExecutor)
+        front = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor)
                 .routes(webSocketRoute(upstream.actualPort()), minimalProfileWebSocketRoute(upstream.actualPort()))
                 .gatewayConfig(ConfigFixtures.gateway()
                         .securityDefaults(SecurityDefaultsConfig.builder().allowGetWithContentLengthBody(Boolean.TRUE).build())

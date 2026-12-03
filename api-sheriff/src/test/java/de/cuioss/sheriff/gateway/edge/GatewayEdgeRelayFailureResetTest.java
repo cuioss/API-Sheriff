@@ -32,6 +32,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import de.cuioss.sheriff.gateway.config.model.ResolvedUpstream;
 import de.cuioss.sheriff.gateway.edge.terminal.TerminalDispatch;
 import de.cuioss.sheriff.gateway.testsupport.Awaits;
+import de.cuioss.sheriff.gateway.testsupport.ClosingTokenValidators;
 import de.cuioss.sheriff.gateway.testsupport.ConfigFixtures;
 import de.cuioss.sheriff.gateway.testsupport.LoopbackHost;
 import de.cuioss.test.juli.LogAsserts;
@@ -59,6 +60,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 /**
  * A client that leaves after the gateway handed the upstream response over for relay frees the upstream
@@ -113,6 +115,10 @@ import org.junit.jupiter.api.Test;
 @Tag("isolated-fork")
 class GatewayEdgeRelayFailureResetTest {
 
+    /** Closes the default validator of every edge a test builds once that test is over. */
+    @RegisterExtension
+    static final ClosingTokenValidators VALIDATORS = new ClosingTokenValidators();
+
     /** The route every request of this fixture takes; the prefix is stripped upstream. */
     private static final String ROUTE = "up";
     /** The upstream path prefix the stub answers with a body that never ends. */
@@ -163,7 +169,7 @@ class GatewayEdgeRelayFailureResetTest {
         ResolvedUpstream upstream = new ResolvedUpstream("http", LoopbackHost.ADDRESS, upstreamServer.actualPort(), "");
         // GET for the relayed answers, POST for the uploads the upstream answers early: the fixture seed
         // allows GET alone, and the verb gate answers any other method as an unrouted 404.
-        frontServer = EdgeFixtures.edge(vertx, virtualThreadExecutor)
+        frontServer = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor)
                 .routes(ConfigFixtures.route(ROUTE, "/" + ROUTE).upstream(upstream)
                         .effectiveAllowedMethods(EnumSet.of(de.cuioss.sheriff.gateway.config.model.HttpMethod.GET,
                                 de.cuioss.sheriff.gateway.config.model.HttpMethod.POST))

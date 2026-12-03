@@ -57,8 +57,15 @@ public final class StubDiscovery {
      */
     public static CachingDiscoveryResolver caching(Supplier<ProviderMetadata> fetch, Duration ttl, Duration grace,
             InstantSource clock) {
-        return new CachingDiscoveryResolver(new FetchingResolver(fetch), ttl, grace, Duration.ZERO, Duration.ZERO,
-                clock);
+        return new CachingDiscoveryResolver(fetching(fetch), ttl, grace, Duration.ZERO, Duration.ZERO, clock);
+    }
+
+    /**
+     * @param fetch what each resolution returns or throws
+     * @return an engine resolver that never dials: every resolution runs {@code fetch}
+     */
+    public static DiscoveryResolver fetching(Supplier<ProviderMetadata> fetch) {
+        return new FetchingResolver(fetch);
     }
 
     /**

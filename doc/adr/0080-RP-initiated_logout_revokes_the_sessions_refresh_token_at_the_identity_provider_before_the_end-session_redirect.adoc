@@ -137,17 +137,22 @@ the same accepted residual as a refresh whose record a widening superseded (ADR-
 
 The revocation adds at most two requests to the logout answer:
 
-. one discovery request, only when the provider metadata is not yet memoized;
+. one discovery request, only when the runtime's caching discovery resolver must refresh: it holds
+  no document yet, or its document is past the one-hour time to live, and no failed attempt was made
+  in the last 30 seconds (ADR-0079, ADR-0084);
 . one RFC 7009 revocation request.
 
 The engine bounds each request with the timeouts of its `ClientConfiguration`. The gateway's
 back-channel configuration sets neither timeout, so the engine defaults apply. In token-sheriff 0.9.8,
-the version the build pins, the defaults are `DEFAULT_CONNECT_TIMEOUT_SECONDS = 5` and
-`DEFAULT_READ_TIMEOUT_SECONDS = 10`. Each request therefore waits at most 5 seconds to connect and at
-most 10 seconds for the answer.
+the version the build pinned when this record was written, the defaults are
+`DEFAULT_CONNECT_TIMEOUT_SECONDS = 5` and `DEFAULT_READ_TIMEOUT_SECONDS = 10`. Each request therefore
+waits at most 5 seconds to connect and at most 10 seconds for the answer.
 
-The end-session lookup that follows reads the same memoized metadata. When the revocation's discovery
-request failed, that lookup makes its own attempt. It did so before this decision as well.
+The end-session lookup that follows resolves the metadata through the same caching resolver, so it
+reads the document the revocation's resolution left in the cache. While refreshes fail, that is the
+last resolved document, served for 24 hours past its time to live. When no document is left, the
+lookup resolves again through the same resolver, under the same 30-second minimum refresh interval,
+and a failure leaves the logout a local one.
 
 === Failure semantics
 

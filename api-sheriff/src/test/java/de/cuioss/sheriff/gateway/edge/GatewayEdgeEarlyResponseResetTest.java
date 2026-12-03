@@ -46,6 +46,7 @@ import de.cuioss.sheriff.gateway.config.model.SecurityHeadersConfig;
 import de.cuioss.sheriff.gateway.edge.admission.EdgeHardeningOptions;
 import de.cuioss.sheriff.gateway.quarkus.SheriffMetrics;
 import de.cuioss.sheriff.gateway.testsupport.Awaits;
+import de.cuioss.sheriff.gateway.testsupport.ClosingTokenValidators;
 import de.cuioss.sheriff.gateway.testsupport.ConfigFixtures;
 import de.cuioss.sheriff.gateway.testsupport.LoopbackHost;
 import de.cuioss.sheriff.gateway.testsupport.SheriffDebugCapture;
@@ -81,6 +82,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
@@ -129,6 +131,10 @@ import org.junit.jupiter.params.provider.EnumSource;
 @DisplayName("GatewayEdgeRoute — HTTP/2 responses that end while the request body is still open")
 @Tag("isolated-fork")
 class GatewayEdgeEarlyResponseResetTest {
+
+    /** Closes the default validator of every edge a test builds once that test is over. */
+    @RegisterExtension
+    static final ClosingTokenValidators VALIDATORS = new ClosingTokenValidators();
 
     /** The upstream path prefix the stub answers at once, before reading the request body. */
     private static final String EARLY = "/early";
@@ -1135,7 +1141,7 @@ class GatewayEdgeEarlyResponseResetTest {
                                 .build())
                         .build())
                 .build();
-        GatewayEdgeRoute edge = EdgeFixtures.edge(vertx, virtualThreadExecutor)
+        GatewayEdgeRoute edge = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor)
                 .routes(ConfigFixtures.route(ROUTE, "/" + ROUTE).effectiveAllowedMethods(getAndPost)
                                 .upstream(new ResolvedUpstream("http", LoopbackHost.ADDRESS, upstreamServer.actualPort(), ""))
                                 .build(),

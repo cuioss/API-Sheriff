@@ -40,6 +40,7 @@ import de.cuioss.sheriff.gateway.bff.pending.PendingAuthorizationRecord.Widening
 import de.cuioss.sheriff.gateway.bff.session.SessionRecord;
 import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.events.GatewayException;
+import de.cuioss.sheriff.gateway.testsupport.ClosingTokenValidators;
 import de.cuioss.sheriff.gateway.testsupport.SettableClock;
 import de.cuioss.sheriff.token.client.auth.ClientAuthentication;
 import de.cuioss.sheriff.token.client.auth.ClientSecretBasicAuth;
@@ -49,6 +50,7 @@ import de.cuioss.sheriff.token.client.discovery.ProviderMetadata;
 import de.cuioss.sheriff.token.client.flow.AuthorizationCodeFlow;
 import de.cuioss.sheriff.token.client.flow.FlowContext;
 import de.cuioss.sheriff.token.client.flow.RefreshFlow;
+import de.cuioss.sheriff.token.client.flow.StepUpChallengeParser.StepUpChallenge;
 import de.cuioss.sheriff.token.client.flow.TokenEndpointClient;
 import de.cuioss.sheriff.token.client.token.IdTokenValidationBridge;
 import de.cuioss.sheriff.token.client.token.TokenValidationBridge;
@@ -68,6 +70,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -116,6 +119,10 @@ class SessionWideningTest {
     private record SeamCall(Collection<String> scopes, boolean silent) {
     }
 
+    /** Closes the validator a composed case builds once that case is over. */
+    @RegisterExtension
+    final ClosingTokenValidators validators = new ClosingTokenValidators();
+
     private InMemoryPendingAuthorizationStore pendingStore;
     private BindingCookieCodec bindingCodec;
     private FlowContext flowContext;
@@ -156,7 +163,7 @@ class SessionWideningTest {
 
     /** The marker of a silent scope widening of the live session, landing on a navigation. */
     private Widening silentWidening() {
-        return new Widening(live.sub(), Widening.Attempt.SILENT, NAVIGATION, Widening.Purpose.SCOPE);
+        return new Widening(live.sub(), Widening.Attempt.SILENT, NAVIGATION, Widening.Purpose.SCOPE, null);
     }
 
     private PendingAuthorizationRecord consumeBoundRecord(LoginRedirect result) {
@@ -267,8 +274,8 @@ class SessionWideningTest {
                 .scopes(List.of()).redirectUri(GATEWAY_ORIGIN + "/auth/callback")
                 .allowInsecureHttp(true).allowLoopbackEgress(true)
                 .build();
-        TokenValidator validator = TokenValidator.builder()
-                .issuerConfig(TestTokenGenerators.accessTokens().next().getIssuerConfig()).build();
+        TokenValidator validator = validators.register(TokenValidator.builder()
+                .issuerConfig(TestTokenGenerators.accessTokens().next().getIssuerConfig()).build());
         TokenEndpointClient tokenClient = new TokenEndpointClient(configuration);
         TokenValidationBridge tokenBridge = new TokenValidationBridge(validator);
         ClientAuthentication authentication = new ClientSecretBasicAuth(CLIENT_ID, "secret");
@@ -417,11 +424,12 @@ class SessionWideningTest {
         }
 
         @Test
-        @DisplayName("Should carry the purpose of the silent record into the interactive re-drive")
+        @DisplayName("Should carry the purpose and the step-up demand of the silent record into the interactive re-drive")
         void shouldCarryPurposeThroughRedrive() {
+            StepUpChallenge demand = new StepUpChallenge("urn:example:gold", 120);
             PendingAuthorizationRecord silent = PendingAuthorizationRecord.createWidening(flowContext, "/orders",
                     NEEDED, new Widening(live.sub(), Widening.Attempt.SILENT, Widening.Landing.OPENER,
-                            Widening.Purpose.AUTHENTICATION),
+                            Widening.Purpose.AUTHENTICATION, demand),
                     QUOTA_KEY, T0);
 
             PendingAuthorizationRecord interactive = consumeBoundRecord(
@@ -430,6 +438,17 @@ class SessionWideningTest {
             assertEquals(Widening.Purpose.AUTHENTICATION, interactive.widening().purpose(),
                     "the re-drive never turns an RFC 9470 step-up into a scope widening");
             assertEquals(Widening.Landing.OPENER, interactive.widening().landing());
+            assertEquals(demand, interactive.widening().stepUpDemand(),
+                    "the interactive attempt is verified against the demand the silent attempt was issued for");
+        }
+
+        @Test
+        @DisplayName("Should record no step-up demand on a scope widening")
+        void shouldRecordNoDemandOnAScopeWidening() {
+            PendingAuthorizationRecord silent = consumeBoundRecord(widening.initiate(live, null, NEEDED,
+                    Widening.Landing.OPENER, null, QUOTA_KEY, T0));
+
+            assertNull(silent.widening().stepUpDemand(), "a scope widening demands no authentication");
         }
     }
 
@@ -477,7 +496,8 @@ class SessionWideningTest {
         @DisplayName("Should refuse to re-drive an interactive record — the interactive attempt is the last")
         void shouldRefuseToRedriveInteractive() {
             PendingAuthorizationRecord interactive = PendingAuthorizationRecord.createWidening(flowContext, "/orders",
-                    NEEDED, new Widening(live.sub(), Widening.Attempt.INTERACTIVE, NAVIGATION, Widening.Purpose.SCOPE),
+                    NEEDED, new Widening(live.sub(), Widening.Attempt.INTERACTIVE, NAVIGATION, Widening.Purpose.SCOPE,
+                            null),
                     QUOTA_KEY, T0);
 
             assertThrows(IllegalArgumentException.class,

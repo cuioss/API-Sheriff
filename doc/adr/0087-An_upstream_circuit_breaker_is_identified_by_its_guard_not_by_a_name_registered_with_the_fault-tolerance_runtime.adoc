@@ -1,0 +1,130 @@
+= ADR-0087: An upstream circuit breaker is identified by its guard, not by a name registered with the fault-tolerance runtime
+:toc: left
+:toclevels: 3
+:toc-title: Table of Contents
+:sectnums:
+:source-highlighter: highlight.js
+
+// adr-metadata
+// summary: Each upstream circuit breaker is held by the guard UpstreamGuards.guardFor builds for one resilience shape, and a dispatch reaches it only through RouteAssembler's guard cache keyed by that shape; it is registered under no name in any process-wide registry, because SmallRye Fault Tolerance's breaker-name registry is JVM-global and refuses a name it already holds, so a reused upstream port or two shapes rendering to one name made the guard unbuildable and failed every dispatch through it (removed in #448). The shape's full identity -- scheme://host:port:h2=<flag>:retry=<flag> -- survives only as a label: the open circuit's refusal, the description of the SmallRye timeout and retry guards, and the transition WARN records. Since the breaker became the gateway's own UpstreamCircuitBreaker (ADR-0064) no registry exists for it at all; by-name maintenance (CircuitBreakerMaintenance) cannot reach it. The identity does not depend on the abortive upstream close (SO_LINGER 0), which ADR-0066 keeps. Unique registered names and a registry reset per edge are rejected.
+// tags: resilience, circuit-breaker, upstream, smallrye-fault-tolerance, identity, jvm-global-state, observability, so-linger
+// affects: api-sheriff
+// supersedes:
+// end-adr-metadata
+
+== Status
+
+Accepted
+
+The decision has been in force since #448, which removed the registered breaker name. This record was
+deferred at the time and is written here.
+
+== Context
+
+Every proxied dispatch runs inside a guard that `UpstreamGuards.guardFor` builds for one resilience
+shape (link:0064-The_upstream_guard_is_fixed_in_the_gateway_and_a_route_declares_no_circuit_breaker_settings.adoc[ADR-0064]).
+The shape is the upstream target's scheme, host and port, whether the target is forced to HTTP/2, and
+whether the route enables retry. `RouteAssembler` builds one guard per distinct shape at boot and keeps
+it in its guard cache, keyed by the shape. That cache is the only path by which a dispatch reaches a
+guard, and so the only path by which it reaches the guard's breaker.
+
+When the breaker was SmallRye Fault Tolerance's own, it could also be given a name. A named SmallRye
+breaker is entered in a registry that belongs to the fault-tolerance runtime, not to the guard, and that
+registry is global to the JVM: it outlives any one edge, and it refuses a second breaker under a name it
+already holds. The refusal does not surface at boot as a configuration error. The guard cannot be built,
+and every dispatch that needs it fails with a `502`.
+
+Two situations make that refusal reachable:
+
+* A second edge built in the same JVM for an upstream whose port number is reused. Ports are a recycled
+  resource. The default HTTP/1.1 upstream client closes its connections abortively (`SO_LINGER 0`,
+  link:0066-An_HTTP2_response_answered_while_its_request_body_is_open_is_ended_once_request_data_stops_arriving_or_a_time_cap_passes_and_its_stream_is_then_reset_with_NO_ERROR.adoc#abortive-upstream-close[ADR-0066,
+  Abortive upstream close]), so no connection to the upstream is left in `TIME_WAIT`, and a port can be handed out
+  again sooner. That is how #448 met the refusal.
+* Two distinct shapes whose names render alike, because the name leaves out a dimension the cache key
+  carries.
+
+The question is what a breaker's identity is: the guard that holds it, or a name in a process-wide
+registry.
+
+== Decision
+
+*An upstream breaker is identified by the guard that holds it. It is registered under no name with the
+fault-tolerance runtime, or with any other process-wide registry.*
+
+* The breaker is built without a registered name. Two guards can never collide, whatever their shapes
+  and whatever else the JVM has built before them, because nothing process-wide records them.
+* The shape's full identity, `scheme://host:port:h2=<flag>:retry=<flag>`, covers every dimension of the
+  guard-cache key. It is kept as a label in three places: the open circuit's refusal (the
+  `CircuitBreakerOpenException` names the breaker), the description of the SmallRye timeout and retry
+  guards (`upstream-` followed by the label), and the label `UpstreamFailureMapper.recordBreakerTransition`
+  writes into the transition `WARN` records (`CIRCUIT_BREAKER_OPEN`, `CIRCUIT_BREAKER_CLOSED`). It tells
+  an operator which of two breakers on one host and port moved. It is never a lookup key.
+* Breaker state is observed through the state-change consumer `guardFor` installs on each breaker, which
+  needs no name. Nothing in the gateway looks a breaker up by name.
+
+Since the amendment to ADR-0064 that made the breaker the gateway's own `UpstreamCircuitBreaker`, no
+registry exists for the breaker at all. The SmallRye timeout and retry inside the same guard carry a
+description only. The decision still governs: a change that hands the breaker back to SmallRye, or adds
+any process-wide record of it, has to keep the guard as the breaker's only owner.
+
+The identity does not depend on how upstream connections are closed. The abortive close is still the
+default on the HTTP/1.1 upstream client (`EgressClients.clientOptionsFor`). A FIN-first close was
+evaluated and rejected in
+link:0066-An_HTTP2_response_answered_while_its_request_body_is_open_is_ended_once_request_data_stops_arriving_or_a_time_cap_passes_and_its_stream_is_then_reset_with_NO_ERROR.adoc#fin-first-rejected[ADR-0066,
+Close FIN-first]. Should a later change bring `TIME_WAIT` back, the guard-keyed identity keeps working
+unchanged, because no registry is consulted whatever the port-reuse timing.
+
+== Consequences
+
+=== Positive
+
+* A breaker's lifetime and identity are the guard's. Building an edge cannot fail on state left in the
+  JVM by an earlier one, and two resilience shapes cannot be made to share or refuse a breaker by how
+  their names render.
+* The label carries every dimension of the shape, so a gRPC route and an HTTP/1.1 route to one host and
+  port, or two routes that differ only in retry, are told apart in the log.
+
+=== Negative
+
+* By-name maintenance through SmallRye's `CircuitBreakerMaintenance` -- reading a breaker's state,
+  resetting it -- cannot reach these breakers. An operator surface that inspects or resets a breaker
+  would have to be built on the guard cache, not on the fault-tolerance registry.
+* No mechanism guarantees the label is unique. Two guards with one label are still two independent
+  breakers; only their log lines would be ambiguous.
+
+=== Risks
+
+* *Re-adding a name.* A change that registers the breakers under a name again -- for instance to use
+  by-name maintenance -- brings back the JVM-global collision, and its symptom is a failing dispatch
+  rather than a boot error.
+
+== Alternatives Considered
+
+*Register a unique name per breaker.* Suffix the name with a counter or a random token so the registry
+never sees one twice. Rejected because the name then identifies nothing an operator or a caller could
+know in advance, so by-name maintenance gains nothing, while every built edge leaves a permanent entry
+in a process-wide registry that no edge removes.
+
+*Keep the shape name and clear the registry when an edge is built.* Rejected because the registry
+belongs to the fault-tolerance runtime and is shared by everything in the JVM. An edge that reset it
+would be reaching into global state it does not own.
+
+*Keep the shape name and accept the refusal.* Rejected because the refusal turns into a failed
+dispatch for every request to the affected upstream, triggered by a port number or a naming detail
+rather than by anything the upstream did.
+
+The rejected options all keep the breaker's identity in state the guard does not own. The chosen
+design makes the guard the only owner, and leaves the name the one job it can do safely: labelling a
+refusal and a transition.
+
+== References
+
+* link:0064-The_upstream_guard_is_fixed_in_the_gateway_and_a_route_declares_no_circuit_breaker_settings.adoc[ADR-0064 -- The upstream guard is fixed in the gateway] -- the breaker policy, the one-guard-per-shape rule and the gateway's own breaker this decision builds on
+* link:0062-Platform_mechanisms_are_preferred_over_hand-rolled_equivalents_and_the_framework-agnostic_core_rule_is_retired.adoc#amendment-upstream-circuit-breaker[ADR-0062, amendment] -- why the breaker is hand-rolled
+* link:0008-data-plane-transport.adoc#_resilience[ADR-0008, Resilience] -- the programmatic SmallRye surface the guard uses
+* link:0066-An_HTTP2_response_answered_while_its_request_body_is_open_is_ended_once_request_data_stops_arriving_or_a_time_cap_passes_and_its_stream_is_then_reset_with_NO_ERROR.adoc[ADR-0066 -- Early response end] -- the abortive close that shortens port reuse, and the FIN-first close it keeps rejected
+* link:../architecture/terminal-actions-and-protocols.adoc#_downstream_client[Architecture, Downstream Client] -- the resilience description
+* `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/upstream/UpstreamGuards.java`: `guardFor`, the label and the guard composition
+* `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/assembly/RouteAssembler.java`: the guard cache keyed by the resilience shape
+* `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/upstream/UpstreamFailureMapper.java`: the transition records that carry the label

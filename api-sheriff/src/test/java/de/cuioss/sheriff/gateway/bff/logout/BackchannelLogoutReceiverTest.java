@@ -17,14 +17,18 @@ package de.cuioss.sheriff.gateway.bff.logout;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 
 import de.cuioss.sheriff.gateway.bff.logout.BackchannelLogoutReceiver.BackchannelResult;
 import de.cuioss.sheriff.gateway.bff.session.InMemorySessionStore;
@@ -32,11 +36,18 @@ import de.cuioss.sheriff.gateway.bff.session.ServerSessionBinding;
 import de.cuioss.sheriff.gateway.bff.session.SessionBinding;
 import de.cuioss.sheriff.gateway.bff.session.SessionCookieCodec;
 import de.cuioss.sheriff.gateway.bff.session.SessionRecord;
+import de.cuioss.sheriff.gateway.testsupport.ClosingTokenValidators;
 import de.cuioss.sheriff.token.commons.error.TokenSheriffException;
 import de.cuioss.sheriff.token.commons.events.SecurityEventCounter;
+import de.cuioss.sheriff.token.commons.transport.JwksType;
+import de.cuioss.sheriff.token.commons.transport.LoaderStatus;
+import de.cuioss.sheriff.token.validation.IssuerConfig;
+import de.cuioss.sheriff.token.validation.TokenValidator;
 import de.cuioss.sheriff.token.validation.domain.claim.ClaimValue;
 import de.cuioss.sheriff.token.validation.domain.token.IdTokenContent;
 import de.cuioss.sheriff.token.validation.exception.TokenValidationException;
+import de.cuioss.sheriff.token.validation.jwks.JwksLoader;
+import de.cuioss.sheriff.token.validation.jwks.key.KeyInfo;
 import de.cuioss.test.juli.LogAsserts;
 import de.cuioss.test.juli.TestLogLevel;
 import de.cuioss.test.juli.TestLoggerFactory;
@@ -45,6 +56,7 @@ import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 /**
  * Covers {@link BackchannelLogoutReceiver}: which destruction a validated logout token drives, and —
@@ -63,6 +75,10 @@ import org.junit.jupiter.api.Test;
  */
 @EnableTestLogger
 class BackchannelLogoutReceiverTest {
+
+    /** Closes the engine validator a test builds once that test is over. */
+    @RegisterExtension
+    static final ClosingTokenValidators VALIDATORS = new ClosingTokenValidators();
 
     private static final String ISSUER = "https://idp.example.com";
     private static final String AUDIENCE = "bff-client";
@@ -357,6 +373,80 @@ class BackchannelLogoutReceiverTest {
     }
 
     /**
+     * The hold a token naming the configured issuer meets while that issuer's first key-set load is in
+     * flight is the engine's, and it is bounded: token-sheriff's {@code IssuerConfigCache} waits for the
+     * load at most {@link #ENGINE_BOUND} per call, then refuses the token, which the engine binding
+     * reads as a key-source outage. The window closes when the first load completes, whether it loaded a
+     * key set or failed: from then on the refusal is immediate. The token is unsigned, because the
+     * issuer lookup that holds it runs before any signature check.
+     */
+    @Nested
+    @DisplayName("A token for an issuer whose first key-set load is still in flight")
+    class KeySetLoadingHold {
+
+        /** The engine's fixed bound on the wait for a loading issuer, which the gateway does not configure. */
+        private static final Duration ENGINE_BOUND = Duration.ofSeconds(5);
+        /** Room above the bound for a busy build machine; the hold itself is the engine's bound. */
+        private static final Duration HEADROOM = Duration.ofSeconds(5);
+        /** The tolerance of the lower bound, for a monotonic clock read just around the engine's wait. */
+        private static final Duration CLOCK_TOLERANCE = Duration.ofMillis(50);
+
+        @Test
+        @DisplayName("Should hold the token at most the engine's bound, refuse it as key-source-unavailable, "
+                + "and refuse at once after the first load completed")
+        void shouldBoundTheHoldAndEndItWithTheFirstLoad() {
+            CompletableFuture<LoaderStatus> firstLoad = new CompletableFuture<>();
+            TokenValidator engine = VALIDATORS.register(TokenValidator.builder()
+                    .issuerConfig(IssuerConfig.builder()
+                            .issuerIdentifier(ISSUER)
+                            .audienceValidationDisabled(true)
+                            .jwksLoader(new FirstLoadPendingLoader(firstLoad))
+                            .build())
+                    .build());
+            RecordingBinding binding = new RecordingBinding(SessionBinding.IdpDestruction.SUPPORTED, 1);
+            BackchannelLogoutReceiver receiver = new BackchannelLogoutReceiver(
+                    BackchannelLogoutReceiver.LogoutTokenVerifier.engine(engine, ISSUER), validator, binding,
+                    roomyGuard());
+            String raw = unsignedTokenNaming(ISSUER);
+
+            long heldStart = System.nanoTime();
+            BackchannelResult whileLoading = receiver.receive(raw, NOW);
+            Duration held = Duration.ofNanos(System.nanoTime() - heldStart);
+            firstLoad.complete(LoaderStatus.ERROR);
+            long afterStart = System.nanoTime();
+            BackchannelResult afterTheFirstLoad = receiver.receive(raw, NOW);
+            Duration after = Duration.ofNanos(System.nanoTime() - afterStart);
+
+            assertAll("the hold while the key set loads is the engine's bound, and ends with the first load",
+                    () -> assertFalse(whileLoading.accepted(), "a token held past the bound is refused"),
+                    () -> assertTrue(held.compareTo(ENGINE_BOUND.minus(CLOCK_TOLERANCE)) >= 0,
+                            () -> "the engine holds the token for its bound while the load runs, held " + held),
+                    () -> assertTrue(held.compareTo(ENGINE_BOUND.plus(HEADROOM)) < 0,
+                            () -> "the hold ends at the engine's bound, held " + held),
+                    () -> assertFalse(afterTheFirstLoad.accepted(), "the issuer still has no usable key set"),
+                    () -> assertTrue(after.compareTo(ENGINE_BOUND) < 0,
+                            () -> "once the first load completed no call waits, waited " + after),
+                    () -> assertEquals(1, warningsFor(LogoutRejection.KEY_SOURCE_UNAVAILABLE),
+                            "the held token is refused as key-source-unavailable, not as a bad signature"),
+                    () -> assertEquals(0, warningsFor(LogoutRejection.SIGNATURE_REJECTED)),
+                    () -> assertEquals(0, binding.destroyCalls, "nothing is destroyed"));
+        }
+
+        /**
+         * A compact JWT whose body carries only {@code iss}; the signature segment is a placeholder, because
+         * the issuer lookup refuses the token before any signature is checked.
+         */
+        private static String unsignedTokenNaming(String issuer) {
+            Base64.Encoder encoder = Base64.getUrlEncoder().withoutPadding();
+            String header = encoder.encodeToString("{\"alg\":\"RS256\",\"typ\":\"logout+jwt\"}"
+                    .getBytes(StandardCharsets.UTF_8));
+            String body = encoder.encodeToString(("{\"iss\":\"" + issuer + "\"}").getBytes(StandardCharsets.UTF_8));
+            String signature = encoder.encodeToString("placeholder".getBytes(StandardCharsets.UTF_8));
+            return header + "." + body + "." + signature;
+        }
+    }
+
+    /**
      * A logout token is acted on once. The first delivery ends the sessions it names; a second delivery
      * of the same token inside its window is refused and ends nothing, and a token the memory cannot
      * hold is refused rather than acted on unremembered. Each refusal is paired with the delivery that
@@ -535,6 +625,50 @@ class BackchannelLogoutReceiverTest {
         public boolean keySourceUnavailable(TokenSheriffException raised) {
             asked = raised;
             return keySourceDown;
+        }
+    }
+
+    /**
+     * A library loader whose first load completes only when the test completes {@code firstLoad}, and
+     * which holds no key set: it reports {@link LoaderStatus#UNDEFINED} while that load runs and the
+     * load's own status once it has completed.
+     */
+    private static final class FirstLoadPendingLoader implements JwksLoader {
+
+        private final CompletableFuture<LoaderStatus> firstLoad;
+
+        FirstLoadPendingLoader(CompletableFuture<LoaderStatus> firstLoad) {
+            this.firstLoad = firstLoad;
+        }
+
+        @Override
+        public Optional<KeyInfo> getKeyInfo(String kid) {
+            return Optional.empty();
+        }
+
+        @Override
+        public Set<String> getKeyIds() {
+            return Set.of();
+        }
+
+        @Override
+        public JwksType getJwksType() {
+            return JwksType.HTTP;
+        }
+
+        @Override
+        public Optional<String> getIssuerIdentifier() {
+            return Optional.empty();
+        }
+
+        @Override
+        public CompletableFuture<LoaderStatus> initJWKSLoader(SecurityEventCounter securityEventCounter) {
+            return firstLoad;
+        }
+
+        @Override
+        public LoaderStatus getLoaderStatus() {
+            return firstLoad.getNow(LoaderStatus.UNDEFINED);
         }
     }
 

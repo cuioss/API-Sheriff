@@ -291,7 +291,10 @@ final class RetryingJwksLoader implements JwksLoader, AutoCloseable {
      * the window. Starts at the reading taken at construction, so the first claim is admitted.
      */
     private final AtomicLong nextClaimAllowed;
-    /** The instant this wrapper last observed a load attempt yield a key set. */
+    /**
+     * The instant this wrapper last observed a load attempt yield a key set, read from {@link #clock}
+     * when the outcome was recorded — never the library's own fetch instant, which it does not report.
+     */
     private final AtomicReference<@Nullable Instant> lastLoaded = new AtomicReference<>();
     /** The fresh delegate of a refresh that is still loading off to the side. */
     private final AtomicReference<@Nullable JwksLoader> loadingRefresh = new AtomicReference<>();
@@ -440,7 +443,11 @@ final class RetryingJwksLoader implements JwksLoader, AutoCloseable {
     /**
      * Records one load attempt's outcome for {@code delegate}, provided it is still the current one: a
      * {@link LoaderStatus#OK} attempt as {@link KeySetState#LOADED}, any other as
-     * {@link KeySetState#FAILED}. A loaded outcome also records the instant it was observed. The
+     * {@link KeySetState#FAILED}. A loaded outcome also records the last-loaded instant, read from
+     * this wrapper's own clock at the moment the outcome is recorded here: the library reports no
+     * instant of its own load, so the stamp is when the wrapper observed the key set loaded, not when
+     * the library fetched it. The two differ for a delegate the library recovered by its own background
+     * refresh: a retry that finds it recovered stamps the retry's instant, later than the fetch. The
      * recorded outcome is the published state {@link #keySetState()} starts from; it is not what
      * {@link #getLoaderStatus()} reports, which is always the delegate's own status.
      *
@@ -778,6 +785,13 @@ final class RetryingJwksLoader implements JwksLoader, AutoCloseable {
      * Publishes {@code fresh} as the current delegate. The delegate it replaces becomes the retired one
      * until the grace period has passed, or is closed at once when there is no grace period; a delegate
      * that was already retired is closed, so at most one exists.
+     * <p>
+     * The just-replaced delegate is handed to its retirement <em>before</em> the older retired one is
+     * closed, and every close is attempted even when an earlier one throws. A delegate whose close
+     * fails therefore cannot leave the just-replaced one held as retired with no retirement scheduled
+     * — which would keep it, and its library loader's background refresh, alive until the wrapper
+     * itself is closed. A failure is still propagated once every close has been attempted, so
+     * {@link #settleRefresh} records it.
      */
     private void publishRefreshed(JwksLoader fresh) {
         boolean retain = keyRotationGracePeriod.isPositive();
@@ -787,21 +801,22 @@ final class RetryingJwksLoader implements JwksLoader, AutoCloseable {
                 ? new Snapshot(fresh, KeySetState.LOADED, current.delegate(), retiredUntil)
                 : new Snapshot(fresh, KeySetState.LOADED, null, 0L));
         cancel(pendingRetirement.getAndSet(null));
-        JwksLoader olderRetired = replaced.retired();
-        if (olderRetired != null) {
-            closeDelegate(olderRetired);
-        }
         LOGGER.debug("JWKS key set for issuer '%s' replaced by an unknown-key-id refresh", issuerName);
         JwksLoader retired = replaced.delegate();
-        if (!retain) {
-            closeDelegate(retired);
-        } else {
-            pendingRetirement.set(scheduler.schedule(() -> retire(retired), keyRotationGracePeriod.toMillis(),
-                    TimeUnit.MILLISECONDS));
-        }
-        // A close() racing this publication read the snapshot before it changed; honour it here.
-        if (closed.get()) {
-            close();
+        try {
+            if (retain) {
+                pendingRetirement.set(scheduler.schedule(() -> retire(retired), keyRotationGracePeriod.toMillis(),
+                        TimeUnit.MILLISECONDS));
+            }
+        } finally {
+            try {
+                closeEach(replaced.retired(), retain ? null : retired);
+            } finally {
+                // A close() racing this publication read the snapshot before it changed; honour it here.
+                if (closed.get()) {
+                    close();
+                }
+            }
         }
     }
 
@@ -955,7 +970,8 @@ final class RetryingJwksLoader implements JwksLoader, AutoCloseable {
      * Cancels any pending retry and any pending retirement, and closes every delegate this wrapper
      * holds when it holds resources (the HTTP loader's refresh executor): the current one, a retired
      * one, and the fresh one of a refresh that is still loading. A retry or a refresh already running
-     * when this is called closes the delegate it built itself.
+     * when this is called closes the delegate it built itself. Every delegate's close is attempted even
+     * when an earlier one throws; the first failure is propagated afterwards.
      */
     @Override
     public void close() {
@@ -963,20 +979,43 @@ final class RetryingJwksLoader implements JwksLoader, AutoCloseable {
         cancel(pendingRetry.get());
         cancel(pendingRetirement.get());
         Snapshot current = snapshot.get();
-        closeDelegate(current.delegate());
-        JwksLoader retired = current.retired();
-        if (retired != null) {
-            closeDelegate(retired);
-        }
-        JwksLoader loading = loadingRefresh.getAndSet(null);
-        if (loading != null) {
-            closeDelegate(loading);
-        }
+        closeEach(current.delegate(), current.retired(), loadingRefresh.getAndSet(null));
     }
 
     private static void cancel(@Nullable ScheduledFuture<?> pending) {
         if (pending != null) {
             pending.cancel(false);
+        }
+    }
+
+    /**
+     * Closes every non-{@code null} delegate, attempting each close even when an earlier one throws, so
+     * one delegate that cannot be closed never leaves the others open. The first failure is rethrown
+     * once every close has been attempted, with any later one attached as suppressed.
+     *
+     * @param delegates the delegates to close; {@code null} entries are skipped
+     */
+    private static void closeEach(@Nullable JwksLoader... delegates) {
+        @Nullable RuntimeException first = null;
+        for (@Nullable JwksLoader delegate : delegates) {
+            if (delegate == null) {
+                continue;
+            }
+            // A library close may fail with any runtime exception, and every delegate must still be
+            // attempted — so the catch is deliberately broad; the failure is rethrown below.
+            // cui-rewrite:disable InvalidExceptionUsageRecipe
+            try {
+                closeDelegate(delegate);
+            } catch (RuntimeException failure) {
+                if (first == null) {
+                    first = failure;
+                } else {
+                    first.addSuppressed(failure);
+                }
+            }
+        }
+        if (first != null) {
+            throw first;
         }
     }
 

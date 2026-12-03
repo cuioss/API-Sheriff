@@ -37,8 +37,10 @@ import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.events.GatewayException;
 import de.cuioss.sheriff.gateway.testsupport.SheriffDebugCapture;
 import de.cuioss.sheriff.token.client.flow.FlowContext;
+import de.cuioss.sheriff.token.client.flow.StepUpChallengeParser.StepUpChallenge;
 import de.cuioss.test.juli.TestLogLevel;
 import de.cuioss.test.juli.junit5.EnableTestLogger;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -527,7 +529,8 @@ class PendingAuthorizationStoreTest {
         private static final int BELOW_HALF_SHARE = PER_SOURCE / 2 - 1;
 
         private List<LogRecord> evictionWarnings() {
-            String identifier = BffLogMessages.WARN.PENDING_AUTHORIZATION_OWN_OLDEST_EVICTED.resolveIdentifierString();
+            // The number is written out so that renumbering the record turns these assertions red.
+            String identifier = "ApiSheriff-154";
             return SheriffDebugCapture.capturedRecords().stream()
                     .filter(captured -> Level.WARNING.equals(captured.getLevel()))
                     .filter(captured -> SheriffDebugCapture.rendered(captured).contains(identifier))
@@ -828,7 +831,7 @@ class PendingAuthorizationStoreTest {
                     SOURCE_B, T0);
             PendingAuthorizationRecord widening = PendingAuthorizationRecord.createWidening(flow(), "/orders",
                     REQUESTED_SCOPES, new Widening("user-sub-1", Widening.Attempt.SILENT, Widening.Landing.OPENER,
-                            Widening.Purpose.SCOPE),
+                            Widening.Purpose.SCOPE, null),
                     SOURCE_C, T0);
 
             String rendered = login.toString();
@@ -860,18 +863,25 @@ class PendingAuthorizationStoreTest {
     class WideningRecord {
 
         private static final String SUBJECT = "user-sub-1";
+        /** The {@code acr_values} / {@code max_age} an RFC 9470 step-up record carries. */
+        private static final StepUpChallenge DEMAND = new StepUpChallenge("urn:example:gold", 300);
 
         private static Widening widening(Widening.Attempt attempt) {
-            return new Widening(SUBJECT, attempt, Widening.Landing.NAVIGATION, Widening.Purpose.SCOPE);
+            return new Widening(SUBJECT, attempt, Widening.Landing.NAVIGATION, Widening.Purpose.SCOPE, null);
+        }
+
+        /** The demand a widening of {@code purpose} carries: the step-up's, or none for a scope widening. */
+        private static @Nullable StepUpChallenge demandFor(Widening.Purpose purpose) {
+            return purpose == Widening.Purpose.AUTHENTICATION ? DEMAND : null;
         }
 
         @ParameterizedTest(name = "landing {0}, purpose {1} round-trips through the store")
         @CsvSource({"NAVIGATION, SCOPE", "OPENER, SCOPE", "OPENER, AUTHENTICATION"})
-        @DisplayName("Should round-trip a widening record through the store with its subject, attempt, landing and purpose")
+        @DisplayName("Should round-trip a widening record through the store with its subject, attempt, landing, purpose and demand")
         void shouldRoundTripWideningRecord(Widening.Landing landing, Widening.Purpose purpose) {
             InMemoryPendingAuthorizationStore store = newStore(4);
             FlowContext flow = flow();
-            Widening marker = new Widening(SUBJECT, Widening.Attempt.SILENT, landing, purpose);
+            Widening marker = new Widening(SUBJECT, Widening.Attempt.SILENT, landing, purpose, demandFor(purpose));
             PendingAuthorizationRecord stored = PendingAuthorizationRecord.createWidening(flow, "/orders",
                     REQUESTED_SCOPES, marker, SOURCE_C, T0);
             store.store(stored, T0);
@@ -908,19 +918,40 @@ class PendingAuthorizationStoreTest {
             Widening complete = widening(Widening.Attempt.SILENT);
 
             assertThrows(NullPointerException.class, () -> new Widening(null, Widening.Attempt.SILENT,
-                    Widening.Landing.NAVIGATION, Widening.Purpose.SCOPE));
+                    Widening.Landing.NAVIGATION, Widening.Purpose.SCOPE, null));
             assertThrows(NullPointerException.class,
-                    () -> new Widening(SUBJECT, null, Widening.Landing.NAVIGATION, Widening.Purpose.SCOPE));
+                    () -> new Widening(SUBJECT, null, Widening.Landing.NAVIGATION, Widening.Purpose.SCOPE, null));
             assertThrows(NullPointerException.class,
-                    () -> new Widening(SUBJECT, Widening.Attempt.SILENT, null, Widening.Purpose.SCOPE));
+                    () -> new Widening(SUBJECT, Widening.Attempt.SILENT, null, Widening.Purpose.SCOPE, null));
             assertThrows(NullPointerException.class,
-                    () -> new Widening(SUBJECT, Widening.Attempt.SILENT, Widening.Landing.NAVIGATION, null));
+                    () -> new Widening(SUBJECT, Widening.Attempt.SILENT, Widening.Landing.NAVIGATION, null, null));
             assertThrows(NullPointerException.class, () -> PendingAuthorizationRecord.createWidening(flow,
                     "/orders", REQUESTED_SCOPES, null, SOURCE_A, T0));
             assertThrows(NullPointerException.class, () -> PendingAuthorizationRecord.createWidening(flow,
                     "/orders", null, complete, SOURCE_A, T0));
             assertThrows(NullPointerException.class, () -> PendingAuthorizationRecord.createWidening(flow,
                     "/orders", REQUESTED_SCOPES, complete, null, T0));
+        }
+
+        @Test
+        @DisplayName("Should reject a step-up without a demand and a scope widening with one")
+        void shouldRejectADemandThatDoesNotMatchThePurpose() {
+            assertThrows(IllegalArgumentException.class, () -> new Widening(SUBJECT, Widening.Attempt.INTERACTIVE,
+                            Widening.Landing.OPENER, Widening.Purpose.AUTHENTICATION, null),
+                    "a step-up without a demand would merge its result unverified");
+            assertThrows(IllegalArgumentException.class, () -> new Widening(SUBJECT, Widening.Attempt.SILENT,
+                            Widening.Landing.NAVIGATION, Widening.Purpose.SCOPE, DEMAND),
+                    "a scope widening demands no authentication");
+        }
+
+        @Test
+        @DisplayName("Should carry every component but the attempt over to another attempt")
+        void shouldCarryEverythingButTheAttempt() {
+            Widening silent = new Widening(SUBJECT, Widening.Attempt.SILENT, Widening.Landing.OPENER,
+                    Widening.Purpose.AUTHENTICATION, DEMAND);
+
+            assertEquals(new Widening(SUBJECT, Widening.Attempt.INTERACTIVE, Widening.Landing.OPENER,
+                    Widening.Purpose.AUTHENTICATION, DEMAND), silent.withAttempt(Widening.Attempt.INTERACTIVE));
         }
 
         @Test
@@ -931,7 +962,7 @@ class PendingAuthorizationStoreTest {
             });
             PendingAuthorizationRecord stepUp = PendingAuthorizationRecord.createWidening(flow(), "/",
                     REQUESTED_SCOPES, new Widening(SUBJECT, Widening.Attempt.INTERACTIVE, Widening.Landing.OPENER,
-                            Widening.Purpose.AUTHENTICATION),
+                            Widening.Purpose.AUTHENTICATION, DEMAND),
                     SOURCE_A, T0);
             store.store(stepUp, T0);
             for (int i = 1; i < cap; i++) {

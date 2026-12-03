@@ -33,6 +33,7 @@ import de.cuioss.sheriff.gateway.bff.session.InMemorySessionStore;
 import de.cuioss.sheriff.gateway.bff.session.ServerSessionBinding;
 import de.cuioss.sheriff.gateway.bff.session.SessionCookieCodec;
 import de.cuioss.sheriff.gateway.bff.session.SessionRecord;
+import de.cuioss.sheriff.gateway.testsupport.ClosingTokenValidators;
 import de.cuioss.sheriff.token.commons.events.SecurityEventCounter;
 import de.cuioss.sheriff.token.validation.TokenType;
 import de.cuioss.sheriff.token.validation.TokenValidator;
@@ -44,6 +45,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 /**
  * Tests for {@link UserInfoEndpoint}: the session/user-info reserved endpoint. The security-relevant
@@ -58,6 +60,13 @@ import org.junit.jupiter.api.Test;
  * {@link ClaimSource} lambda — no container, no live IdP, no test double framework.
  */
 class UserInfoEndpointTest {
+
+    /**
+     * Closes {@link #RAW_CLAIMS_VALIDATOR} once the class is over. Declared first, because that field's
+     * static initializer registers with it.
+     */
+    @RegisterExtension
+    static final ClosingTokenValidators VALIDATORS = new ClosingTokenValidators();
 
     private static final Instant T0 = Instant.parse("2026-07-23T10:00:00Z");
     private static final Duration TTL = Duration.ofHours(8);
@@ -76,10 +85,10 @@ class UserInfoEndpointTest {
      * the {@link ClaimSource} to. The view reads only the token's payload, so any configured issuer
      * serves.
      */
-    private static final TokenValidator RAW_CLAIMS_VALIDATOR = TokenValidator.builder()
+    private static final TokenValidator RAW_CLAIMS_VALIDATOR = VALIDATORS.register(TokenValidator.builder()
             .issuerConfig(new TestTokenHolder(TokenType.ID_TOKEN,
                     ClaimControlParameter.defaultForTokenType(TokenType.ID_TOKEN)).getIssuerConfig())
-            .build();
+            .build());
 
     private InMemorySessionStore sessionStore;
     private SessionCookieCodec sessionCodec;

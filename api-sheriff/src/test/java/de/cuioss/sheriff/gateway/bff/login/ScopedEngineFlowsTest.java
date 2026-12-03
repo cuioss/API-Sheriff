@@ -42,6 +42,7 @@ import de.cuioss.sheriff.gateway.bff.BffLogMessages;
 import de.cuioss.sheriff.gateway.bff.client.TestSigningKeys;
 import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.events.GatewayException;
+import de.cuioss.sheriff.gateway.testsupport.ClosingTokenValidators;
 import de.cuioss.sheriff.gateway.testsupport.SheriffDebugCapture;
 import de.cuioss.sheriff.token.client.auth.ClientAuthentication;
 import de.cuioss.sheriff.token.client.auth.ClientSecretBasicAuth;
@@ -82,6 +83,7 @@ import okio.ByteString;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -307,8 +309,15 @@ class ScopedEngineFlowsTest {
         }
     }
 
-    private final TokenValidator tokenValidator = TokenValidator.builder()
-            .issuerConfig(TestTokenGenerators.accessTokens().next().getIssuerConfig()).build();
+    /**
+     * Closes the fixture's validator once the test is over. Declared ahead of the validator, because the
+     * field initializer below registers with it.
+     */
+    @RegisterExtension
+    final ClosingTokenValidators validators = new ClosingTokenValidators();
+
+    private final TokenValidator tokenValidator = validators.register(TokenValidator.builder()
+            .issuerConfig(TestTokenGenerators.accessTokens().next().getIssuerConfig()).build());
     private final ClientAuthentication clientAuthentication = new ClientSecretBasicAuth(CLIENT_ID, CLIENT_SECRET);
     /** The proof key every flow of one fixture shares; its thumbprint is what each proof must name. */
     private final DpopProofGenerator proofGenerator = new DpopProofGenerator(TestSigningKeys.ecKeyPair(), "ES256");

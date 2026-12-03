@@ -17,13 +17,11 @@ package de.cuioss.sheriff.gateway.quarkus;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import java.lang.annotation.Annotation;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.InstantSource;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -58,7 +56,6 @@ import de.cuioss.sheriff.token.client.discovery.DiscoveryCacheStatus.State;
 import io.micrometer.core.instrument.Tag;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.enterprise.inject.Instance;
-import jakarta.enterprise.util.TypeLiteral;
 import org.eclipse.microprofile.health.HealthCheckResponse;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.DisplayName;
@@ -1191,97 +1188,6 @@ class SheriffMetricsTest {
                     .tokenValidation(tokenValidation)
                     .oidc(oidc)
                     .build();
-        }
-    }
-
-    /**
-     * Minimal {@link Instance} test double: {@link #get()} either returns the supplied value or throws
-     * the supplied failure, exercising the readiness UP / DOWN branches without a CDI container. Only
-     * {@code get()} is consumed by {@link GatewayReadinessCheck}; the remaining contract methods are
-     * unsupported.
-     *
-     * @param <T> the resolved bean type
-     */
-    private static final class FakeInstance<T> implements Instance<T> {
-
-        private final @Nullable T value;
-        private final @Nullable RuntimeException failure;
-
-        private FakeInstance(@Nullable T value, @Nullable RuntimeException failure) {
-            this.value = value;
-            this.failure = failure;
-        }
-
-        /** @return an instance whose resolution succeeds with {@code value} */
-        static <T> FakeInstance<T> resolving(@Nullable T value) {
-            return new FakeInstance<>(value, null);
-        }
-
-        /** @return an instance whose resolution throws {@code failure} */
-        static <T> FakeInstance<T> failing(RuntimeException failure) {
-            return new FakeInstance<>(null, failure);
-        }
-
-        /**
-         * @return an instance the probe must never resolve: its failure is neither a
-         *         {@link GatewayException} nor a {@code CreationException}, so the probe does not catch
-         *         it and a resolution fails the calling test outright
-         */
-        static <T> FakeInstance<T> mustNotResolve() {
-            return new FakeInstance<>(null, new IllegalStateException("this instance must not be resolved"));
-        }
-
-        @Override
-        public T get() {
-            if (failure != null) {
-                throw failure;
-            }
-            return value;
-        }
-
-        @Override
-        public Iterator<T> iterator() {
-            throw new UnsupportedOperationException();
-        }
-
-        @Override
-        public Instance<T> select(Annotation... qualifiers) {
-            throw new UnsupportedOperationException();
-        }
-
-        @Override
-        public <U extends T> Instance<U> select(Class<U> subtype, Annotation... qualifiers) {
-            throw new UnsupportedOperationException();
-        }
-
-        @Override
-        public <U extends T> Instance<U> select(TypeLiteral<U> subtype, Annotation... qualifiers) {
-            throw new UnsupportedOperationException();
-        }
-
-        @Override
-        public boolean isUnsatisfied() {
-            return false;
-        }
-
-        @Override
-        public boolean isAmbiguous() {
-            return false;
-        }
-
-        @Override
-        public void destroy(T instance) {
-            // no-op
-        }
-
-        @Override
-        public Handle<T> getHandle() {
-            throw new UnsupportedOperationException();
-        }
-
-        @Override
-        public Iterable<? extends Handle<T>> handles() {
-            throw new UnsupportedOperationException();
         }
     }
 }

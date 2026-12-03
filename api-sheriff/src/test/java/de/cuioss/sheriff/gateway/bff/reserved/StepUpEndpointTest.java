@@ -17,16 +17,24 @@ package de.cuioss.sheriff.gateway.bff.reserved;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.net.URI;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
+import de.cuioss.sheriff.gateway.bff.challenge.UpstreamChallenge;
+import de.cuioss.sheriff.gateway.bff.challenge.UpstreamDecision;
+import de.cuioss.sheriff.gateway.bff.challenge.UpstreamStepUp;
 import de.cuioss.sheriff.gateway.bff.csrf.CsrfDefence;
 import de.cuioss.sheriff.gateway.bff.login.ReturnTargetScopes;
 import de.cuioss.sheriff.gateway.bff.login.SessionWidening;
@@ -183,9 +191,14 @@ class StepUpEndpointTest {
         return sessionBinding.resolve(cookie, T0).orElseThrow();
     }
 
-    /** A route table with one {@code require: session} route under {@code /dashboard}. */
+    /** A route table with the one {@linkplain #dashboardRoute() dashboard route}. */
     private static ReturnTargetScopes returnTargetScopes() {
-        Route dashboard = Route.builder()
+        return new ReturnTargetScopes(new RouteTable(List.of(dashboardRoute())), GATEWAY_ORIGIN, OIDC_SCOPES);
+    }
+
+    /** The {@code require: session} route under {@code /dashboard}. */
+    private static Route dashboardRoute() {
+        return Route.builder()
                 .id("dashboard")
                 .match(MatchConfig.builder().pathPrefix("/dashboard").build())
                 .effectiveAuth(AuthConfig.builder().require(Require.SESSION).build())
@@ -193,7 +206,6 @@ class StepUpEndpointTest {
                 .upstream(new ResolvedUpstream("https", "dashboard.example", 443, ""))
                 .neededScopes(DASHBOARD_SCOPES)
                 .build();
-        return new ReturnTargetScopes(new RouteTable(List.of(dashboard)), GATEWAY_ORIGIN, OIDC_SCOPES);
     }
 
     /**
@@ -710,8 +722,13 @@ class StepUpEndpointTest {
                             stepUpInitiations.getFirst().getMaxAge().map(String::valueOf)),
                     () -> assertTrue(seamCalls.isEmpty(), "an authentication context is never a scope widening"),
                     () -> assertEquals(new Widening(sub, Widening.Attempt.INTERACTIVE, Widening.Landing.OPENER,
-                                    Widening.Purpose.AUTHENTICATION), pending.widening(),
-                            "the callback merges into the live session and answers the completion page"));
+                                    Widening.Purpose.AUTHENTICATION, stepUpInitiations.getFirst()), pending.widening(),
+                            "the callback merges into the live session and answers the completion page"),
+                    () -> assertEquals(Optional.of("urn:example:gold"),
+                            pending.widening().stepUpDemand().getAcrValues(),
+                            "the demanded acr_values are recorded for the callback's result check"),
+                    () -> assertEquals(Optional.of(300), pending.widening().stepUpDemand().getMaxAge(),
+                            "the demanded max_age is recorded for the callback's result check"));
         }
 
         @Test
@@ -760,6 +777,113 @@ class StepUpEndpointTest {
                     () -> assertFalse(text.contains("300"), text),
                     () -> assertTrue(trigger.isPresent()),
                     () -> assertFalse(UpstreamTrigger.ABSENT.isPresent(), "no parameter, the route trigger"));
+        }
+    }
+
+    /**
+     * The round trip from the upstream-signalled step-up leg to this endpoint: the {@code step_up_url} the leg
+     * answers an upstream's RFC 9470 challenge with is opened by the application in a popup or a hidden
+     * iframe, which waits for the completion page to report the outcome by {@code postMessage}. The URL is
+     * read here as the edge reads it — each parameter's first value — so the case shows which trigger it
+     * reaches. The session already satisfies every challenge, so the trigger answers the completion page
+     * directly rather than after an identity-provider round trip.
+     */
+    @Nested
+    @DisplayName("A step_up_url the upstream-signalled leg emits")
+    class EmittedStepUpUrl {
+
+        /** The configured {@code oidc.step_up.path} the leg builds its {@code step_up_url} on. */
+        private static final String STEP_UP_PATH = "/auth/step-up";
+
+        @ParameterizedTest(name = "{0}")
+        @ValueSource(strings = {
+                "Bearer error=\"insufficient_user_authentication\", acr_values=\"urn:example:gold\"",
+                "Bearer error=\"insufficient_user_authentication\", max_age=300",
+                "Bearer error=\"insufficient_user_authentication\", acr_values=\"urn:example:gold urn:example:silver\", max_age=300"})
+        @DisplayName("Should reach the upstream-signalled trigger and land on the completion page")
+        void shouldLandOnTheCompletionPage(String challengeHeader) {
+            String cookie = liveSessionCookie(OIDC_SCOPES);
+            alreadySatisfied = true;
+            UpstreamDecision.Answer answer = assertInstanceOf(UpstreamDecision.Answer.class, decide(challengeHeader),
+                    "an RFC 9470 challenge naming a parameter is answered with the browser leg");
+            String stepUpUrl = String.valueOf(answer.problem().getProblemExtensions()
+                    .get(UpstreamStepUp.STEP_UP_URL_MEMBER));
+            UpstreamTrigger trigger = triggerOf(stepUpUrl);
+
+            StepUpOutcome outcome = endpoint.handleUpstream(trigger, null, IFRAME_NAVIGATION, cookie, QUOTA_KEY, T0);
+
+            assertAll("the popup lands on the completion page and receives its postMessage",
+                    () -> assertTrue(trigger.isPresent(),
+                            "the URL carries a parameter of the upstream-signalled trigger: " + stepUpUrl),
+                    () -> assertEquals(200, outcome.status(), "the completion page, never a redirect"),
+                    () -> assertNotNull(outcome.html()),
+                    () -> assertTrue(outcome.html().contains("\"outcome\": \"completed\""), outcome.html()),
+                    () -> assertTrue(outcome.html().contains("postMessage"),
+                            "the page reports the outcome to the application that opened it"));
+        }
+
+        /**
+         * A challenge naming neither {@code acr_values} nor {@code max_age} would yield the step-up path with
+         * an empty query. That carries no parameter of the upstream-signalled trigger, so the endpoint would
+         * serve it as the route trigger: a redirect to the default return URL, which never reaches the
+         * completion page and leaves the application's popup without its {@code postMessage}. The leg never
+         * builds that URL, since such a challenge is no challenge to it and is relayed.
+         */
+        @Test
+        @DisplayName("Should never be the bare path: an RFC 9470 challenge naming no parameter is relayed")
+        void shouldNeverBeTheBarePath() {
+            String cookie = liveSessionCookie(OIDC_SCOPES);
+            alreadySatisfied = true;
+
+            UpstreamDecision bare = decide("Bearer error=\"insufficient_user_authentication\"");
+
+            StepUpOutcome routeTrigger = endpoint.handle(null, cookie, QUOTA_KEY, T0);
+            assertAll("no URL that would land on the route trigger",
+                    () -> assertInstanceOf(UpstreamDecision.Relay.class, bare,
+                            "the bare challenge is relayed, so no step_up_url is built for it"),
+                    () -> assertFalse(triggerOf(STEP_UP_PATH + "?").isPresent(),
+                            "the bare path with an empty query is the route trigger's"),
+                    () -> assertTrue(routeTrigger.isRedirect(),
+                            "the route trigger redirects instead of answering the completion page"),
+                    () -> assertNull(routeTrigger.html(), "no completion page, so no postMessage"));
+        }
+
+        /**
+         * What the upstream-signalled leg decides for an upstream {@code 401} carrying {@code challengeHeader},
+         * read as the edge reads it, for a request relayed without a bearer, which goes to the browser leg
+         * directly.
+         */
+        private UpstreamDecision decide(String challengeHeader) {
+            UpstreamChallenge challenge = UpstreamChallenge.parse(
+                    UpstreamChallenge.InsufficientUserAuthentication.STATUS, List.of(challengeHeader));
+            UpstreamStepUp leg = new UpstreamStepUp(sessionBinding,
+                    (live, cookie, requested, now) -> fail("an RFC 9470 challenge is never answered by a refresh"),
+                    (live, demanded, now) -> Optional.empty(), STEP_UP_PATH, Clock.fixed(T0, ZoneOffset.UTC));
+            return leg.decide(dashboardRoute(), challenge, null, null, true);
+        }
+
+        /**
+         * The trigger the edge hands the endpoint for {@code stepUpUrl}: the first value of each of the
+         * trigger's parameters, decoded, and each absent when the query does not name it.
+         */
+        private static UpstreamTrigger triggerOf(String stepUpUrl) {
+            Map<String, String> firstValues = new LinkedHashMap<>();
+            String query = URI.create(stepUpUrl).getRawQuery();
+            if (query != null) {
+                for (String parameter : query.split("&")) {
+                    String[] nameAndValue = parameter.split("=", 2);
+                    if (!nameAndValue[0].isEmpty()) {
+                        firstValues.putIfAbsent(decoded(nameAndValue[0]),
+                                nameAndValue.length == 2 ? decoded(nameAndValue[1]) : "");
+                    }
+                }
+            }
+            return new UpstreamTrigger(firstValues.get("scope"), firstValues.get("acr_values"),
+                    firstValues.get("max_age"));
+        }
+
+        private static String decoded(String encoded) {
+            return URLDecoder.decode(encoded, StandardCharsets.UTF_8);
         }
     }
 }
