@@ -26,6 +26,8 @@ import de.cuioss.test.generator.Generators;
 import de.cuioss.test.generator.junit.EnableGeneratorController;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.QuarkusTestProfile;
+import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -38,12 +40,18 @@ import org.junit.jupiter.api.Test;
  * category (ADR-0088).
  * <p>
  * The matched control is {@code AccessLogRedactionTest}: the same capture, the same request shape and the
- * same routed path write exactly one line there, where the key is on. The line is written before the
+ * same root path write exactly one line there, where the key is on. The line is written before the
  * client holds the complete response (see {@link AccessLogLines}), so its absence after the response is
- * an observation. The test goes red when the shipped default flips to on, and when the projection stops
- * forcing the switch off.
+ * an observation.
+ * <p>
+ * The test goes red when a boot whose {@code gateway.yaml} declares no {@code access_log} block writes
+ * a line. Two layers keep the log off on such a boot, the shipped
+ * {@code quarkus.http.access-log.enabled} value and the projection's forced switch, and either one alone
+ * is enough, so this test does not tell them apart. {@code ShippedApplicationPropertiesTest} holds the
+ * shipped value and {@code NeutralPolicyConfigSourceTest} the projection.
  */
 @QuarkusTest
+@TestProfile(AccessLogDefaultOffTest.PackagedRootPathProfile.class)
 @EnableGeneratorController
 @DisplayName("Access log off by default — a served request writes no access-log line")
 @Tag("quarkus-fork")
@@ -53,6 +61,19 @@ class AccessLogDefaultOffTest {
     URL httpsUrl;
 
     private AccessLogLines accessLog;
+
+    /**
+     * Pins {@code quarkus.http.root-path} to the literal {@code /} the packaged artifact records. Without
+     * it no access-log line is written even when the log is on, so the absence this test asserts would
+     * prove nothing (see {@code AccessLogRedactionTest.AccessLogOnProfile}).
+     */
+    public static final class PackagedRootPathProfile implements QuarkusTestProfile {
+
+        @Override
+        public Map<String, String> getConfigOverrides() {
+            return Map.of("quarkus.http.root-path", "/");
+        }
+    }
 
     @BeforeEach
     void attachCapture() {

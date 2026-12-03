@@ -976,7 +976,7 @@ link:#_oidc_client_authentication[Client authentication].
   anywhere (blank, relative and `//host` values included) -- the path is matched exactly and
   `step_up_url` appends `?returnUrl=...`, and browsers read `\` as `/` and drop tabs and line breaks.
   A path that is not canonical (a `//`, a dot segment, a `;` or a `%`) and a path another reserved
-  OIDC path claims are refused as well, like every reserved path (ADR-0018).
+  OIDC path claims are refused as well, like every reserved path (ADR-0089).
 
   Without a live session it answers `401` `application/problem+json`, never redirecting. `returnUrl`
   is validated as for a login and falls back to `login.default_return_url`; the target route is
