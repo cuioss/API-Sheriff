@@ -247,8 +247,7 @@ class NeutralPolicyConfigSourceTest {
             NeutralPolicyConfigSource source = new NeutralPolicyConfigSource(configDir);
 
             assertEquals(NeutralPolicyConfigSource.accessLogProjection(true), source.getProperties(),
-                    "ConfigProducer compares the running configuration against accessLogProjection, so the "
-                            + "source must project exactly that map — no more, no less");
+                    "the source must project exactly the derivation for the bound switch — no more, no less");
         }
 
         @Test

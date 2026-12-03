@@ -529,7 +529,8 @@ class PendingAuthorizationStoreTest {
         private static final int BELOW_HALF_SHARE = PER_SOURCE / 2 - 1;
 
         private List<LogRecord> evictionWarnings() {
-            String identifier = BffLogMessages.WARN.PENDING_AUTHORIZATION_OWN_OLDEST_EVICTED.resolveIdentifierString();
+            // The number is written out so that renumbering the record turns these assertions red.
+            String identifier = "ApiSheriff-154";
             return SheriffDebugCapture.capturedRecords().stream()
                     .filter(captured -> Level.WARNING.equals(captured.getLevel()))
                     .filter(captured -> SheriffDebugCapture.rendered(captured).contains(identifier))

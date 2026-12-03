@@ -238,8 +238,10 @@ public final class NeutralPolicyConfigSource implements ConfigSource {
     }
 
     /**
-     * The access-log keys this source projects for a given switch — the one derivation both the
-     * projection and the boot-time parity check in {@code ConfigProducer} compare against.
+     * The access-log keys this source projects for a given switch — the one derivation the source
+     * applies. The boot-time parity check in {@code ConfigProducer} does not call this method: it
+     * compares the running configuration against the bound switch and
+     * {@link #ACCESS_LOG_LINE_PATTERN} directly, so a change to this map does not reach that check.
      *
      * @param enabled whether the bound {@code access_log} block switches the log on
      * @return the projected access-log keys and their values
