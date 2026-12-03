@@ -98,6 +98,27 @@ class EgressTrustProfileResolverTest {
                 () -> "the diagnostic must name the concrete runtime key that binds it, got: " + message);
     }
 
+    /**
+     * CWE-117: the profile name is a free-form configured string, and the unbound branch is reachable
+     * with any name. A line feed in it reaches the refusal escaped — in the subject clause and in the
+     * runtime key alike — and no raw line feed survives.
+     */
+    @Test
+    @DisplayName("an unbound profile name carrying a line feed is escaped in the refusal")
+    void escapesALineFeedInAnUnboundProfileName() {
+        EgressTrustProfileResolver resolver = new EgressTrustProfileResolver(new StubRegistry());
+        String forged = profile + "\nApiSheriff-200 forged";
+        String escaped = profile + "\\u000AApiSheriff-200 forged";
+
+        GatewayException thrown = assertThrows(GatewayException.class, () -> resolver.resolve(forged));
+
+        String message = thrown.getMessage();
+        assertAll("the escaped refusal",
+                () -> assertTrue(message.contains("egress_tls.upstream_tls_profile '" + escaped + "'"), message),
+                () -> assertTrue(message.contains("quarkus.tls." + escaped + ".trust-store"), message),
+                () -> assertEquals(-1, message.indexOf('\n'), "no raw line feed in the refusal"));
+    }
+
     @Test
     @DisplayName("a bound but anchor-free profile fails rather than silently using default trust")
     void anchorFreeProfileFailsFast() {

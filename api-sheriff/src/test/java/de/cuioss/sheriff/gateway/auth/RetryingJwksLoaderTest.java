@@ -259,6 +259,42 @@ class RetryingJwksLoaderTest {
         return loader.initJWKSLoader(new SecurityEventCounter()).get(AWAIT_SECONDS, TimeUnit.SECONDS);
     }
 
+    /**
+     * CWE-117: the issuer name is a free-form configured string, and ApiSheriff-129 fires from boot while
+     * an identity provider is not up. A loader named with a line feed whose first load fails logs that
+     * record with the name escaped, and no record of the loader's own logger carries the raw line feed.
+     */
+    @Test
+    @DisplayName("an issuer name carrying a line feed reaches the retry WARN escaped")
+    void escapesALineFeedInTheIssuerNameOfTheRetryWarning() throws Exception {
+        failuresBeforeSuccess.set(1);
+        RetryingJwksLoader loader = new RetryingJwksLoader("primary\nApiSheriff-200 forged",
+                () -> JwksLoaderFactory.createHttpLoader(httpConfig()), REFRESH_INTERVAL, WINDOW, GRACE,
+                NEVER_WITHIN_TEST, scheduler, now::get, nanos::get);
+
+        try {
+            initialise(loader);
+            String retryWarning = ConfigLogMessages.WARN.JWKS_KEY_SET_RETRY.resolveIdentifierString();
+            awaitLog(TestLogLevel.WARN, retryWarning);
+
+            List<String> retries = warningsContaining(retryWarning);
+            List<String> captured = Arrays.stream(TestLogLevel.values())
+                    .flatMap(level -> TestLoggerFactory.getTestHandler().resolveLogMessages(level).stream())
+                    .filter(logged -> RetryingJwksLoader.class.getName().equals(logged.getLoggerName()))
+                    .map(LogRecord::getMessage)
+                    .toList();
+            assertAll("the retry WARN names the issuer escaped",
+                    () -> assertTrue(retries.stream().anyMatch(message ->
+                            message.contains("primary\\u000AApiSheriff-200 forged")), () -> "got: " + retries),
+                    () -> assertFalse(captured.isEmpty(), "the loader's own records were captured"),
+                    () -> assertTrue(captured.stream().noneMatch(message -> message != null
+                            && message.indexOf('\n') >= 0),
+                            () -> "no record of the loader may carry a raw line feed: " + captured));
+        } finally {
+            loader.close();
+        }
+    }
+
     @Nested
     @DisplayName("first load over HTTP")
     class HttpFirstLoad {

@@ -117,6 +117,68 @@ class JwksTrustProfileResolverTest {
                         () -> "the diagnostic must name the issuer that declared the profile, got: " + message));
     }
 
+    /**
+     * CWE-117: the profile name is a free-form configured string, and the unbound branch is reachable
+     * with any name. Both entry points escape it in the refusal — the subject clause and the runtime key
+     * alike — so a line feed in it cannot forge the boot log line the refusal is written to.
+     */
+    @Nested
+    @DisplayName("escaped refusals — an unbound profile name carrying a line feed")
+    class EscapedRefusals {
+
+        private static final String FORGED_PROFILE = "pinned\nApiSheriff-200 forged";
+        private static final String ESCAPED_PROFILE = "pinned\\u000AApiSheriff-200 forged";
+
+        @Test
+        @DisplayName("resolve escapes the profile name in the subject and in the runtime key")
+        void resolveEscapesTheProfileName() {
+            JwksTrustProfileResolver resolver = new JwksTrustProfileResolver(TestTlsConfigurationRegistry.empty());
+
+            GatewayException thrown = assertThrows(GatewayException.class,
+                    () -> resolver.resolve(ISSUER, FORGED_PROFILE));
+
+            String message = thrown.getMessage();
+            assertAll("the escaped refusal",
+                    () -> assertTrue(message.contains("jwks.tls_profile '" + ESCAPED_PROFILE + "'"), message),
+                    () -> assertTrue(message.contains("quarkus.tls." + ESCAPED_PROFILE + ".trust-store"), message),
+                    () -> assertEquals(-1, message.indexOf('\n'), "no raw line feed in the refusal"));
+        }
+
+        @Test
+        @DisplayName("resolveEgressProfile escapes the profile name in the subject and in the runtime key")
+        void resolveEgressProfileEscapesTheProfileName() {
+            JwksTrustProfileResolver resolver = new JwksTrustProfileResolver(TestTlsConfigurationRegistry.empty());
+
+            GatewayException thrown = assertThrows(GatewayException.class,
+                    () -> resolver.resolveEgressProfile("egress_tls.oidc_tls_profile", FORGED_PROFILE));
+
+            String message = thrown.getMessage();
+            assertAll("the escaped refusal",
+                    () -> assertTrue(message.contains("egress_tls.oidc_tls_profile names '" + ESCAPED_PROFILE + "'"),
+                            message),
+                    () -> assertTrue(message.contains("quarkus.tls." + ESCAPED_PROFILE + ".trust-store"), message),
+                    () -> assertEquals(-1, message.indexOf('\n'), "no raw line feed in the refusal"));
+        }
+
+        @Test
+        @DisplayName("resolve escapes an issuer name carrying a line feed")
+        void resolveEscapesTheIssuerName() {
+            IssuerConfig forgedIssuer = IssuerConfig.builder()
+                    .name("corporate\nApiSheriff-201 forged")
+                    .issuer("https://idp.corp.internal/realms/main")
+                    .build();
+            JwksTrustProfileResolver resolver = new JwksTrustProfileResolver(TestTlsConfigurationRegistry.empty());
+
+            GatewayException thrown = assertThrows(GatewayException.class,
+                    () -> resolver.resolve(forgedIssuer, PROFILE));
+
+            assertAll("the escaped refusal",
+                    () -> assertTrue(thrown.getMessage().contains("Issuer 'corporate\\u000AApiSheriff-201 forged'"),
+                            thrown.getMessage()),
+                    () -> assertEquals(-1, thrown.getMessage().indexOf('\n'), "no raw line feed in the refusal"));
+        }
+    }
+
     @Test
     @DisplayName("a bound but anchor-free profile fails rather than silently using default trust")
     void trustMaterialFreeProfileFailsFast() {

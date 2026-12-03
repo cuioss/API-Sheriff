@@ -17,6 +17,7 @@ package de.cuioss.sheriff.gateway.tls;
 
 import java.util.Objects;
 
+import de.cuioss.sheriff.gateway.config.validation.rule.RuleSupport;
 import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.events.GatewayException;
 import io.quarkus.tls.TlsConfiguration;
@@ -45,9 +46,16 @@ public class TrustAllProfileGuard {
     /**
      * Refuses a trust profile that sets {@code trust-all}.
      *
+     * <p>
+     * The refusal is written to the boot log, and both the subject and the profile name carry configured
+     * free-form text, so each is escaped here (CWE-117): the subject through
+     * {@link RuleSupport#renderForLog}, uncapped so a long clause is never cut and a subject the caller
+     * already escaped passes unchanged, the profile name through {@link RuleSupport#renderForMessage}.
+     * The consequence is the caller's fixed text.
+     *
      * @param configuration the runtime's configuration of the named profile
      * @param subject       the leading clause of the refusal, naming who declared which profile
-     * @param tlsProfile    the logical profile name, named in the runtime keys the refusal points at
+     * @param tlsProfile    the logical profile name, raw, named in the runtime keys the refusal points at
      * @param consequence   the leg's own statement of what a {@code trust-all} profile would expose
      * @throws GatewayException with {@link EventType#CONFIG_INVALID} when the profile sets {@code trust-all}
      */
@@ -55,9 +63,11 @@ public class TrustAllProfileGuard {
             String consequence) {
         Objects.requireNonNull(configuration, "configuration");
         if (configuration.isTrustAll()) {
+            String shownProfile = RuleSupport.renderForMessage(tlsProfile);
             throw new GatewayException(EventType.CONFIG_INVALID,
-                    subject + " but that profile sets quarkus.tls." + tlsProfile + ".trust-all — " + consequence
-                            + "; bind the profile to real anchors via quarkus.tls." + tlsProfile + ".trust-store.*");
+                    RuleSupport.renderForLog(subject) + " but that profile sets quarkus.tls." + shownProfile
+                            + ".trust-all — " + consequence + "; bind the profile to real anchors via quarkus.tls."
+                            + shownProfile + ".trust-store.*");
         }
     }
 }

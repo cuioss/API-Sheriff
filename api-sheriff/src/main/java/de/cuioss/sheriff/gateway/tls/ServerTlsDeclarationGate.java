@@ -23,6 +23,7 @@ import java.util.regex.Pattern;
 import de.cuioss.sheriff.gateway.config.DeclaredKeyMaterialKeys;
 import de.cuioss.sheriff.gateway.config.model.GatewayConfig;
 import de.cuioss.sheriff.gateway.config.model.TlsConfig;
+import de.cuioss.sheriff.gateway.config.validation.rule.RuleSupport;
 import io.quarkus.vertx.http.HttpServerOptionsCustomizer;
 import io.vertx.core.http.HttpServerOptions;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -303,7 +304,7 @@ public class ServerTlsDeclarationGate implements HttpServerOptionsCustomizer {
         String bucket = declaredValue(DeclaredKeyMaterialKeys.HTTP_TLS_CONFIGURATION_NAME);
         if (bucket != null) {
             if (declaresKeyMaterialUnder(namedKeyStorePrefix(bucket))) {
-                return "the TLS registry bucket '" + bucket + "' selected by "
+                return "the TLS registry bucket '" + RuleSupport.renderForMessage(bucket) + "' selected by "
                         + DeclaredKeyMaterialKeys.HTTP_TLS_CONFIGURATION_NAME;
             }
             return null;
@@ -540,10 +541,14 @@ public class ServerTlsDeclarationGate implements HttpServerOptionsCustomizer {
     }
 
     /**
-     * @param bucket the selected but key-less TLS registry bucket
+     * The bucket name is a deployment-supplied free-form value and the refusal reaches the boot log, so
+     * it is named only through {@link RuleSupport#renderForMessage} (CWE-117).
+     *
+     * @param selectedBucket the selected but key-less TLS registry bucket, raw
      * @return the refusal raised when the selected bucket carries no key material
      */
-    private static String namedBucketWithoutKeyMaterial(String bucket) {
+    private static String namedBucketWithoutKeyMaterial(String selectedBucket) {
+        String bucket = RuleSupport.renderForMessage(selectedBucket);
         return DeclaredKeyMaterialKeys.HTTP_TLS_CONFIGURATION_NAME + " selects the TLS registry "
                 + "bucket '" + bucket + "', but no key material is declared for it: no "
                 + "quarkus.tls." + bucket + ".key-store.* key carrying a certificate or a private "

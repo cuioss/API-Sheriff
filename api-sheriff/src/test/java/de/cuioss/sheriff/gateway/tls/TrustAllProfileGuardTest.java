@@ -82,6 +82,30 @@ class TrustAllProfileGuardTest {
                                 + "consequence and the trust-store remedy, in that order"));
     }
 
+    /**
+     * CWE-117: the subject and the profile name carry configured free-form text, and the refusal is
+     * written to the boot log. A line feed planted in each reaches the message as its six-character
+     * escape, and no raw line feed survives.
+     */
+    @Test
+    @DisplayName("a subject and a profile name carrying a line feed are escaped in the refusal")
+    void escapesALineFeedInTheSubjectAndTheProfileName() {
+        TlsConfiguration configuration = new TrustAllSignal(true);
+        String forgedSubject = subject + "\nApiSheriff-200 forged";
+        String forgedProfile = tlsProfile + "\nApiSheriff-201 forged";
+
+        GatewayException thrown = assertThrows(GatewayException.class,
+                () -> TrustAllProfileGuard.refuseTrustAll(configuration, forgedSubject, forgedProfile, consequence));
+
+        String message = thrown.getMessage();
+        assertAll("the escaped refusal",
+                () -> assertTrue(message.startsWith(subject + "\\u000AApiSheriff-200 forged but that profile sets "
+                        + "quarkus.tls." + tlsProfile + "\\u000AApiSheriff-201 forged.trust-all — "), message),
+                () -> assertTrue(message.endsWith("quarkus.tls." + tlsProfile + "\\u000AApiSheriff-201 forged"
+                        + ".trust-store.*"), message),
+                () -> assertEquals(-1, message.indexOf('\n'), "no raw line feed in the refusal"));
+    }
+
     @Test
     @DisplayName("a missing configuration is rejected rather than read as not trust-all")
     void missingConfigurationIsRejected() {

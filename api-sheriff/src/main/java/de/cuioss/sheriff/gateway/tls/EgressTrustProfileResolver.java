@@ -15,6 +15,7 @@
  */
 package de.cuioss.sheriff.gateway.tls;
 
+import de.cuioss.sheriff.gateway.config.validation.rule.RuleSupport;
 import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.events.GatewayException;
 import io.quarkus.tls.TlsConfiguration;
@@ -59,7 +60,10 @@ import jakarta.inject.Inject;
  * {@code gateway.yaml} and its JSON schema never name the runtime. The startup errors below
  * deliberately do — an operator who names an unbound profile needs to be told exactly which knob to
  * set, not handed an abstraction. Every refusal names the concrete
- * {@code quarkus.tls.<name>.trust-store.*} key.
+ * {@code quarkus.tls.<name>.trust-store.*} key. The name is a free-form configured string, so every
+ * refusal renders it through {@code RuleSupport.renderForMessage} (and the runtime's own load-failure
+ * message through {@code RuleSupport.renderForLog}) before it reaches the boot log (CWE-117); the raw
+ * name stays the registry lookup key.
  *
  * <h2>Failure behaviour</h2>
  *
@@ -121,15 +125,18 @@ public class EgressTrustProfileResolver {
      *                          material, or when its trust material cannot be loaded
      */
     public TrustOptions resolve(String tlsProfile) {
+        // The raw name is the registry lookup key; every refusal names it escaped (CWE-117), because it
+        // is a free-form configured string and the refusal is written to the boot log.
+        String shownProfile = RuleSupport.renderForMessage(tlsProfile);
         TlsConfiguration configuration = registry.get(tlsProfile)
                 .orElseThrow(() -> new GatewayException(EventType.CONFIG_INVALID,
-                        "gateway.yaml names egress_tls.upstream_tls_profile '" + tlsProfile
+                        "gateway.yaml names egress_tls.upstream_tls_profile '" + shownProfile
                                 + "' but no such trust profile is configured — define it via "
-                                + "quarkus.tls." + tlsProfile + ".trust-store.*"));
+                                + "quarkus.tls." + shownProfile + ".trust-store.*"));
         // Checked BEFORE the anchor-free guard below: a trust-all bucket carries trust options, so it
         // would otherwise pass that guard and yield clients accepting any upstream certificate.
         TrustAllProfileGuard.refuseTrustAll(configuration,
-                "gateway.yaml names egress_tls.upstream_tls_profile '" + tlsProfile + "'", tlsProfile,
+                "gateway.yaml names egress_tls.upstream_tls_profile '" + shownProfile + "'", tlsProfile,
                 "every terminated upstream dial would accept any certificate, so a machine on the path to the "
                         + "upstream could impersonate it");
         TrustOptions trustOptions;
@@ -142,8 +149,9 @@ public class EgressTrustProfileResolver {
             // cui-rewrite:disable InvalidExceptionUsageRecipe
         } catch (RuntimeException loadFailure) {
             throw new GatewayException(EventType.CONFIG_INVALID,
-                    "gateway.yaml names egress_tls.upstream_tls_profile '" + tlsProfile
-                            + "' but its trust material could not be loaded: " + loadFailure.getMessage(),
+                    "gateway.yaml names egress_tls.upstream_tls_profile '" + shownProfile
+                            + "' but its trust material could not be loaded: "
+                            + RuleSupport.renderForLog(String.valueOf(loadFailure.getMessage())),
                     loadFailure);
         }
         // The anchor-free guard is phrased on the trust OPTIONS alone, where the JWKS sibling also
@@ -152,10 +160,10 @@ public class EgressTrustProfileResolver {
         // guard exists to refuse, whatever other shape the bucket may hold the material in.
         if (trustOptions == null) {
             throw new GatewayException(EventType.CONFIG_INVALID,
-                    "gateway.yaml names egress_tls.upstream_tls_profile '" + tlsProfile
+                    "gateway.yaml names egress_tls.upstream_tls_profile '" + shownProfile
                             + "' but that profile carries no trust material — the egress clients would "
                             + "verify upstreams against the JVM default trust store instead of the "
-                            + "anchors the name promises; define it via quarkus.tls." + tlsProfile
+                            + "anchors the name promises; define it via quarkus.tls." + shownProfile
                             + ".trust-store.*");
         }
         return trustOptions;

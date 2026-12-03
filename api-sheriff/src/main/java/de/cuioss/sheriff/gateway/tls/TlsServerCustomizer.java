@@ -33,6 +33,7 @@ import javax.net.ssl.SSLParameters;
 
 import de.cuioss.sheriff.gateway.config.model.GatewayConfig;
 import de.cuioss.sheriff.gateway.config.model.TlsConfig;
+import de.cuioss.sheriff.gateway.config.validation.rule.RuleSupport;
 import de.cuioss.tools.logging.CuiLogger;
 import io.quarkus.vertx.http.HttpServerOptionsCustomizer;
 import io.vertx.core.http.HttpServerOptions;
@@ -68,6 +69,10 @@ import jakarta.inject.Inject;
  * The per-protocol negotiable suite sets backing the second check are derived from the platform's own
  * {@link SSLContext}s rather than from a hardcoded suite classification, so they track whatever the
  * running JDK actually offers.
+ * <p>
+ * Each refusal names the offending configured value — the {@code min_version}, the suite entry, the
+ * {@code alpn} identifier — through {@link RuleSupport#renderForMessage}, because the refusal reaches the
+ * boot log and the value is operator-supplied text (CWE-117).
  * <p>
  * This customizer governs the <em>terminated</em> listener only. The SNI front listener
  * ({@link SniFrontListener}) is a raw Vert.x {@code NetServer} that terminates nothing — it splits
@@ -127,7 +132,7 @@ public class TlsServerCustomizer implements HttpServerOptionsCustomizer {
             case "1.3" -> Set.of(TLS_V1_3);
             default -> throw new IllegalStateException(
                     "Refusing to start — unsupported tls.min_version '%s'; expected '1.2' or '1.3'"
-                            .formatted(minVersion));
+                            .formatted(RuleSupport.renderForMessage(minVersion)));
         };
         options.setEnabledSecureTransportProtocols(enabledProtocols);
         LOGGER.debug("Terminated HTTPS listener TLS floor '%s' enables protocols %s", minVersion,
@@ -155,7 +160,7 @@ public class TlsServerCustomizer implements HttpServerOptionsCustomizer {
                 List<String> closest = closestSupported(suite, supported);
                 throw new IllegalStateException(
                         "Refusing to start — unsupported tls.cipher_suites entry '%s'; this JDK supports no such suite%s"
-                                .formatted(suite,
+                                .formatted(RuleSupport.renderForMessage(suite),
                                         closest.isEmpty() ? "" : ", closest supported: " + closest));
             }
         }
@@ -316,7 +321,7 @@ public class TlsServerCustomizer implements HttpServerOptionsCustomizer {
             case "http/1.0" -> HttpVersion.HTTP_1_0;
             default -> throw new IllegalStateException(
                     "Refusing to start — unsupported tls.alpn protocol '%s'; expected 'h2', 'http/1.1' or 'http/1.0'"
-                            .formatted(alpnProtocol));
+                            .formatted(RuleSupport.renderForMessage(alpnProtocol)));
         };
     }
 }

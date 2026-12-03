@@ -457,7 +457,8 @@ class ConfigProducerTest {
      * The CWE-117 escaping of the {@code CONFIG_LOADED} record: {@code metadata.config_version} is a
      * free-form string the schema constrains by type only, so a line feed in it would otherwise forge a
      * second boot log line. A YAML double-quoted {@code \n} is a real line feed in the bound value; the
-     * record carries its {@code \u000A} escape instead, and the bound value itself stays as written.
+     * record carries its six-character {@code \}{@code u000A} escape instead, and the bound value itself
+     * stays as written.
      */
     @Test
     void shouldEscapeALineFeedInTheConfigVersionOfTheLoadedRecord() throws Exception {

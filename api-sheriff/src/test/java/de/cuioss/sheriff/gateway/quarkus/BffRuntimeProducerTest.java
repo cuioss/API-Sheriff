@@ -6112,6 +6112,108 @@ class BffRuntimeProducerTest {
     }
 
     /**
+     * CWE-117: every configured free-form value a boot record or a {@code CONFIG_INVALID} refusal of the
+     * producer echoes reaches it escaped. Each case plants a control or format character in exactly one
+     * value — the {@code egress_tls.oidc_tls_profile} name, the {@code on_failure} spelling, the
+     * {@code redirect_uri} — and asserts the six-character escape and the absence of the raw character.
+     */
+    @Nested
+    @EnableTestLogger
+    @DisplayName("Escaped echoes — a configured value cannot forge a boot log line")
+    class EscapedEchoes {
+
+        private static final String FORGED_PROFILE = "pinned\nApiSheriff-200 forged";
+        private static final String ESCAPED_PROFILE = "pinned\\u000AApiSheriff-200 forged";
+
+        private BffRuntimeProducer producerWith(EgressTlsConfig egressTls, Vertx vertx) {
+            GatewayConfig gateway = GatewayConfig.builder()
+                    .version(1)
+                    .oidc(serverModeOidc())
+                    .egressTls(egressTls)
+                    .build();
+            return new BffRuntimeProducer(gateway, new RouteTable(List.of()), new SingletonInstance<>(TOKEN_VALIDATOR),
+                    new JwksTrustProfileResolver(TestTlsConfigurationRegistry.empty()), REVOCATION_EXECUTOR,
+                    new GatewayJson(new ObjectMapper()), vertx, new SheriffMetrics(new SimpleMeterRegistry()));
+        }
+
+        @Test
+        @DisplayName("ApiSheriff-126 names an oidc_tls_profile carrying a line feed escaped")
+        void escapesTheProfileNameOfTheTrustProfileWarning() {
+            Vertx vertx = Vertx.vertx();
+            try {
+                BffRuntimeProducer producer = producerWith(new EgressTlsConfig(true, true, null, true, FORGED_PROFILE),
+                        vertx);
+
+                producer.reportBackChannelPosture(serverModeOidc());
+
+                String identifier = ConfigLogMessages.WARN.OIDC_TRUST_PROFILE_IN_EFFECT.resolveIdentifierString();
+                List<String> warnings = TestLoggerFactory.getTestHandler().resolveLogMessages(TestLogLevel.WARN)
+                        .stream().map(LogRecord::getMessage)
+                        .filter(message -> message != null && message.startsWith(identifier))
+                        .toList();
+                assertAll("the escaped ApiSheriff-126",
+                        () -> assertEquals(1, warnings.size(), () -> "exactly one trust-profile WARN: " + warnings),
+                        () -> assertTrue(warnings.getFirst().contains(ESCAPED_PROFILE), warnings.getFirst()),
+                        () -> assertEquals(-1, warnings.getFirst().indexOf('\n'), "no raw line feed in the WARN"));
+            } finally {
+                vertx.close();
+            }
+        }
+
+        @Test
+        @DisplayName("the hostname / trust-profile collision refusal names the profile escaped")
+        void escapesTheProfileNameOfTheCollisionRefusal() {
+            Vertx vertx = Vertx.vertx();
+            try {
+                BffRuntimeProducer producer = producerWith(new EgressTlsConfig(true, true, null, false, FORGED_PROFILE),
+                        vertx);
+
+                GatewayException refused = assertThrows(GatewayException.class,
+                        () -> producer.reportBackChannelPosture(serverModeOidc()));
+
+                assertAll("the escaped collision refusal",
+                        () -> assertEquals(EventType.CONFIG_INVALID, refused.getEventType()),
+                        () -> assertTrue(refused.getMessage().contains(
+                                "egress_tls.oidc_tls_profile '" + ESCAPED_PROFILE + "'"), refused.getMessage()),
+                        () -> assertEquals(-1, refused.getMessage().indexOf('\n'), "no raw line feed in the refusal"));
+            } finally {
+                vertx.close();
+            }
+        }
+
+        @Test
+        @DisplayName("the on_failure refusal names an unrecognised spelling carrying a line feed escaped")
+        void escapesTheUnrecognisedOnFailureSpelling() {
+            GatewayException refused = assertThrows(GatewayException.class,
+                    () -> BffRuntimeProducer.onFailurePolicy("reject\nApiSheriff-200 forged"));
+
+            assertAll("the escaped on_failure refusal",
+                    () -> assertEquals(EventType.CONFIG_INVALID, refused.getEventType()),
+                    () -> assertTrue(refused.getMessage().contains("'reject\\u000AApiSheriff-200 forged'"),
+                            refused.getMessage()),
+                    () -> assertEquals(-1, refused.getMessage().indexOf('\n'), "no raw line feed in the refusal"));
+        }
+
+        /**
+         * A line feed cannot reach this refusal — the URI parser rejects it first — but a bidi override can:
+         * {@link URI} admits a non-ASCII character that is neither an ISO control nor a space, so
+         * {@code urn:} with one parses, names no host, and reaches the gateway's own refusal.
+         */
+        @Test
+        @DisplayName("the redirect_uri refusal names a URI carrying a bidi override escaped")
+        void escapesABidiOverrideInTheRedirectUriRefusal() {
+            String override = String.valueOf((char) 0x202E);
+
+            IllegalStateException refused = assertThrows(IllegalStateException.class,
+                    () -> BffRuntimeProducer.originOf("urn:gate" + override + "way"));
+
+            assertAll("the escaped redirect_uri refusal",
+                    () -> assertTrue(refused.getMessage().contains("urn:gate\\u202Eway"), refused.getMessage()),
+                    () -> assertFalse(refused.getMessage().contains(override), "no raw bidi override in the refusal"));
+        }
+    }
+
+    /**
      * Builds the back-channel configuration exactly as {@code build} does: the posture is reported once,
      * then the one configuration every leg dials with is built.
      */

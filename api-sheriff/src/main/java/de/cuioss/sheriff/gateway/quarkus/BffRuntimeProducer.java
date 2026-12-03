@@ -82,6 +82,7 @@ import de.cuioss.sheriff.gateway.config.model.EgressTlsConfig;
 import de.cuioss.sheriff.gateway.config.model.GatewayConfig;
 import de.cuioss.sheriff.gateway.config.model.OidcConfig;
 import de.cuioss.sheriff.gateway.config.validation.rule.OidcClientRules;
+import de.cuioss.sheriff.gateway.config.validation.rule.RuleSupport;
 import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.events.GatewayException;
 import de.cuioss.sheriff.gateway.routing.RouteTable;
@@ -1237,6 +1238,10 @@ public class BffRuntimeProducer {
      * {@code oidc.back_channel_allow_insecure_http} is {@code true} — the engine then admits cleartext
      * for the whole OIDC client, not just the back-channel origin. The collision of the first two is
      * refused first, so the pair is never reported as if it were in effect.
+     * <p>
+     * The profile name is a free-form configured string, so {@code ApiSheriff-126} and the collision
+     * refusal name it through {@link RuleSupport#renderForMessage} (CWE-117), as every refusal this class
+     * builds does with the configured value it echoes; the raw name stays the TLS-registry lookup key.
      *
      * @param oidc the global {@code oidc} block, already cleared by the BFF-mode activation predicate
      * @throws GatewayException with {@link EventType#CONFIG_INVALID} when
@@ -1251,7 +1256,7 @@ public class BffRuntimeProducer {
             LOGGER.warn(ConfigLogMessages.WARN.OIDC_HOSTNAME_VERIFICATION_DISABLED);
         }
         if (tlsProfile != null) {
-            LOGGER.warn(ConfigLogMessages.WARN.OIDC_TRUST_PROFILE_IN_EFFECT, tlsProfile);
+            LOGGER.warn(ConfigLogMessages.WARN.OIDC_TRUST_PROFILE_IN_EFFECT, RuleSupport.renderForMessage(tlsProfile));
         }
         if (Boolean.TRUE.equals(oidc.backChannelAllowInsecureHttp())) {
             LOGGER.warn(ConfigLogMessages.WARN.OIDC_BACK_CHANNEL_INSECURE_HTTP);
@@ -1261,7 +1266,7 @@ public class BffRuntimeProducer {
     private static void refuseRelaxedProfileCollision(boolean verifyHostname, @Nullable String tlsProfile) {
         if (!verifyHostname && tlsProfile != null) {
             throw new GatewayException(EventType.CONFIG_INVALID,
-                    "egress_tls.oidc_tls_profile '" + tlsProfile + "' is named while "
+                    "egress_tls.oidc_tls_profile '" + RuleSupport.renderForMessage(tlsProfile) + "' is named while "
                             + "egress_tls.oidc_verify_hostname is false — the two are mutually exclusive. The "
                             + "hostname relaxation applies only to the default-trust-store context the BFF "
                             + "OIDC back-channel derives, so a profile-supplied context leaves nothing to "
@@ -1288,7 +1293,8 @@ public class BffRuntimeProducer {
             case ON_FAILURE_REAUTHENTICATE -> SessionAuthenticationStage.OnFailure.REAUTHENTICATE;
             case ON_FAILURE_REJECT -> SessionAuthenticationStage.OnFailure.REJECT;
             default -> throw new GatewayException(EventType.CONFIG_INVALID,
-                    "oidc.session.refresh.on_failure '" + declared + "' is not recognised — use '"
+                    "oidc.session.refresh.on_failure '" + RuleSupport.renderForMessage(declared)
+                            + "' is not recognised — use '"
                             + ON_FAILURE_REAUTHENTICATE + "' or '" + ON_FAILURE_REJECT + "'");
         };
     }
@@ -1704,7 +1710,8 @@ public class BffRuntimeProducer {
         String scheme = uri.getScheme();
         String host = uri.getHost();
         if (scheme == null || host == null) {
-            throw new IllegalStateException("oidc.redirect_uri is not an absolute URI: " + redirectUri);
+            throw new IllegalStateException(
+                    "oidc.redirect_uri is not an absolute URI: " + RuleSupport.renderForMessage(redirectUri));
         }
         int port = uri.getPort();
         StringBuilder origin = new StringBuilder(scheme).append("://").append(host);
