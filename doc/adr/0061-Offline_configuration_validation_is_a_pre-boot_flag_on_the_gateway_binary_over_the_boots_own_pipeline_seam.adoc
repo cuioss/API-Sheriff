@@ -62,7 +62,7 @@ The link:../user/offline-config-validation.adoc[operator page] holds the report 
 
 The seam covers the loader (file size, YAML expansion limits, the secret-reference rule, placeholders, schema, binding), topology resolution, every semantic-validator rule and route-table assembly. The framework request-body ceiling is a runtime framework key outside the configuration directory, so the check passes it as unknown and reports it as `NOT CHECKED`. The parity test pins it as the one intended difference between the two callers.
 
-The check prints the boot refusals raised outside the seam as a fixed `NOT CHECKED` catalogue on every run, valid or not, in eight families:
+The check prints the boot refusals raised outside the seam as a fixed `NOT CHECKED` catalogue on every run, valid or not, in nine families:
 
 . *server TLS declaration*: listener key material against the insecure-requests setting, the TLS bucket name, mTLS and passthrough coherence (ADR-0025);
 . *TLS listener settings*: the minimum version and cipher suites against the running JDK, ALPN;
@@ -71,7 +71,8 @@ The check prints the boot refusals raised outside the seam as a fixed `NOT CHECK
 . *token validation*: the presence of token validation, the JWKS source shape, the JWKS trust profile combined with JWKS hostname verification switched off (ADR-0041), the file-sourced JWKS load;
 . *JWKS and egress trust profiles*: a named trust profile that is unbound, anchor-free or trust-all;
 . *BFF runtime*: client-authentication and sender-constraint key files, cookie key material, the OIDC trust profile combined with OIDC hostname verification switched off (ADR-0045, ADR-0058);
-. *portal template*: the operator portal-template refusal (ADR-0053).
+. *portal template*: the operator portal-template refusal (ADR-0053);
+. *access log*: the `access_log` switch and the fixed line pattern against the access log the running gateway resolved, which exists only in a booting gateway (ADR-0088).
 
 Four of these refusals depend on `gateway.yaml` alone: the JWKS trust-profile and hostname-verification collision, mTLS without a client CA, the JWKS source shape, and the OIDC trust-profile and hostname-verification collision. They stay `NOT CHECKED` and are not lifted into the seam, because lifting them would move their boot reporting from their current refusal channel into the configuration-violation record. The catalogue names each of them individually on every run. The unsupported-protocol refusal of the protocol registry cannot fire, because every protocol the model declares is registered. It is recorded here and not printed.
 
@@ -148,6 +149,7 @@ The rejected packaging options either start more than the check may start or shi
 * link:0045-The_BFF_OIDC_back-channel_posture_is_pinned_through_the_librarys_own_passthrough_under_peer_egress-TLS_keys.adoc[ADR-0045]: the OIDC hostname-verification collision named as not checked
 * link:0053-Portal_templates_render_on_a_standalone_Qute_engine_and_escape-bypass_constructs_are_refused_at_boot.adoc[ADR-0053]: the portal-template refusal named as not checked
 * link:0058-The_BFF_pushes_every_authorization_request_and_binds_its_tokens_with_DPoP_and_authenticates_with_private_key_jwt_unless_a_client_secret_is_configured.adoc[ADR-0058]: the BFF client-authentication and sender-constraint key material named as not checked
+* link:0088-The_per-request_access_log_is_off_by_default_and_writes_one_fixed_gateway-owned_pattern.adoc[ADR-0088]: the access-log parity refusal named as not checked
 * link:../user/offline-config-validation.adoc[Offline configuration validation]: the operator page for the flag
 * `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/ConfigValidationCommand.java`: the report and the exit codes
 * `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/boot/ConfigBootPipeline.java`: the shared seam

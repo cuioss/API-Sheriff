@@ -138,7 +138,10 @@ public final class ConfigValidationCommand {
      * individually, so the four that depend on {@code gateway.yaml} alone — the
      * {@code jwks.tls_profile} / {@code jwks_verify_hostname: false} collision, {@code tls.mtls.enabled}
      * without {@code client_ca}, the JWKS source shape and the {@code oidc_tls_profile} /
-     * {@code oidc_verify_hostname: false} collision — appear by name on every run.
+     * {@code oidc_verify_hostname: false} collision — appear by name on every run. The access-log parity
+     * refusal (ADR-0088) is raised by the boot after the pipeline assembled and compares the bound
+     * {@code access_log} block with the access log the running gateway resolved, which does not exist
+     * offline.
      */
     private static final List<NotChecked> OUT_OF_PIPELINE_REFUSALS = List.of(
             new NotChecked("server TLS declaration",
@@ -165,7 +168,11 @@ public final class ConfigValidationCommand {
                             + " checked at boot"),
             new NotChecked("portal template",
                     "the operator portal.html refusal: the template file is deployment material,"
-                            + " checked at boot"));
+                            + " checked at boot"),
+            new NotChecked("access log",
+                    "access_log.enabled and the fixed line pattern against the running gateway's resolved"
+                            + " quarkus.http.access-log.enabled / .pattern: the running configuration,"
+                            + " checked at boot (ApiSheriff-200)"));
 
     private static final String POLICY_LINE = "POLICY: ${VAR} placeholders were resolved from the environment"
             + " of this process, so a variable the target deployment sets differently is validated with the"
