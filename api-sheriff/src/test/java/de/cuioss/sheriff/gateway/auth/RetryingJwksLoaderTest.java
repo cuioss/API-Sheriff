@@ -269,8 +269,8 @@ class RetryingJwksLoaderTest {
     void escapesALineFeedInTheIssuerNameOfTheRetryWarning() throws Exception {
         failuresBeforeSuccess.set(1);
         try (RetryingJwksLoader loader = new RetryingJwksLoader("primary\nApiSheriff-200 forged",
-                () -> JwksLoaderFactory.createHttpLoader(httpConfig()), REFRESH_INTERVAL, WINDOW, GRACE,
-                NEVER_WITHIN_TEST, scheduler, now::get, nanos::get)) {
+                     () -> JwksLoaderFactory.createHttpLoader(httpConfig()), REFRESH_INTERVAL, WINDOW, GRACE,
+                     NEVER_WITHIN_TEST, scheduler, now::get, nanos::get)) {
             initialise(loader);
             String retryWarning = ConfigLogMessages.WARN.JWKS_KEY_SET_RETRY.resolveIdentifierString();
             awaitLog(TestLogLevel.WARN, retryWarning);
