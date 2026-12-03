@@ -6,7 +6,7 @@
 :source-highlighter: highlight.js
 
 // adr-metadata
-// summary: InMemoryPendingAuthorizationStore admits a pending login in a fixed order: purge every expired record in expiry order, then let a quota key that holds MAX_PENDING_PER_SOURCE (256) live records evict only its own oldest one, then refuse a net-new record with PENDING_AUTHORIZATION_SATURATED (503, Retry-After 30) once the store holds its capacity, otherwise insert. No source ever displaces another source's live login. A refusal is logged ApiSheriff-145 once per saturation episode (released below half capacity); an own-oldest eviction is counted as PENDING_AUTHORIZATION_OWN_OLDEST_EVICTED on sheriff_session_events_total and logged ApiSheriff-154 once per store-wide eviction episode (released once no key holds half its share). A login-initiation rate limiter and moving the pushed authorization request after the store stay open decisions.
+// summary: InMemoryPendingAuthorizationStore admits a pending login in a fixed order: purge every expired record in expiry order, then let a quota key that holds MAX_PENDING_PER_SOURCE (256) live records evict only its own oldest one, then refuse a net-new record with PENDING_AUTHORIZATION_SATURATED (503, Retry-After 30) once the store holds its capacity, otherwise insert. The own-oldest branch runs before the saturation check, so at saturation only a key below its share is refused and a key at its share is still admitted. No source ever displaces another source's live login. A refusal is logged ApiSheriff-145 once per saturation episode (released below half capacity); an own-oldest eviction is counted as PENDING_AUTHORIZATION_OWN_OLDEST_EVICTED on sheriff_session_events_total and logged ApiSheriff-154 once per store-wide eviction episode (released once no key holds half its share). A login-initiation rate limiter and moving the pushed authorization request after the store stay open decisions.
 // tags: bff, login, pending-authorization, dos, fairness, observability, security
 // affects: api-sheriff
 // supersedes:
@@ -46,7 +46,9 @@ source pays for its own flood.*
 . *Refuse only at saturation.* Otherwise, when the store holds its capacity of live records (10,000 in
   the producer), the record is refused with `PENDING_AUTHORIZATION_SATURATED`, which the edge answers
   `503` with `Retry-After: 30`. Nothing stored is touched: a full store never evicts a live record of
-  another source to make room.
+  another source to make room. Only a key holding fewer than its share reaches this check. The
+  own-oldest branch above runs first, so a key at its share is admitted even into a full store, at the
+  cost of its own oldest record.
 . Otherwise the record is inserted.
 
 The constant is documented, not configured, like the other hardening bounds (ADR-0060, ADR-0064).
@@ -135,8 +137,10 @@ decision does. Each is stated with the question a closing decision has to answer
   on any path: the purge removes only expired records, the per-source cap evicts only the flooding key's
   own records, and saturation refuses instead of evicting. A source at its cap still occupies its share of
   the store's capacity, so when other sources already hold the rest, its records can bring the store to
-  capacity, and new logins from any other source are then refused with `PENDING_AUTHORIZATION_SATURATED`
-  while the store stays full.
+  capacity. While the store stays full, a new login is refused with `PENDING_AUTHORIZATION_SATURATED`
+  for every source that holds fewer than its share, while a source at its share is still admitted by
+  evicting its own oldest record. Saturation therefore refuses the sources that hold least, never the
+  ones that fill the store.
 * *A flooding source loses its own oldest logins in flight.* Its evicted logins' callbacks find no
   record and are refused `403`. A legitimate user who shares a source address with many others behind a proxy the gateway does
   not trust shares that source's share; `forwarded.trusted_proxies` is what gives such users their own

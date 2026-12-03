@@ -52,9 +52,11 @@ import org.jspecify.annotations.Nullable;
  *       security-filter counts;</li>
  *   <li>{@value #UPSTREAM_DURATION_SECONDS}{@code {route}} — downstream-call time, separated
  *       from gateway overhead;</li>
- *   <li>{@value #SESSION_EVENTS_TOTAL}{@code {event}} — the BFF {@code require: session} lifecycle
- *       counts (session create/destroy, transparent refresh, CSRF, and logout events), keyed by
- *       {@link EventType} name;</li>
+ *   <li>{@value #SESSION_EVENTS_TOTAL}{@code {event}} — BFF events keyed by {@link EventType} name. Its
+ *       one recorder is the pending-authorization store, which counts every eviction of a source's own
+ *       oldest pending login as {@link EventType#PENDING_AUTHORIZATION_OWN_OLDEST_EVICTED} (ADR-0085);
+ *       the session lifecycle (create, destroy, refresh, logout) is not recorded on it, and a CSRF
+ *       rejection is counted on {@value #ERRORS_TOTAL};</li>
  *   <li>{@value #AUTH_BRANCH_TOTAL}{@code {route,branch}} — the authentication branch a
  *       {@code session_fallback} route selected per request, keyed by the {@link AuthBranch}
  *       label ({@code bearer} or {@code session});</li>
@@ -126,7 +128,10 @@ public class SheriffMetrics {
     public static final String SECURITY_EVENTS_TOTAL = "sheriff_security_events_total";
     /** Per-route downstream-call time (timer). */
     public static final String UPSTREAM_DURATION_SECONDS = "sheriff_upstream_duration_seconds";
-    /** Counter of BFF {@code require: session} lifecycle events, keyed by {@link EventType} name. */
+    /**
+     * Counter of BFF events keyed by {@link EventType} name. Its one recorder is the pending-authorization
+     * store's own-oldest eviction ({@link EventType#PENDING_AUTHORIZATION_OWN_OLDEST_EVICTED}).
+     */
     public static final String SESSION_EVENTS_TOTAL = "sheriff_session_events_total";
     /**
      * Counter of authentication-branch selections on {@code session_fallback} routes, keyed by route
@@ -347,14 +352,17 @@ public class SheriffMetrics {
     }
 
     /**
-     * Counts one BFF {@code require: session} lifecycle event against {@link #SESSION_EVENTS_TOTAL},
-     * keyed by the {@link EventType} name. The counter surfaces the session create/destroy,
-     * transparent-refresh, CSRF, and logout events the confidential-client surface emits — the same
-     * catalogue {@link de.cuioss.sheriff.gateway.events.GatewayEventCounter} counts in-process,
-     * bridged here to a Micrometer meter. The {@code event} label cardinality is fixed at the
-     * {@link EventType} enum (never operator-controlled input), so the meter is safe to keep always on.
+     * Counts one BFF event against {@link #SESSION_EVENTS_TOTAL}, keyed by the {@link EventType} name.
+     * Its one caller is the pending-authorization store's event counter, which {@code BffRuntimeProducer}
+     * binds here, so the series counts every eviction of a source's own oldest pending login
+     * ({@link EventType#PENDING_AUTHORIZATION_OWN_OLDEST_EVICTED}, ADR-0085). The session lifecycle —
+     * create, destroy, refresh, logout — is not recorded here. The {@code event} label cardinality is
+     * fixed at the {@link EventType} enum (never operator-controlled input), so the meter is safe to keep
+     * always on. The store calls it under its own monitor, which this method allows: it only increments
+     * a meter the registry caches.
      *
-     * @param eventType the session lifecycle event to count (e.g. {@link EventType#SESSION_CREATED})
+     * @param eventType the BFF event to count (e.g.
+     *                  {@link EventType#PENDING_AUTHORIZATION_OWN_OLDEST_EVICTED})
      */
     public void recordSessionEvent(EventType eventType) {
         Objects.requireNonNull(eventType, "eventType");

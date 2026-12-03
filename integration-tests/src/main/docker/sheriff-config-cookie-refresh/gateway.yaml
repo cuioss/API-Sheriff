@@ -192,7 +192,7 @@ oidc:
     key_file: /app/signing-keys/cookie-refresh-sealing.key
     ttl_seconds: 3600
     # No max_cookie_size override — see the header. On the 4019-byte default the session sealed to
-    # 2572-2580 bytes with DPoP cnf (ApiSheriff-15, 2026-10-26): 1439 bytes / 35.8 % spare.
+    # 2566-2576 bytes with DPoP cnf (ApiSheriff-15, eleven-field layout): 1443 bytes / 35.9 % spare.
     refresh:
       # Difference 2 of 4. ON here, where the sibling cookie instance holds it OFF: with refresh on,
       # the re-sealed cookie carries access + id + refresh, which is precisely the combination whose

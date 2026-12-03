@@ -189,7 +189,7 @@ per instance, in memory and bounded: when it is full of unexpired markers a toke
 and its replays cost one IdP call each, as without the guard. RP-initiated logout does not set it.
 
 The refresh token's share of the cookie budget is measured: the three-token session seals to at most
-2580 of 4019 bytes in the integration suite (see
+2576 of 4019 bytes in the integration suite (see
 link:../user/bff-cookie.adoc#_cookie_size_budget[the cookie-BFF operator guide]).
 
 == Logout
@@ -302,7 +302,7 @@ link:../configuration/authentication-and-oidc.adoc#_oidc[the configuration refer
 | State | Stateless after login -- the sealed cookie carries the session; the login and widening legs need affinity.
 | Token custody | Tokens leave the server only sealed in an `HttpOnly` cookie; script cannot read them, but XSS on the page can still drive requests -- hence the fixed CSRF defence and short token lifetimes.
 | Shared material | The sealing-key file and the two signing-key files (with a client secret: the secret and the proof-key file).
-| Revocation | Not immediate: no back-channel logout; an ended IdP session takes effect at the next refresh. RP-initiated logout revokes the presented refresh token at the IdP, never the access token, so a retained cookie ends at its next refresh. A failed revocation does not stop the logout and is reported as `ApiSheriff-147`, and the refresh token then stays valid at the IdP; a session without a refresh token sends no revocation request.
+| Revocation | Not immediate: no back-channel logout; an ended IdP session takes effect at the next refresh. RP-initiated logout revokes the presented refresh token at the IdP, never the access token; once that revocation succeeded, a retained cookie ends at its next refresh. A failed revocation does not stop the logout and is reported as `ApiSheriff-147`, and the refresh token then stays valid at the IdP; a session without a refresh token, or an IdP without a `revocation_endpoint`, gets no revocation request.
 | OIDC client | Confidential client: pushed requests, DPoP-bound tokens, key-based client authentication unless a client secret is configured.
 |===
 

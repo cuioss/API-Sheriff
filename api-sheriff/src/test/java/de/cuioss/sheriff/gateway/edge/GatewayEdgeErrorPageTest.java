@@ -155,8 +155,9 @@ class GatewayEdgeErrorPageTest {
         // which then proxies /dead into itself and relays its own 400 instead of answering 502.
         int[] unreachable = UnreachablePort.pick(4);
         int deadPort = unreachable[0];
-        // Each edge gets its own breaker target: the breaker name derives from the target, and a second
-        // edge in the same JVM whose breaker carries an already-used name was observed never to open.
+        // Each edge gets its own breaker target. Each edge builds its own guard, and the breaker is
+        // identified by that guard and registered nowhere (ADR-0087), so the edges share no breaker either
+        // way; a target of its own keeps each edge's breaker name in the log apart from the others'.
         enabledFront = startFront(routes(deadPort, unreachable[1]), tokenValidator, true, true);
         disabledFront = startFront(routes(deadPort, unreachable[2]), tokenValidator, false, true);
         honestFront = startFront(routes(deadPort, unreachable[3]), tokenValidator, true, false);

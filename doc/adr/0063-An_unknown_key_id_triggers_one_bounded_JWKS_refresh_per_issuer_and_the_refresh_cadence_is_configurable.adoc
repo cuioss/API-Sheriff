@@ -176,6 +176,23 @@ The library would fetch on an unknown key id itself, with its own bound, or expo
 
 *Rejected for this decision because* the gateway already owns the loader seam and can deliver the behaviour inside it, under gateway configuration and gateway logging, without a release dependency. It also keeps the bound a property the gateway states and tests rather than one it inherits. A library-side re-fetch would simplify the retained-loader mechanism and remains compatible with this decision: the window, the claim and the record would stay as they are.
 
+=== Adopt the token library's own JWKS loader rule
+
+The token library offers a loader rule of its own that reacts to an unknown key id. The gateway
+would drop the refresh of this decision from `RetryingJwksLoader` and leave the unknown-key-id case to
+that loader.
+
+*Rejected because* the library's rule, as token-sheriff 0.9.10 ships it
+(`HttpJwksLoaderConfig.unknownKidRefreshWindow`; release note #906: "The fetched key set replaces the
+installed one only if it holds the requested kid"), publishes a fetched key set only when it holds the
+key id that triggered the fetch. A caller who claims the window with an invented key id therefore makes
+the library discard the key set of a genuine rotation, and the rotation is picked up only by a later
+window or by the periodic refresh. An uncredentialed caller who keeps claiming windows keeps delaying
+it. That is the outcome this decision exists to prevent. The decision of this record avoids it, because
+a refresh is judged by the key set the identity provider serves, never by the key id that triggered it.
+The gateway therefore keeps its own loader seam and adopts none of the library's unknown-key-id
+handling.
+
 === Signal a stalled rotation through readiness
 
 An issuer whose tokens keep naming an unknown key id would take readiness `DOWN`, so an orchestrator would notice.

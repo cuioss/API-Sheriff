@@ -3470,7 +3470,7 @@ class TokenRefreshCoordinatorTest {
 
         @Test
         @DisplayName("Should end the session when the refreshed ID token names another issuer")
-        void shouldEndSessionOnForeignIssuer() {
+        void shouldEndSessionOnUntrustedIssuer() {
             SessionRecord live = storedSession();
             String foreignIssuerIdToken = new TestTokenHolder(TokenType.ID_TOKEN,
                     ClaimControlParameter.builder().build())
