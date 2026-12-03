@@ -61,7 +61,9 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
  * abort through one path: the producer logs every problem through structured ERROR
  * {@link ConfigLogMessages} records and throws, so Quarkus exits non-zero and never
  * serves on partial configuration. On success it emits the {@code CONFIG_LOADED}
- * INFO record carrying the audit {@code config_version} and publishes the bound
+ * INFO record carrying the audit {@code config_version} — a free-form configured string, so it is
+ * rendered through {@link RuleSupport#renderForMessage} first and cannot forge a boot log line
+ * (CWE-117) — and publishes the bound
  * {@link GatewayConfig}, the assembled {@link RouteTable}, the {@link ResolvedTopology},
  * the resolved {@link EdgeHardeningOptions} admission budget and the application portal's
  * {@link PortalCatalog} — derived from the same enabled endpoint list as the route table — as beans.
@@ -248,7 +250,7 @@ public class ConfigProducer {
         this.routeTable = assembly.routeTable();
         this.portalCatalog = PortalCatalog.from(assembly.enabledEndpoints());
         this.built = true;
-        LOGGER.info(ConfigLogMessages.INFO.CONFIG_LOADED, configVersion(gateway));
+        LOGGER.info(ConfigLogMessages.INFO.CONFIG_LOADED, RuleSupport.renderForMessage(configVersion(gateway)));
     }
 
     /**

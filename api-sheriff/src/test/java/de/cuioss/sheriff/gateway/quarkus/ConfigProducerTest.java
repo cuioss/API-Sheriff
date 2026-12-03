@@ -40,6 +40,7 @@ import de.cuioss.sheriff.gateway.routing.RouteTable;
 import de.cuioss.sheriff.gateway.testsupport.SheriffDebugCapture;
 import de.cuioss.test.juli.LogAsserts;
 import de.cuioss.test.juli.TestLogLevel;
+import de.cuioss.test.juli.TestLoggerFactory;
 import de.cuioss.test.juli.junit5.EnableTestLogger;
 import io.quarkus.runtime.configuration.MemorySize;
 import org.junit.jupiter.api.Test;
@@ -450,6 +451,38 @@ class ConfigProducerTest {
         producer.gatewayConfig();
 
         LogAsserts.assertLogMessagePresentContaining(TestLogLevel.INFO, "Configuration loaded successfully");
+    }
+
+    /**
+     * The CWE-117 escaping of the {@code CONFIG_LOADED} record: {@code metadata.config_version} is a
+     * free-form string the schema constrains by type only, so a line feed in it would otherwise forge a
+     * second boot log line. A YAML double-quoted {@code \n} is a real line feed in the bound value; the
+     * record carries its {@code \u000A} escape instead, and the bound value itself stays as written.
+     */
+    @Test
+    void shouldEscapeALineFeedInTheConfigVersionOfTheLoadedRecord() throws Exception {
+        Files.writeString(configDir.resolve("gateway.yaml"), """
+                version: 1
+                metadata:
+                  config_version: "1.0\\nApiSheriff-200 forged"
+                """);
+        ConfigProducer producer = new ConfigProducer();
+        producer.configDir = configDir.toString();
+        producer.frameworkBodyLimit = MemorySize.of(FRAMEWORK_LIMIT_BYTES);
+        producer.resolvedAccessLogEnabled = false;
+        producer.resolvedAccessLogPattern = "common";
+
+        producer.onStartup(null);
+
+        List<String> infoMessages = TestLoggerFactory.getTestHandler().resolveLogMessages(TestLogLevel.INFO).stream()
+                .map(LogRecord::getMessage).toList();
+        assertAll("CONFIG_LOADED record",
+                () -> LogAsserts.assertLogMessagePresentContaining(TestLogLevel.INFO,
+                        "config_version='1.0\\u000AApiSheriff-200 forged'"),
+                () -> assertTrue(infoMessages.stream().noneMatch(message -> message.indexOf('\n') >= 0),
+                        () -> "no INFO record may carry a raw line feed: " + infoMessages),
+                () -> assertEquals("1.0\nApiSheriff-200 forged", producer.gatewayConfig().metadata().configVersion(),
+                        "only the log rendering is escaped; the bound value stays as configured"));
     }
 
     @Test

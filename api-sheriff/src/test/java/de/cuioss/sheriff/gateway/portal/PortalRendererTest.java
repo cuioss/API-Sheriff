@@ -16,9 +16,12 @@
 package de.cuioss.sheriff.gateway.portal;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.OptionalInt;
@@ -26,6 +29,7 @@ import java.util.OptionalInt;
 import de.cuioss.test.generator.junit.EnableGeneratorController;
 import de.cuioss.test.generator.junit.parameterized.GeneratorType;
 import de.cuioss.test.generator.junit.parameterized.GeneratorsSource;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -241,6 +245,60 @@ class PortalRendererTest {
                     () -> PortalRenderer.fromDirectory(templateDir));
 
             assertEquals(OptionalInt.of(3), refused.line(), refused.getMessage());
+        }
+    }
+
+    /**
+     * CWE-117: a refusal reaches the boot log, and its location derives from the free-form
+     * {@code portal.template_dir} while its reason quotes template text. Every such part is escaped
+     * where the refusal is composed, so neither a line feed in the directory nor a bidi override in the
+     * template can forge or disguise a boot log line.
+     */
+    @Nested
+    @DisplayName("Escaped refusal text")
+    class EscapedRefusalText {
+
+        @Test
+        @DisplayName("Escapes a line feed in the template directory in the message and the location")
+        void escapesALineFeedInTheTemplateDirectory(@TempDir Path root) {
+            Path templateDir = createDirectory(root, "portal\nApiSheriff-200 forged");
+            assumeTrue(templateDir != null, "the file system refuses a line feed in a directory name");
+
+            PortalRenderer.TemplateRefusedException refused = assertThrows(
+                    PortalRenderer.TemplateRefusedException.class,
+                    () -> PortalRenderer.fromDirectory(templateDir));
+
+            assertAll(
+                    () -> assertTrue(refused.location().contains("portal\\u000AApiSheriff-200 forged"),
+                            refused.location()),
+                    () -> assertEquals(-1, refused.location().indexOf('\n'), "no raw line feed in the location"),
+                    () -> assertTrue(refused.getMessage().contains("portal\\u000AApiSheriff-200 forged"),
+                            refused.getMessage()),
+                    () -> assertEquals(-1, refused.getMessage().indexOf('\n'), "no raw line feed in the message"));
+        }
+
+        @Test
+        @DisplayName("Escapes a bidi override the refused template text carries in the reason")
+        void escapesABidiOverrideInTheRefusedTemplateText() {
+            String override = String.valueOf((char) 0x202E);
+
+            PortalRenderer.TemplateRefusedException refused = assertThrows(
+                    PortalRenderer.TemplateRefusedException.class,
+                    () -> PortalRenderer.fromContent("<p>{cdi:some" + override + "bean}</p>", "test"));
+
+            assertAll(
+                    () -> assertTrue(refused.reason().contains("some\\u202Ebean"), refused.reason()),
+                    () -> assertFalse(refused.reason().contains(override), "no raw bidi override in the reason"),
+                    () -> assertFalse(refused.getMessage().contains(override), "no raw bidi override in the message"));
+        }
+
+        /** Creates {@code name} under {@code root}; {@code null} when the file system refuses the name. */
+        private static @Nullable Path createDirectory(Path root, String name) {
+            try {
+                return Files.createDirectory(root.resolve(name));
+            } catch (IOException | InvalidPathException e) {
+                return null;
+            }
         }
     }
 

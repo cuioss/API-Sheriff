@@ -29,6 +29,7 @@ import java.util.OptionalInt;
 import java.util.Set;
 import java.util.regex.Pattern;
 
+import de.cuioss.sheriff.gateway.config.validation.rule.RuleSupport;
 import io.quarkus.qute.Engine;
 import io.quarkus.qute.Expression;
 import io.quarkus.qute.HtmlEscaper;
@@ -77,6 +78,15 @@ import org.jspecify.annotations.Nullable;
  * escape bypasses and namespaced expressions. The boot checks do <em>not</em> validate expression
  * keys against {@link PortalPageModel}: a reference to a key the model does not carry parses
  * cleanly and fails only at render time, under strict rendering.
+ * <p>
+ * <strong>Escaped refusal text.</strong> A refusal's text reaches the boot log, and every part of it
+ * that is not fixed text is configured or operator-authored: the template location derives from the
+ * free-form {@code portal.template_dir}, and the reason quotes template text — the refused expression
+ * and Qute's parse message. Each is escaped where the text is composed — the location and Qute's
+ * message through {@link RuleSupport#renderForLog}, uncapped so the failing location stays readable,
+ * the quoted expression through {@link RuleSupport#renderForMessage} — so a control, line-separator or
+ * format character in any of them cannot forge or disguise a boot log line (CWE-117). The template
+ * file read is the configured path itself; {@link #source()} reports the escaped location.
  * <p>
  * Immutable after construction; thread-safe — a parsed Qute template may be rendered concurrently.
  *
@@ -146,7 +156,8 @@ public final class PortalRenderer {
      */
     public static PortalRenderer fromDirectory(Path templateDir) {
         Path file = templateDir.resolve(TEMPLATE_FILE_NAME);
-        String location = file.toString();
+        // The path read stays the configured one; only the text reported for it is escaped (CWE-117).
+        String location = RuleSupport.renderForLog(file.toString());
         if (!Files.isRegularFile(file)) {
             throw new TemplateRefusedException(location, "the template file does not exist", null);
         }
@@ -174,7 +185,8 @@ public final class PortalRenderer {
         try {
             parsed = ENGINE.parse(content, HTML, location);
         } catch (TemplateException e) {
-            throw new TemplateRefusedException(location, "the template cannot be parsed: " + e.getMessage(),
+            throw new TemplateRefusedException(location,
+                    "the template cannot be parsed: " + RuleSupport.renderForLog(String.valueOf(e.getMessage())),
                     lineOf(e.getOrigin()));
         }
         refuseEscapeBypass(parsed, location);
@@ -194,7 +206,8 @@ public final class PortalRenderer {
     }
 
     /**
-     * @return where the template came from: {@code built-in} or the operator template file
+     * @return where the template came from: {@code built-in} or the operator template file, its path
+     *         escaped for the boot log as the class documentation describes
      */
     public String source() {
         return source;
@@ -232,14 +245,15 @@ public final class PortalRenderer {
     private static void refuseExpression(Expression expression, String location) {
         if (expression.hasNamespace()) {
             throw new TemplateRefusedException(location,
-                    "namespaced expression {" + expression.toOriginalString()
+                    "namespaced expression {" + RuleSupport.renderForMessage(expression.toOriginalString())
                             + "} is not allowed — portal templates see the data model only",
                     lineOf(expression.getOrigin()));
         }
         for (Expression.Part part : expression.getParts()) {
             if (namesEscapeBypass(part.getName())) {
                 throw new TemplateRefusedException(location,
-                        "expression {" + expression.toOriginalString() + "} uses '" + part.getName()
+                        "expression {" + RuleSupport.renderForMessage(expression.toOriginalString()) + "} uses '"
+                                + RuleSupport.renderForMessage(part.getName())
                                 + "', which would bypass the mandatory HTML escaping",
                         lineOf(expression.getOrigin()));
             }
