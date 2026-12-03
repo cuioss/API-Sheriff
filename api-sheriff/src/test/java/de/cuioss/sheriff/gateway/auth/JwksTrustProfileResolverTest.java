@@ -17,6 +17,8 @@ package de.cuioss.sheriff.gateway.auth;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import javax.net.ssl.SSLContext;
 
 import de.cuioss.sheriff.gateway.config.model.IssuerConfig;
@@ -177,6 +179,91 @@ class JwksTrustProfileResolverTest {
                             thrown.getMessage()),
                     () -> assertEquals(-1, thrown.getMessage().indexOf('\n'), "no raw line feed in the refusal"));
         }
+    }
+
+    /**
+     * A refusal suggests the concrete {@code quarkus.tls.<name>.*} key the operator must set. The name
+     * there is the registry's lookup key, so it is escaped but never capped: a profile name longer than
+     * the 60-character echo cap would otherwise point the operator at a key the runtime never reads.
+     */
+    @Nested
+    @DisplayName("suggested keys — a profile name longer than the echo cap stays whole")
+    class SuggestedKeysKeepTheWholeName {
+
+        /** 61 characters: one past the echo cap, so a capped rendering would cut the last one. */
+        private static final String LONG_PROFILE = "corporate-idp-" + "a".repeat(46) + "z";
+
+        @Test
+        @DisplayName("an unbound profile's refusal names the whole profile in its runtime key")
+        void unboundProfileKeyIsWhole() {
+            JwksTrustProfileResolver resolver = new JwksTrustProfileResolver(TestTlsConfigurationRegistry.empty());
+
+            GatewayException thrown = assertThrows(GatewayException.class,
+                    () -> resolver.resolve(ISSUER, LONG_PROFILE));
+
+            assertTrue(thrown.getMessage().contains("quarkus.tls." + LONG_PROFILE + ".trust-store.*"),
+                    thrown::getMessage);
+        }
+
+        @Test
+        @DisplayName("an anchor-free profile's refusal names the whole profile in its runtime key")
+        void anchorFreeProfileKeyIsWhole() {
+            JwksTrustProfileResolver resolver =
+                    new JwksTrustProfileResolver(TestTlsConfigurationRegistry.withoutTrustMaterial(LONG_PROFILE));
+
+            GatewayException thrown = assertThrows(GatewayException.class,
+                    () -> resolver.resolveEgressProfile("egress_tls.oidc_tls_profile", LONG_PROFILE));
+
+            assertTrue(thrown.getMessage().contains("quarkus.tls." + LONG_PROFILE + ".trust-store.*"),
+                    thrown::getMessage);
+        }
+
+        @Test
+        @DisplayName("a trust-all profile's refusal names the whole profile in both runtime keys")
+        void trustAllProfileKeysAreWhole() {
+            JwksTrustProfileResolver resolver =
+                    new JwksTrustProfileResolver(TestTlsConfigurationRegistry.withTrustAll(LONG_PROFILE));
+
+            GatewayException thrown = assertThrows(GatewayException.class,
+                    () -> resolver.resolve(ISSUER, LONG_PROFILE));
+
+            String message = thrown.getMessage();
+            assertAll("both keys of the shared trust-all refusal",
+                    () -> assertTrue(message.contains("quarkus.tls." + LONG_PROFILE + ".trust-all"), message),
+                    () -> assertTrue(message.endsWith("quarkus.tls." + LONG_PROFILE + ".trust-store.*"), message));
+        }
+    }
+
+    /**
+     * CWE-117: the runtime's message for unloadable material can quote a deployment value, and the boot
+     * failure report prints the cause chain of the exception that ended the boot. The refusal therefore
+     * attaches an escaped copy of the cause chain — the original class names and stack frames, with
+     * escaped messages — so no link of the printed chain can start a forged line.
+     */
+    @Test
+    @DisplayName("the load failure is attached as an escaped copy that keeps class names and frames")
+    void unloadableTrustMaterialAttachesAnEscapedCauseChain() {
+        IllegalStateException root = new IllegalStateException("unreadable\nApiSheriff-201 forged root");
+        IllegalStateException failure = new IllegalStateException("store failed\nApiSheriff-200 forged", root);
+        JwksTrustProfileResolver resolver =
+                new JwksTrustProfileResolver(TestTlsConfigurationRegistry.withBrokenMaterial(PROFILE, failure));
+
+        GatewayException thrown = assertThrows(GatewayException.class, () -> resolver.resolve(ISSUER, PROFILE));
+
+        Throwable cause = thrown.getCause();
+        StringWriter printed = new StringWriter();
+        thrown.printStackTrace(new PrintWriter(printed));
+        assertAll("the escaped cause chain",
+                () -> assertNotSame(failure, cause, "the raw failure must not be attached"),
+                () -> assertEquals(IllegalStateException.class.getName() + ": store failed\\u000AApiSheriff-200 forged",
+                        cause.toString(), "the link renders like the original, with its message escaped"),
+                () -> assertArrayEquals(failure.getStackTrace(), cause.getStackTrace(),
+                        "the original frames are kept, so the trace still says where the load failed"),
+                () -> assertEquals(IllegalStateException.class.getName() + ": unreadable\\u000AApiSheriff-201 forged root",
+                        cause.getCause().toString(), "every link of the chain is escaped, the root included"),
+                () -> assertArrayEquals(root.getStackTrace(), cause.getCause().getStackTrace()),
+                () -> assertTrue(printed.toString().lines().noneMatch(line -> line.startsWith("ApiSheriff-")),
+                        () -> "no printed line of the chain may start with a forged record: " + printed));
     }
 
     @Test

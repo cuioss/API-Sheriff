@@ -542,13 +542,15 @@ public class ServerTlsDeclarationGate implements HttpServerOptionsCustomizer {
 
     /**
      * The bucket name is a deployment-supplied free-form value and the refusal reaches the boot log, so
-     * it is named only through {@link RuleSupport#renderForMessage} (CWE-117).
+     * it is named only escaped (CWE-117) — through {@link RuleSupport#renderForLog}, uncapped, because it
+     * is embedded in the {@code quarkus.tls.<bucket>.key-store.*} keys the remedy suggests, and a capped
+     * name would send the operator to a different bucket than the one selected.
      *
      * @param selectedBucket the selected but key-less TLS registry bucket, raw
      * @return the refusal raised when the selected bucket carries no key material
      */
     private static String namedBucketWithoutKeyMaterial(String selectedBucket) {
-        String bucket = RuleSupport.renderForMessage(selectedBucket);
+        String bucket = RuleSupport.renderForLog(selectedBucket);
         return DeclaredKeyMaterialKeys.HTTP_TLS_CONFIGURATION_NAME + " selects the TLS registry "
                 + "bucket '" + bucket + "', but no key material is declared for it: no "
                 + "quarkus.tls." + bucket + ".key-store.* key carrying a certificate or a private "

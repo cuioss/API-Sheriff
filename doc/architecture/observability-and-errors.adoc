@@ -428,7 +428,9 @@ gateway-owned pattern -- `%m %R %H %s %b %D %{d,sheriff.auth-branch}`:
   (an unrouted `404`, a stage-1 rejection, a reserved path, the portal).
 |===
 
-The branch field is the label the edge records on every routed request; the
+The branch field is the label the edge records on every routed request, as soon as the route is
+selected, so a routed request the verb gate or the route's thorough checks reject carries it too --
+also when the client receives that rejection as the uniform `404`; the
 `sheriff_auth_branch_total` counter above still counts only `session_fallback` routes. The line has no
 timestamp of its own: the log record carrying it does. It is written to the console log under the
 category `io.quarkus.http.access-log`, at `INFO`, unless the deployment points it elsewhere through the
@@ -446,7 +448,9 @@ the *path* would reach the line; the gateway's own reserved paths carry none.
 pattern at a configuration ordinal above the environment, so neither `QUARKUS_HTTP_ACCESS_LOG_ENABLED`
 nor `QUARKUS_HTTP_ACCESS_LOG_PATTERN` changes them, and it refuses to start when the running
 configuration resolved anything else -- including a `-Dquarkus.http.access-log.enabled` or
-`-Dquarkus.http.access-log.pattern` system property, the one source that outranks the projection.
+`-Dquarkus.http.access-log.pattern` system property, the one source that outranks the projection, and,
+while the log is on, a `-Dquarkus.http.record-request-start-time=false`, which would blank the duration
+field.
 There is therefore no system-property residual for the content of the line: a deployment chooses only
 where the line goes and which paths it skips, never what it holds.
 

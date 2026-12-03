@@ -72,7 +72,7 @@ The check prints the boot refusals raised outside the seam as a fixed `NOT CHECK
 . *JWKS and egress trust profiles*: a named trust profile that is unbound, anchor-free or trust-all;
 . *BFF runtime*: client-authentication and sender-constraint key files, cookie key material, the OIDC trust profile combined with OIDC hostname verification switched off (ADR-0045, ADR-0058);
 . *portal template*: the operator portal-template refusal (ADR-0053);
-. *access log*: the `access_log` switch and the fixed line pattern against the access log the running gateway resolved, which exists only in a booting gateway (ADR-0088).
+. *access log*: the `access_log` switch, the fixed line pattern and the recorded request start time against the access log the running gateway resolved, which exists only in a booting gateway (ADR-0088).
 
 Four of these refusals depend on `gateway.yaml` alone: the JWKS trust-profile and hostname-verification collision, mTLS without a client CA, the JWKS source shape, and the OIDC trust-profile and hostname-verification collision. They stay `NOT CHECKED` and are not lifted into the seam, because lifting them would move their boot reporting from their current refusal channel into the configuration-violation record. The catalogue names each of them individually on every run. The unsupported-protocol refusal of the protocol registry cannot fire, because every protocol the model declares is registered. It is recorded here and not printed.
 

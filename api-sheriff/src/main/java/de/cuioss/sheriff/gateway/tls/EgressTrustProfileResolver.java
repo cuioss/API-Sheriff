@@ -126,13 +126,16 @@ public class EgressTrustProfileResolver {
      */
     public TrustOptions resolve(String tlsProfile) {
         // The raw name is the registry lookup key; every refusal names it escaped (CWE-117), because it
-        // is a free-form configured string and the refusal is written to the boot log.
+        // is a free-form configured string and the refusal is written to the boot log. Inside a suggested
+        // quarkus.tls.<name>.* key it is escaped uncapped, so the key names the bucket the registry
+        // looks up rather than a truncated one.
         String shownProfile = RuleSupport.renderForMessage(tlsProfile);
+        String keyProfile = RuleSupport.renderForLog(tlsProfile);
         TlsConfiguration configuration = registry.get(tlsProfile)
                 .orElseThrow(() -> new GatewayException(EventType.CONFIG_INVALID,
                         "gateway.yaml names egress_tls.upstream_tls_profile '" + shownProfile
                                 + "' but no such trust profile is configured — define it via "
-                                + "quarkus.tls." + shownProfile + ".trust-store.*"));
+                                + "quarkus.tls." + keyProfile + ".trust-store.*"));
         // Checked BEFORE the anchor-free guard below: a trust-all bucket carries trust options, so it
         // would otherwise pass that guard and yield clients accepting any upstream certificate.
         TrustAllProfileGuard.refuseTrustAll(configuration,
@@ -152,7 +155,9 @@ public class EgressTrustProfileResolver {
                     "gateway.yaml names egress_tls.upstream_tls_profile '" + shownProfile
                             + "' but its trust material could not be loaded: "
                             + RuleSupport.renderForLog(String.valueOf(loadFailure.getMessage())),
-                    loadFailure);
+                    // the escaped copy, so the cause chain the boot failure report prints carries no
+                    // raw message either
+                    RuleSupport.escapedCauseChain(loadFailure));
         }
         // The anchor-free guard is phrased on the trust OPTIONS alone, where the JWKS sibling also
         // accepts a loaded KeyStore: this resolver hands the clients the options directly, so a bucket
@@ -163,7 +168,7 @@ public class EgressTrustProfileResolver {
                     "gateway.yaml names egress_tls.upstream_tls_profile '" + shownProfile
                             + "' but that profile carries no trust material — the egress clients would "
                             + "verify upstreams against the JVM default trust store instead of the "
-                            + "anchors the name promises; define it via quarkus.tls." + shownProfile
+                            + "anchors the name promises; define it via quarkus.tls." + keyProfile
                             + ".trust-store.*");
         }
         return trustOptions;

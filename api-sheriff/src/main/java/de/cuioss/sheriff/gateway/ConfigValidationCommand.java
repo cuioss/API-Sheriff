@@ -170,8 +170,9 @@ public final class ConfigValidationCommand {
                     "the operator portal.html refusal: the template file is deployment material,"
                             + " checked at boot"),
             new NotChecked("access log",
-                    "access_log.enabled and the fixed line pattern against the running gateway's resolved"
-                            + " quarkus.http.access-log.enabled / .pattern: the running configuration,"
+                    "access_log.enabled, the fixed line pattern and the recorded request start time against"
+                            + " the running gateway's resolved quarkus.http.access-log.enabled / .pattern and"
+                            + " quarkus.http.record-request-start-time: the running configuration,"
                             + " checked at boot (ApiSheriff-200)"));
 
     private static final String POLICY_LINE = "POLICY: ${VAR} placeholders were resolved from the environment"

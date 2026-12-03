@@ -42,10 +42,17 @@ import javax.net.ssl.TrustManagerFactory;
  * category, and sends one HTTPS request to the test boot's terminated listener.
  * <p>
  * The capture is a {@link Handler} on the access-log logger itself, so it sees the line exactly as the
- * log record carries it, whatever the console format. Quarkus writes the line in the response's
- * body-end handler, which runs when the response is ended and before its bytes reach the client — so a
- * line is captured by the time the client holds the complete response, and its absence then is an
- * observation rather than a race.
+ * log record carries it, whatever the console format.
+ * <p>
+ * <strong>What the timing guarantees, and what it does not.</strong> Quarkus writes the line in the
+ * response's body-end handler. Vert.x runs that handler on the thread that ends the response, right
+ * <em>after</em> it has handed the response's last bytes to the connection
+ * ({@code Http1xServerResponse.end} calls {@code writeToChannel} first and the body-end handler second).
+ * The client runs on another thread and can therefore hold the complete response before the line is
+ * captured. Holding the response is not evidence that the line was written. A test expecting a line
+ * waits for it, bounded, before asserting on it. A test expecting no line can observe only that none
+ * arrived within a bounded window, which is evidence of absence within that window and not proof that
+ * none is ever written.
  */
 final class AccessLogLines extends Handler {
 
@@ -98,6 +105,15 @@ final class AccessLogLines extends Handler {
      */
     List<String> containing(String fragment) {
         return lines.stream().filter(line -> line.contains(fragment)).toList();
+    }
+
+    /**
+     * @param fragment a fragment unique to one request
+     * @return whether at least one captured line contains the fragment — the condition a test waits on
+     *         before asserting on the line
+     */
+    boolean hasLineContaining(String fragment) {
+        return !containing(fragment).isEmpty();
     }
 
     /**

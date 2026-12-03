@@ -25,6 +25,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import de.cuioss.sheriff.gateway.config.NeutralPolicyConfigSource;
+import de.cuioss.sheriff.gateway.testsupport.Awaits;
 import de.cuioss.test.generator.Generators;
 import de.cuioss.test.generator.junit.EnableGeneratorController;
 import io.quarkus.test.common.QuarkusTestResourceLifecycleManager;
@@ -49,7 +50,9 @@ import org.junit.jupiter.api.Test;
  * contain none of the three — so the test goes red when the shipped pattern is widened to the request
  * line ({@code %r}), the request URI ({@code %U}), the query or a header token. The line is also matched
  * field by field against what the pattern names, so the redaction is observed on a line that was
- * actually written, never on the absence of one.
+ * actually written, never on the absence of one. Each test waits, bounded, for its line before
+ * asserting on it: the line is written after the response's bytes are handed to the connection, so
+ * holding the response does not mean the line exists yet (see {@link AccessLogLines}).
  * <p>
  * <strong>Why the directory is a system property.</strong> The projection runs while the configuration
  * system is still being built and reads only the {@code sheriff.config.dir} system property or the
@@ -138,6 +141,8 @@ class AccessLogRedactionTest {
         HttpResponse<String> response = AccessLogLines.get(httpsUrl.getPort(),
                 "/proxy/" + segment + "?access_token=" + querySecret,
                 Map.of("Authorization", "Bearer " + bearerSecret, "Cookie", "session=" + cookieSecret));
+        Awaits.until(() -> accessLog.hasLineContaining(segment), "the access-log line of the routed request",
+                Awaits.CONNECT_CEILING_SECONDS);
 
         List<String> lines = accessLog.containing(segment);
         assertEquals(1, lines.size(), () -> "one access-log line per request, got " + lines);
@@ -165,6 +170,8 @@ class AccessLogRedactionTest {
 
         HttpResponse<String> response = AccessLogLines.get(httpsUrl.getPort(),
                 "/" + segment + "?code=" + querySecret, Map.of("Authorization", "Bearer " + bearerSecret));
+        Awaits.until(() -> accessLog.hasLineContaining(segment), "the access-log line of the unrouted request",
+                Awaits.CONNECT_CEILING_SECONDS);
 
         List<String> lines = accessLog.containing(segment);
         assertEquals(1, lines.size(), () -> "one access-log line per request, got " + lines);
@@ -175,5 +182,32 @@ class AccessLogRedactionTest {
                         () -> "the branch field renders '-' when no route was selected — got: " + line),
                 () -> assertFalse(line.contains(querySecret), "a query-string secret must never reach the line"),
                 () -> assertFalse(line.contains(bearerSecret), "an Authorization value must never reach the line"));
+    }
+
+    /**
+     * The verb gate ends a routed request by throwing, ahead of the rest of the pipeline. To this
+     * untrusted caller the rejection is answered as the uniform {@code 404}, the same status an unrouted
+     * request receives, so the branch field is what tells the two apart. The branch is resolved from the
+     * route alone, so the line carries it like any other routed request's line. Had the branch been
+     * recorded after the verb gate, the field would render {@code -} here.
+     */
+    @Test
+    @DisplayName("A routed request the verb gate rejects writes its branch too")
+    void verbGateRejectionWritesTheBranch() throws Exception {
+        String segment = Generators.letterStrings(16, 24).next();
+
+        HttpResponse<String> response = AccessLogLines.get(httpsUrl.getPort(), "/gated/" + segment, Map.of());
+        Awaits.until(() -> accessLog.hasLineContaining(segment), "the access-log line of the verb-gate rejection",
+                Awaits.CONNECT_CEILING_SECONDS);
+
+        List<String> lines = accessLog.containing(segment);
+        assertEquals(1, lines.size(), () -> "one access-log line per request, got " + lines);
+        String line = lines.getFirst();
+        assertAll("a verb-gate rejection is a routed request",
+                () -> assertEquals(404, response.statusCode(),
+                        "the precondition: the GET reaches the POST-only route, the verb gate rejects it, and "
+                                + "the rejection is answered as the uniform 404 rather than dispatched"),
+                () -> assertTrue(line.matches("^GET /gated/" + segment + " HTTP/1\\.1 404 (\\d+|-) \\d+ none$"),
+                        () -> "the branch field carries the route's 'none' branch — got: " + line));
     }
 }

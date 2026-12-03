@@ -79,8 +79,14 @@ at least 30 seconds. The values are fixed constants of `BffRuntimeProducer`, not
 no jitter is applied. ADR-0084 records that decision.
 
 The datum keeps its meaning under the cache. `resolved` says the most recent refresh produced a
-document, `failed` that it threw or that the state could not be read. A `failed` datum inside the grace period does not mean logins fail:
-the stale document is still served.
+document, `failed` that it threw or that the state could not be read. What a `failed` datum means for
+logins depends on whether an earlier resolution produced a document:
+
+* *A failed refresh of a cached document.* Inside the grace period it does not mean logins fail: the
+  stale document is still served.
+* *Nothing cached.* When the first resolution failed, or the state could not be read because the
+  back channel failed to build, no resolver has a document to serve. Logins fail at once, and the
+  grace period offers nothing.
 
 === The boundary with JWKS readiness
 
@@ -166,8 +172,10 @@ fixed token and the cause stays in the log.
   until an engine use refreshes the document, at the earliest one hour after it was resolved. The probe
   accepts this lag in exchange for sending no request.
 * *A gateway can be `UP` while every login fails.* This is deliberate. The alert for that state is
-  `oidc_discovery: failed`, not the verdict. Inside the 24-hour grace period a `failed` datum is the
-  early warning: logins still work on the stale document until the grace period ends.
+  `oidc_discovery: failed`, not the verdict. A `failed` datum is an early warning only when an earlier
+  resolution produced a document: inside the 24-hour grace period, logins still work on that stale
+  document until the grace period ends. When nothing was ever cached -- the first resolution failed, or
+  the back channel could not be built -- `failed` means logins are failing now.
 
 == Links
 

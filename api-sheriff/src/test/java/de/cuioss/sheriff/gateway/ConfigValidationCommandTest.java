@@ -210,6 +210,8 @@ class ConfigValidationCommandTest {
                     () -> assertEquals(1, accessLog.size(), () -> "exactly one access-log line in " + outLines()),
                     () -> assertTrue(accessLog.getFirst().contains("quarkus.http.access-log.enabled"),
                             () -> "the line names the resolved keys it compares against: " + accessLog),
+                    () -> assertTrue(accessLog.getFirst().contains("quarkus.http.record-request-start-time"),
+                            () -> "the line names the start-time key the check compares too: " + accessLog),
                     () -> assertTrue(accessLog.getFirst().contains("ApiSheriff-200"),
                             () -> "the line names how the boot reports it: " + accessLog));
         }

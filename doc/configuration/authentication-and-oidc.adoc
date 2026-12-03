@@ -326,9 +326,12 @@ or `cookie`) the payload carries two more data, on `UP` and `DOWN`, with or with
 | `failed`
 | The most recent attempt threw, or the state could not be read at all: a read that throws is caught
   and reported as `failed`, never as a `DOWN` verdict. A failed attempt caches nothing; the next
-  attempt waits at least 30 seconds and is made by the next engine use. While refreshes fail, the last
-  resolved document is still served for 24 hours past its one-hour time to live, so a `failed` inside
-  that grace period does not yet stop logins. The payload carries no cause.
+  attempt waits at least 30 seconds and is made by the next engine use. When an earlier resolution
+  produced a document, that document is still served for 24 hours past its one-hour time to live
+  while refreshes fail, so a `failed` inside that grace period does not yet stop logins. When nothing
+  was ever cached -- the first resolution failed, or the back channel could not be built and the state
+  could not be read -- there is no document to serve, and `failed` means logins fail now. The payload
+  carries no cause.
 |===
 
 The time to live, grace period and retry interval are fixed, not configuration keys

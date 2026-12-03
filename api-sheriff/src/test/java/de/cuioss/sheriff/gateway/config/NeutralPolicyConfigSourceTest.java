@@ -24,6 +24,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.StreamSupport;
 
+import de.cuioss.sheriff.gateway.config.load.ConfigLoader;
+import de.cuioss.sheriff.gateway.config.load.EnvSecretResolver;
+import de.cuioss.sheriff.gateway.config.model.AccessLogConfig;
 import io.smallrye.config.SmallRyeConfigBuilder;
 import org.eclipse.microprofile.config.Config;
 import org.eclipse.microprofile.config.spi.ConfigSource;
@@ -33,6 +36,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /**
@@ -69,6 +73,9 @@ class NeutralPolicyConfigSourceTest {
 
     /** A widened pattern a deployment could try to supply: the request line carries the query string. */
     private static final String DEPLOYMENT_PATTERN = "%r %{i,Authorization}";
+
+    /** The environment variable the placeholder cases drive {@code access_log.enabled} from. */
+    private static final String ACCESS_LOG_VARIABLE = "SHERIFF_ACCESS_LOG";
 
     /** The ordinal SmallRye gives the environment-variable source — the precedence being contested. */
     private static final int ENVIRONMENT_ORDINAL = 300;
@@ -121,11 +128,38 @@ class NeutralPolicyConfigSourceTest {
      * competing deployment values present at the environment source's ordinal.
      */
     private @Nullable String resolveAgainst(Map<String, String> deploymentValues, String key) {
+        return resolveThrough(new NeutralPolicyConfigSource(configDir), deploymentValues, key);
+    }
+
+    /**
+     * Like {@link #resolveAgainst}, with the source resolving an {@code access_log.enabled} placeholder
+     * against the given environment instead of the process's.
+     */
+    private @Nullable String resolveWith(EnvSecretResolver environment, Map<String, String> deploymentValues,
+            String key) {
+        return resolveThrough(new NeutralPolicyConfigSource(configDir, environment), deploymentValues, key);
+    }
+
+    private static @Nullable String resolveThrough(NeutralPolicyConfigSource source,
+            Map<String, String> deploymentValues, String key) {
         Config config = new SmallRyeConfigBuilder()
-                .withSources(new NeutralPolicyConfigSource(configDir))
+                .withSources(source)
                 .withSources(new StandInEnvironmentSource(deploymentValues))
                 .build();
         return config.getOptionalValue(key, String.class).orElse(null);
+    }
+
+    private static String placeholderDocument(String placeholder) {
+        return "version: 1\naccess_log:\n  enabled: \"" + placeholder + "\"\n";
+    }
+
+    /**
+     * @param variable the one variable the environment defines
+     * @param value    its value, or {@code null} for an unset variable
+     * @return an engine resolving against exactly that environment
+     */
+    private static EnvSecretResolver environmentWith(String variable, @Nullable String value) {
+        return new EnvSecretResolver(name -> variable.equals(name) ? value : null);
     }
 
     private @Nullable String resolveAgainstDeploymentValue() {
@@ -232,11 +266,61 @@ class NeutralPolicyConfigSourceTest {
 
             assertAll("the environment can neither switch the log on nor change its line",
                     () -> assertEquals("false", resolveAgainst(deployment, ACCESS_LOG_ENABLED),
-                            "only a literal access_log.enabled: true switches the log on — the fail-safe "
+                            "only a value the loader binds as true switches the log on — the fail-safe "
                                     + "direction for every other shape, which ConfigLoader rejects moments later"),
                     () -> assertEquals(NeutralPolicyConfigSource.ACCESS_LOG_LINE_PATTERN,
                             resolveAgainst(deployment, ACCESS_LOG_PATTERN),
                             "the pattern is projected even while the log is off, so it can never be pre-widened"));
+        }
+
+        /**
+         * The switch the source projects from a placeholder is the switch {@code ConfigLoader} binds from
+         * the same document and the same environment — asserted against the real loader, so the two
+         * derivations are compared rather than each one against a hand-written expectation. Without the
+         * placeholder resolution in the source, every row whose loader binds {@code true} projects
+         * {@code false}, and the boot parity check would refuse that valid configuration.
+         */
+        @ParameterizedTest(name = "[{index}] enabled: \"{0}\" with {1}={2}")
+        @DisplayName("A placeholder switch projects exactly the switch ConfigLoader binds from it")
+        @CsvSource(delimiter = '|', nullValues = "unset", value = {
+                "${" + ACCESS_LOG_VARIABLE + ":-true}  | " + ACCESS_LOG_VARIABLE + " | unset | true",
+                "${" + ACCESS_LOG_VARIABLE + "}        | " + ACCESS_LOG_VARIABLE + " | TRUE  | true",
+                "${" + ACCESS_LOG_VARIABLE + ":-false} | " + ACCESS_LOG_VARIABLE + " | true  | true",
+                "${" + ACCESS_LOG_VARIABLE + ":-false} | " + ACCESS_LOG_VARIABLE + " | unset | false",
+                "${" + ACCESS_LOG_VARIABLE + "}        | " + ACCESS_LOG_VARIABLE + " | false | false"
+        })
+        void placeholderSwitchProjectsTheBoundSwitch(String placeholder, String variable, @Nullable String value,
+                boolean bound) throws Exception {
+            writeGateway(placeholderDocument(placeholder));
+            EnvSecretResolver environment = environmentWith(variable, value);
+
+            boolean loaderBinds = AccessLogConfig.switchedOn(
+                    new ConfigLoader(configDir, environment).load(defaulted -> {
+                    }).gateway().accessLog());
+
+            assertAll("the projection and the loader read the same placeholder the same way",
+                    () -> assertEquals(bound, loaderBinds, "the precondition: the loader binds the expected switch"),
+                    () -> assertEquals(String.valueOf(loaderBinds),
+                            resolveWith(environment, Map.of(ACCESS_LOG_ENABLED, String.valueOf(!loaderBinds)),
+                                    ACCESS_LOG_ENABLED),
+                            "the projected switch must be the bound one, over a competing environment value"));
+        }
+
+        @ParameterizedTest
+        @DisplayName("A placeholder the loader would refuse projects the log off, over the environment")
+        @ValueSource(strings = {
+                "${" + ACCESS_LOG_VARIABLE + "}",
+                "${" + ACCESS_LOG_VARIABLE,
+                "${" + ACCESS_LOG_VARIABLE + ":-yes}"
+        })
+        void unresolvablePlaceholderProjectsTheLogOff(String placeholder) throws Exception {
+            writeGateway(placeholderDocument(placeholder));
+
+            assertEquals("false", resolveWith(environmentWith(ACCESS_LOG_VARIABLE, null),
+                            Map.of(ACCESS_LOG_ENABLED, "true"), ACCESS_LOG_ENABLED),
+                    "an unset variable without a default, a malformed placeholder and a non-boolean resolution "
+                            + "are refused by ConfigLoader moments later, so the early reader stays silent and "
+                            + "projects the fail-safe off");
         }
 
         @Test

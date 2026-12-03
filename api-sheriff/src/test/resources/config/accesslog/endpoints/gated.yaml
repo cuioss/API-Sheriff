@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=../../../../../main/resources/schema/endpoint.schema.json
+# One require: none route whose endpoint admits POST only, so a GET to /gated/... is routed and then
+# rejected by the verb gate (answered to the untrusted test client as the uniform 404).
+# AccessLogRedactionTest asserts that the access-log line of that rejection still carries the 'none'
+# authentication branch: the branch is recorded before the stages that can end a routed request by
+# throwing.
+endpoint:
+  id: gated
+  base_url: UPSTREAM
+  auth:
+    require: none
+  allowed_methods: [POST]
+  routes:
+    - id: gated-all
+      match:
+        path_prefix: /gated

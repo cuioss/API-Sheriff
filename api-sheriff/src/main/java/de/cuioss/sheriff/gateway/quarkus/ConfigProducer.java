@@ -111,6 +111,13 @@ public class ConfigProducer {
     String resolvedAccessLogPattern;
 
     /**
+     * Whether the running gateway records each request's start time — the input of the line's duration
+     * token; compared alongside the switch while the log is on. Quarkus' own default is {@code false}.
+     */
+    @ConfigProperty(name = NeutralPolicyConfigSource.RECORD_REQUEST_START_TIME, defaultValue = "false")
+    boolean resolvedRecordRequestStartTime;
+
+    /**
      * The placeholder substitution engine the boot pipeline resolves {@code ${VAR}} references
      * through — the process environment by default. Package-private so a test can supply a fixed
      * lookup and prove the boot and the offline check resolve through the same engine.
@@ -241,7 +248,7 @@ public class ConfigProducer {
             throw abort(outcome.violations());
         }
         List<ConfigError> accessLogViolations = accessLogParityViolations(assembly.gateway(),
-                resolvedAccessLogEnabled, resolvedAccessLogPattern);
+                resolvedAccessLogEnabled, resolvedAccessLogPattern, resolvedRecordRequestStartTime);
         if (!accessLogViolations.isEmpty()) {
             throw abort(accessLogViolations);
         }
@@ -269,17 +276,26 @@ public class ConfigProducer {
      * The judgement lives here rather than on the {@code ValidationRule} seam because it needs the
      * resolved Quarkus configuration, which exists only in the running gateway: the rule package judges
      * the bound documents alone and also runs offline (ADR-0062), where the bound block's only judgement
-     * is the schema's boolean typing. The pattern is compared only while the log is on, because a line
-     * that is never written cannot carry anything; a refusal names the keys and never echoes the
-     * resolved pattern.
+     * is the schema's boolean typing.
+     * <p>
+     * Three keys are compared, which are every key the projection emits for the access log: the switch
+     * always, and — only while the log is on, because a line that is never written cannot carry or lose
+     * anything — the pattern, which must be the fixed one, and
+     * {@code quarkus.http.record-request-start-time}, which must be {@code true}: without it the
+     * line's duration token renders {@code -}, so a {@code -D} override of it would silently drop the
+     * duration from every line. A refusal names the keys and never echoes the resolved pattern.
      *
-     * @param gateway         the bound gateway document
-     * @param resolvedEnabled the {@code quarkus.http.access-log.enabled} value the running gateway resolved
-     * @param resolvedPattern the {@code quarkus.http.access-log.pattern} value the running gateway resolved
+     * @param gateway                  the bound gateway document
+     * @param resolvedEnabled          the {@code quarkus.http.access-log.enabled} value the running gateway
+     *                                 resolved
+     * @param resolvedPattern          the {@code quarkus.http.access-log.pattern} value the running gateway
+     *                                 resolved
+     * @param resolvedRecordStartTime  the {@code quarkus.http.record-request-start-time} value the running
+     *                                 gateway resolved
      * @return the refusals, empty when the running access log is exactly the projected one
      */
     static List<ConfigError> accessLogParityViolations(GatewayConfig gateway, boolean resolvedEnabled,
-            String resolvedPattern) {
+            String resolvedPattern, boolean resolvedRecordStartTime) {
         boolean declared = AccessLogConfig.switchedOn(gateway.accessLog());
         if (declared != resolvedEnabled) {
             return List.of(new ConfigError(RuleSupport.GATEWAY_FILE, ACCESS_LOG_ENABLED_POINTER,
@@ -298,6 +314,14 @@ public class ConfigProducer {
                             + "pattern is not configurable: remove the -D%s override (ADR-0088)").formatted(
                             NeutralPolicyConfigSource.ACCESS_LOG_PATTERN,
                             NeutralPolicyConfigSource.ACCESS_LOG_PATTERN)));
+        }
+        if (resolvedEnabled && !resolvedRecordStartTime) {
+            return List.of(new ConfigError(RuleSupport.GATEWAY_FILE, ACCESS_LOG_POINTER,
+                    ("the access log is on, but the running gateway resolved %s=false, so the duration field of "
+                            + "every line would render '-'. The key is projected true while the log is on and "
+                            + "is not configurable: remove the -D%s override (ADR-0088)").formatted(
+                            NeutralPolicyConfigSource.RECORD_REQUEST_START_TIME,
+                            NeutralPolicyConfigSource.RECORD_REQUEST_START_TIME)));
         }
         return List.of();
     }

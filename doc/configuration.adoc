@@ -745,7 +745,8 @@ gateway writes no access-log line.
 | `enabled`
 | `false`
 | `true` writes one line per request in the gateway's fixed pattern; `false` writes none. Required
-  when the block is declared.
+  when the block is declared. A `${VAR}` or `${VAR:-default}` placeholder is accepted and switches the
+  log on when it resolves to `true`.
 |===
 
 What a line carries, and what it never carries, is described in
@@ -757,9 +758,11 @@ the fixed `quarkus.http.access-log.pattern` at a configuration ordinal above the
 `QUARKUS_HTTP_ACCESS_LOG_ENABLED` and `QUARKUS_HTTP_ACCESS_LOG_PATTERN` change nothing. The
 projection reads `gateway.yaml` from the directory named by the `sheriff.config.dir` system property
 or the `SHERIFF_CONFIG_DIR` environment variable (default `config`), before the rest of the
-configuration exists. The gateway refuses to start when the access log it resolved differs from the
-one this block projects -- a `-Dquarkus.http.access-log.enabled` or `-Dquarkus.http.access-log.pattern`
-system property, or a configuration directory named somewhere the projection cannot read it. The
+configuration exists. While the log is on it also projects `quarkus.http.record-request-start-time`
+as `true`, which the line's duration field needs. The gateway refuses to start when the access log it
+resolved differs from the one this block projects -- a `-Dquarkus.http.access-log.enabled` or
+`-Dquarkus.http.access-log.pattern` system property, a `-Dquarkus.http.record-request-start-time=false`
+while the log is on, or a configuration directory named somewhere the projection cannot read it. The
 offline check `--validate-config` validates the block's shape only; the parity check needs the
 running configuration.
 

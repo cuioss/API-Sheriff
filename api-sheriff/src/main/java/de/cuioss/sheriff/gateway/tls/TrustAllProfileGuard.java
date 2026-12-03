@@ -48,10 +48,11 @@ public class TrustAllProfileGuard {
      *
      * <p>
      * The refusal is written to the boot log, and both the subject and the profile name carry configured
-     * free-form text, so each is escaped here (CWE-117): the subject through
-     * {@link RuleSupport#renderForLog}, uncapped so a long clause is never cut and a subject the caller
-     * already escaped passes unchanged, the profile name through {@link RuleSupport#renderForMessage}.
-     * The consequence is the caller's fixed text.
+     * free-form text, so each is escaped here (CWE-117), and both uncapped through
+     * {@link RuleSupport#renderForLog}: the subject so a long clause is never cut and a subject the caller
+     * already escaped passes unchanged, the profile name because it is embedded in the
+     * {@code quarkus.tls.<name>.*} keys the refusal points at, and a capped name would name a different
+     * key than the one the runtime reads. The consequence is the caller's fixed text.
      *
      * @param configuration the runtime's configuration of the named profile
      * @param subject       the leading clause of the refusal, naming who declared which profile
@@ -63,11 +64,11 @@ public class TrustAllProfileGuard {
             String consequence) {
         Objects.requireNonNull(configuration, "configuration");
         if (configuration.isTrustAll()) {
-            String shownProfile = RuleSupport.renderForMessage(tlsProfile);
+            String keyProfile = RuleSupport.renderForLog(tlsProfile);
             throw new GatewayException(EventType.CONFIG_INVALID,
-                    RuleSupport.renderForLog(subject) + " but that profile sets quarkus.tls." + shownProfile
+                    RuleSupport.renderForLog(subject) + " but that profile sets quarkus.tls." + keyProfile
                             + ".trust-all — " + consequence + "; bind the profile to real anchors via quarkus.tls."
-                            + shownProfile + ".trust-store.*");
+                            + keyProfile + ".trust-store.*");
         }
     }
 }

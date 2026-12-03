@@ -15,6 +15,13 @@
  */
 package de.cuioss.sheriff.gateway.config.validation.rule;
 
+import java.io.Serial;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Set;
+
 import de.cuioss.sheriff.gateway.config.PolicyBlock;
 import de.cuioss.sheriff.gateway.config.PolicyBlock.ScopeChain;
 import de.cuioss.sheriff.gateway.config.RouteTableBuilder;
@@ -41,7 +48,8 @@ import org.jspecify.annotations.Nullable;
  * Each helper exists exactly once. {@link #renderForMessage} and its uncapped sibling
  * {@link #renderForLog} are the CWE-117 escaping of the boot log: the route-table and WebSocket-relay
  * log records and the boot sink that logs every violation reuse them rather than carrying an escaper of
- * their own. The offline {@code --validate-config} report is escaped by a second escaper,
+ * their own, and {@link #escapedCauseChain} applies the same escaping to the cause chain a boot refusal
+ * attaches. The offline {@code --validate-config} report is escaped by a second escaper,
  * {@code ConfigValidationCommand.asSingleReportLine}, which renders a whole report line rather than one
  * value: a line feed becomes the two characters {@code \n}, a tab is kept, and every other control
  * character and every format, line-separator and paragraph-separator character becomes {@code ?}.
@@ -161,6 +169,61 @@ public class RuleSupport {
      */
     public static String renderForLog(String value) {
         return escapeForgingCharacters(value, value.length());
+    }
+
+    /**
+     * Copies a failure's cause chain so that it carries only escaped text, for attaching as the cause of
+     * a refusal whose own message already echoes the failure escaped.
+     * <p>
+     * A boot failure report prints the cause chain of the exception that ended the boot, one
+     * {@code Caused by: <class>: <message>} line per link, and a third-party message — a runtime quoting
+     * a deployment key's value — can carry a line feed that would start a forged line there (CWE-117).
+     * Each link of the copy keeps what makes a stack trace useful: the original's class name, rendered as
+     * the link's own {@code toString()} prefix, and its stack frames; only its message is passed through
+     * {@link #renderForLog}. Suppressed exceptions are not copied, and a link the chain already visited
+     * ends the copy, so a cyclic chain terminates.
+     *
+     * @param failure the caught failure, raw
+     * @return the escaped copy of {@code failure} and its causes, never {@code failure} itself
+     */
+    public static Throwable escapedCauseChain(Throwable failure) {
+        List<Throwable> chain = new ArrayList<>();
+        Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (Throwable link = failure; link != null && visited.add(link); link = link.getCause()) {
+            chain.add(link);
+        }
+        EscapedThrowable copy = null;
+        for (Throwable link : chain.reversed()) {
+            String message = link.getMessage();
+            copy = new EscapedThrowable(link.getClass().getName(), message == null ? null : renderForLog(message),
+                    copy);
+            copy.setStackTrace(link.getStackTrace());
+        }
+        return copy;
+    }
+
+    /**
+     * One link of {@link #escapedCauseChain}: the escaped message under the original's class name, which
+     * {@link #toString()} renders exactly as the original would have been rendered.
+     */
+    private static final class EscapedThrowable extends Exception {
+
+        @Serial
+        private static final long serialVersionUID = 1L;
+
+        private final String originalClassName;
+
+        private EscapedThrowable(String originalClassName, @Nullable String escapedMessage,
+                @Nullable Throwable escapedCause) {
+            super(escapedMessage, escapedCause, false, true);
+            this.originalClassName = originalClassName;
+        }
+
+        @Override
+        public String toString() {
+            String message = getMessage();
+            return message == null ? originalClassName : originalClassName + ": " + message;
+        }
     }
 
     /**

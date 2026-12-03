@@ -40,7 +40,7 @@ import org.junit.jupiter.params.provider.ValueSource;
  * access log the running gateway resolved is not the one the bound {@code access_log} block projects.
  * <p>
  * Each case drives the producer's real boot path — a {@code gateway.yaml} on disk, the startup
- * assembly — with the two resolved Quarkus values set the way the container would inject them, so the
+ * assembly — with the three resolved Quarkus values set the way the container would inject them, so the
  * refusal is observed where an operator meets it: an aborted boot and its ERROR records. The cases that
  * boot are the matched controls of the cases that refuse: the same document boots when the resolved
  * values are the projected ones.
@@ -77,14 +77,24 @@ class ConfigProducerAccessLogParityTest {
     @TempDir
     Path configDir;
 
+    /**
+     * A producer over {@code gatewayYaml} whose resolved start-time key is the one the projection emits
+     * for the resolved switch — {@code true} while the log is on — so a case varies only what it names.
+     */
     private ConfigProducer producerFor(String gatewayYaml, boolean resolvedEnabled, String resolvedPattern)
             throws IOException {
+        return producerFor(gatewayYaml, resolvedEnabled, resolvedPattern, resolvedEnabled);
+    }
+
+    private ConfigProducer producerFor(String gatewayYaml, boolean resolvedEnabled, String resolvedPattern,
+            boolean resolvedRecordStartTime) throws IOException {
         Files.writeString(configDir.resolve("gateway.yaml"), gatewayYaml);
         ConfigProducer producer = new ConfigProducer();
         producer.configDir = configDir.toString();
         producer.frameworkBodyLimit = MemorySize.of(FRAMEWORK_LIMIT_BYTES);
         producer.resolvedAccessLogEnabled = resolvedEnabled;
         producer.resolvedAccessLogPattern = resolvedPattern;
+        producer.resolvedRecordRequestStartTime = resolvedRecordStartTime;
         return producer;
     }
 
@@ -149,5 +159,31 @@ class ConfigProducerAccessLogParityTest {
         LogAsserts.assertLogMessagePresentContaining(TestLogLevel.ERROR, "'" + ConfigProducer.ACCESS_LOG_POINTER + "'");
         assertTrue(TestLoggerFactory.getTestHandler().resolveLogMessagesContaining(TestLogLevel.ERROR, "%{i,")
                 .isEmpty(), "the refusal names the key and never echoes the resolved pattern");
+    }
+
+    @Test
+    @DisplayName("A start time that is not recorded refuses the boot while the log is on")
+    void unrecordedStartTimeRefusesWhileOn() throws Exception {
+        ConfigProducer producer = producerFor(ACCESS_LOG_ON, true, NeutralPolicyConfigSource.ACCESS_LOG_LINE_PATTERN,
+                false);
+
+        assertThrows(IllegalStateException.class, () -> producer.onStartup(null),
+                "without a recorded start time the duration field of every line renders '-', so a "
+                        + "-Dquarkus.http.record-request-start-time=false must not pass the check");
+
+        LogAsserts.assertLogMessagePresentContaining(TestLogLevel.ERROR,
+                "-D" + NeutralPolicyConfigSource.RECORD_REQUEST_START_TIME);
+    }
+
+    @Test
+    @DisplayName("A start time that is not recorded boots while the log is off")
+    void unrecordedStartTimeBootsWhileOff() throws Exception {
+        ConfigProducer producer = producerFor(ACCESS_LOG_OFF, false, NeutralPolicyConfigSource.ACCESS_LOG_LINE_PATTERN,
+                false);
+
+        GatewayConfig gateway = producer.gatewayConfig();
+
+        assertFalse(AccessLogConfig.switchedOn(gateway.accessLog()),
+                "a line that is never written has no duration to lose, so the key is not compared while off");
     }
 }

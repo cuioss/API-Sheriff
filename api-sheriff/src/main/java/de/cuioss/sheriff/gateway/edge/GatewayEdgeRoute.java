@@ -744,17 +744,23 @@ public class GatewayEdgeRoute {
             // (a stage-1 rejection, an unrouted 404, the CORS preflight) keeps the global block.
             securityHeadersStage.applyRouteHeaders(request, route.securityHeaders(),
                     route.matcher().matchHeaderNames());
-            verbGateStage.process(request);
-            thoroughChecksStage.process(request, route.effectiveAllowedPaths());
             // Resolve the authentication branch through the same pure resolver stage 4 calls again,
-            // so the CSRF gate below and the authentication stage cannot disagree on it. Only a
-            // session_fallback route meters its branch — a plain route's branch is its posture and
-            // carries no signal, so it never touches sheriff_auth_branch_total.
+            // so the CSRF gate below and the authentication stage cannot disagree on it. It reads only
+            // the route's posture and whether an Authorization header is present, neither of which the
+            // verb gate or the thorough checks change, so it is resolved here, ahead of both.
             AuthConfig effectiveAuth = route.effectiveAuth();
             AuthBranch branch = AuthBranch.resolve(effectiveAuth, request);
             // The access log's branch token reads this (ADR-0088): the bounded label only, never request
-            // input. Written on every routed request, whether or not the log is on — one map entry.
+            // input. Written on every routed request, whether or not the log is on — one map entry — and
+            // for the same reason as the metrics label above it is written before the stages that can end
+            // the request by throwing, so a verb-gate or thorough-checks rejection carries it too — also
+            // when an untrusted caller receives that rejection as the uniform 404.
             ctx.put(NeutralPolicyConfigSource.AUTH_BRANCH_DATA_KEY, branch.label());
+            verbGateStage.process(request);
+            thoroughChecksStage.process(request, route.effectiveAllowedPaths());
+            // Only a session_fallback route meters its branch — a plain route's branch is its posture and
+            // carries no signal, so it never touches sheriff_auth_branch_total. Metered only once the
+            // request has passed the two stages above, as before.
             if (effectiveAuth.effectiveSessionFallback()) {
                 sheriffMetrics.recordAuthBranch(route.id(), branch);
             }

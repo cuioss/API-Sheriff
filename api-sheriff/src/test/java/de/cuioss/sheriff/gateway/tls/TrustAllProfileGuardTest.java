@@ -106,6 +106,26 @@ class TrustAllProfileGuardTest {
                 () -> assertEquals(-1, message.indexOf('\n'), "no raw line feed in the refusal"));
     }
 
+    /**
+     * The profile name is embedded in the two {@code quarkus.tls.<name>.*} keys the refusal points at,
+     * which are the keys the runtime reads, so it is never capped: a name past the 60-character echo cap
+     * would otherwise name keys that bind nothing.
+     */
+    @Test
+    @DisplayName("a profile name longer than the echo cap stays whole in both runtime keys")
+    void longProfileNameStaysWholeInBothKeys() {
+        TlsConfiguration configuration = new TrustAllSignal(true);
+        String longProfile = tlsProfile + "-" + "a".repeat(60);
+
+        GatewayException thrown = assertThrows(GatewayException.class,
+                () -> TrustAllProfileGuard.refuseTrustAll(configuration, subject, longProfile, consequence));
+
+        assertEquals(subject + " but that profile sets quarkus.tls." + longProfile + ".trust-all — "
+                        + consequence + "; bind the profile to real anchors via quarkus.tls." + longProfile
+                        + ".trust-store.*", thrown.getMessage(),
+                "both keys must carry the whole profile name the runtime looks up");
+    }
+
     @Test
     @DisplayName("a missing configuration is rejected rather than read as not trust-all")
     void missingConfigurationIsRejected() {

@@ -162,11 +162,14 @@ public class JwksTrustProfileResolver {
      * The single fail-closed resolution core both public entry points share.
      *
      * <p>
-     * The raw {@code tlsProfile} is the registry lookup key; every refusal names it only through
-     * {@link RuleSupport#renderForMessage}, because the name is a free-form configured string and the
-     * refusal is written to the boot log (CWE-117). The {@code subject} arrives already escaped, and the
-     * runtime's own message for unloadable material is escaped uncapped through
-     * {@link RuleSupport#renderForLog}, since it may quote a deployment key's value.
+     * The raw {@code tlsProfile} is the registry lookup key; every refusal names it only escaped, because
+     * the name is a free-form configured string and the refusal is written to the boot log (CWE-117).
+     * Inside a suggested {@code quarkus.tls.<name>.*} key it is escaped uncapped through
+     * {@link RuleSupport#renderForLog}: a capped name would point the operator at a different key than
+     * the one the registry looks up. The {@code subject} arrives already escaped, and the runtime's own
+     * message for unloadable material is escaped uncapped too, since it may quote a deployment key's
+     * value. The load failure is attached as its {@link RuleSupport#escapedCauseChain escaped copy}, so
+     * the boot failure report that prints the cause chain cannot carry the raw message either.
      *
      * @param subject             the leading clause of every refusal, naming who declared which profile,
      *                            every configured value in it already escaped
@@ -176,11 +179,11 @@ public class JwksTrustProfileResolver {
      * @return the SSL context carrying the profile's trust anchors
      */
     private SSLContext resolveProfile(String subject, String trustAllConsequence, String tlsProfile) {
-        String shownProfile = RuleSupport.renderForMessage(tlsProfile);
+        String keyProfile = RuleSupport.renderForLog(tlsProfile);
         TlsConfiguration configuration = registry.get(tlsProfile)
                 .orElseThrow(() -> new GatewayException(EventType.CONFIG_INVALID,
                         subject + " but no such trust profile is configured — define it via "
-                                + "quarkus.tls." + shownProfile + ".trust-store.*"));
+                                + "quarkus.tls." + keyProfile + ".trust-store.*"));
         // Checked BEFORE the anchor-free guard below: a trust-all bucket carries trust options, so
         // it would otherwise pass that guard and yield a context accepting any certificate.
         TrustAllProfileGuard.refuseTrustAll(configuration, subject, tlsProfile, "the " + trustAllConsequence);
@@ -188,7 +191,7 @@ public class JwksTrustProfileResolver {
             throw new GatewayException(EventType.CONFIG_INVALID,
                     subject + " but that profile carries no trust material — it would verify the "
                             + "IdP against the JVM default trust store instead of the anchors the "
-                            + "name promises; define it via quarkus.tls." + shownProfile
+                            + "name promises; define it via quarkus.tls." + keyProfile
                             + ".trust-store.*");
         }
         try {
@@ -201,7 +204,8 @@ public class JwksTrustProfileResolver {
         } catch (Exception e) {
             throw new GatewayException(EventType.CONFIG_INVALID,
                     subject + " but its trust material could not be loaded: "
-                            + RuleSupport.renderForLog(String.valueOf(e.getMessage())), e);
+                            + RuleSupport.renderForLog(String.valueOf(e.getMessage())),
+                    RuleSupport.escapedCauseChain(e));
         }
     }
 }

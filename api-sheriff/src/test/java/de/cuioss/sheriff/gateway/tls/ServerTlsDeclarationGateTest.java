@@ -176,6 +176,26 @@ class ServerTlsDeclarationGateTest {
                     () -> assertTrue(message.contains("the TLS registry bucket '" + ESCAPED_BUCKET + "'"), message),
                     () -> assertEquals(-1, message.indexOf('\n'), "no raw line feed in the refusal"));
         }
+
+        /**
+         * The remedy suggests {@code quarkus.tls.<bucket>.key-store.*} keys. The bucket there is the name
+         * the runtime looks up, so it is escaped but never capped: a name past the 60-character echo cap
+         * would otherwise send the operator to a bucket that is not the selected one.
+         */
+        @Test
+        @DisplayName("The key-less bucket refusal keeps a bucket longer than the echo cap whole in every key")
+        void keepsALongBucketWholeInTheSuggestedKeys() {
+            String longBucket = "named-" + "b".repeat(60);
+
+            String message = messageOfRefusal(Map.of(DeclaredKeyMaterialKeys.HTTP_TLS_CONFIGURATION_NAME,
+                    longBucket));
+
+            assertAll("every suggested key names the whole bucket",
+                    () -> assertTrue(message.contains("quarkus.tls." + longBucket + ".key-store.* key"), message),
+                    () -> assertTrue(message.contains("quarkus.tls." + longBucket + ".key-store.p12.path"), message),
+                    () -> assertTrue(message.contains("quarkus.tls." + longBucket + ".key-store.pem.<id>.cert"),
+                            message));
+        }
     }
 
     @Nested

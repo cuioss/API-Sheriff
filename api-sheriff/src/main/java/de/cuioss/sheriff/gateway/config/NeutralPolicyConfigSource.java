@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import de.cuioss.sheriff.gateway.config.load.EnvSecretResolver;
 import de.cuioss.tools.logging.CuiLogger;
 import org.eclipse.microprofile.config.spi.ConfigSource;
 import org.eclipse.microprofile.config.spi.ConfigSourceProvider;
@@ -81,9 +82,10 @@ import org.yaml.snakeyaml.Yaml;
  * still happen once, later, in {@code ConfigLoader} and {@code ConfigValidator}. A malformed or absent
  * document is silently ignored here, because failing the boot is that pipeline's job and doing it twice
  * would produce a worse, earlier, context-free error. For the access log the two parses are held
- * together after the fact: {@code ConfigProducer} refuses the boot when the switch and pattern the
- * running gateway resolved differ from what the bound {@code access_log} block projects — the case
- * this source read a different directory than the loader, or a higher-ordinal source outranked it.
+ * together after the fact: {@code ConfigProducer} refuses the boot when the switch, the pattern or the
+ * request-start-time key the running gateway resolved differ from what the bound {@code access_log}
+ * block projects — the case this source read a different directory than the loader, or a
+ * higher-ordinal source outranked it.
  * <p>
  * <strong>What is projected — {@code management}.</strong> Exactly one key, and only when
  * {@code gateway.yaml} declares {@code management.tls.enabled: false}:
@@ -102,8 +104,12 @@ import org.yaml.snakeyaml.Yaml;
  * <p>
  * <strong>What is projected — {@code access_log}.</strong> Whenever the document is readable, the
  * switch and the line format are both projected, every time: {@value #ACCESS_LOG_ENABLED} is
- * {@code true} only when the document declares {@code access_log.enabled: true} and {@code false}
- * otherwise, and {@value #ACCESS_LOG_PATTERN} is always the fixed {@link #ACCESS_LOG_LINE_PATTERN}.
+ * {@code true} only when {@code access_log.enabled} is what the loader binds as {@code true} — the
+ * literal, or a {@code ${VAR}} / {@code ${VAR:-default}} placeholder resolving to it through the same
+ * {@link EnvSecretResolver} — and {@code false} otherwise, and {@value #ACCESS_LOG_PATTERN} is always
+ * the fixed {@link #ACCESS_LOG_LINE_PATTERN}. The {@code management} switch is read as a literal only:
+ * a placeholder there projects no opt-out whatever it resolves to, so the management interface keeps
+ * the posture its deployment keys select — HTTPS when key material is supplied.
  * The asymmetry with {@code management} is the point (ADR-0088): here the secure posture is "off, and
  * when on, this exact line", and silence would hand both keys to the environment — a
  * {@code QUARKUS_HTTP_ACCESS_LOG_PATTERN} could then widen the line to the request line or a header.
@@ -209,7 +215,20 @@ public final class NeutralPolicyConfigSource implements ConfigSource {
      * @param configDir the directory holding {@code gateway.yaml}
      */
     public NeutralPolicyConfigSource(Path configDir) {
-        this.projected = project(readPolicyBlocks(configDir));
+        this(configDir, new EnvSecretResolver());
+    }
+
+    /**
+     * Creates a source reading {@code gateway.yaml} from an explicit directory and resolving a
+     * placeholder in {@code access_log.enabled} through the given engine — package-private so a test
+     * can supply a fixed environment lookup.
+     *
+     * @param configDir           the directory holding {@code gateway.yaml}
+     * @param placeholderResolver the substitution engine the authoritative loader resolves the same
+     *                            placeholder through
+     */
+    NeutralPolicyConfigSource(Path configDir, EnvSecretResolver placeholderResolver) {
+        this.projected = project(readPolicyBlocks(configDir), placeholderResolver);
     }
 
     @Override
@@ -240,8 +259,10 @@ public final class NeutralPolicyConfigSource implements ConfigSource {
     /**
      * The access-log keys this source projects for a given switch — the one derivation the source
      * applies. The boot-time parity check in {@code ConfigProducer} does not call this method: it
-     * compares the running configuration against the bound switch and
-     * {@link #ACCESS_LOG_LINE_PATTERN} directly, so a change to this map does not reach that check.
+     * compares each of the three resolved keys with an expectation of its own — the switch with the bound
+     * switch, and while the log is on the pattern with {@link #ACCESS_LOG_LINE_PATTERN} and
+     * {@value #RECORD_REQUEST_START_TIME} with {@code true}. That covers every key this map holds today;
+     * a key added here does not reach the check until the check compares it too.
      *
      * @param enabled whether the bound {@code access_log} block switches the log on
      * @return the projected access-log keys and their values
@@ -261,11 +282,13 @@ public final class NeutralPolicyConfigSource implements ConfigSource {
      * and pattern, and additionally the management opt-out when — and only when —
      * {@code management.tls.enabled: false} is declared.
      */
-    private static Map<String, String> project(@Nullable Map<String, Object> policyBlocks) {
+    private static Map<String, String> project(@Nullable Map<String, Object> policyBlocks,
+            EnvSecretResolver placeholderResolver) {
         if (policyBlocks == null) {
             return Map.of();
         }
-        Map<String, String> keys = new HashMap<>(accessLogProjection(accessLogEnabled(policyBlocks)));
+        Map<String, String> keys = new HashMap<>(
+                accessLogProjection(accessLogEnabled(policyBlocks, placeholderResolver)));
         if (managementTlsDisabled(policyBlocks)) {
             LOGGER.debug("gateway.yaml declares %s.%s.%s=false — selecting the key-less '%s' TLS bucket",
                     MANAGEMENT_BLOCK, TLS_BLOCK, ENABLED_KEY, PLAIN_MANAGEMENT_BUCKET);
@@ -289,16 +312,47 @@ public final class NeutralPolicyConfigSource implements ConfigSource {
     }
 
     /**
-     * Answers whether the document explicitly switches the access log on.
+     * Answers whether the document switches the access log on, deriving the switch from the value the
+     * authoritative loader binds.
      * <p>
-     * Shape-guarded for the same reason as {@link #managementTlsDisabled}: anything but a literal
-     * boolean {@code true} — an absent block, a block that is not a map, a quoted {@code "true"} —
-     * reads as off, which is the fail-safe direction, and {@code ConfigLoader} rejects the malformed
-     * shapes moments later.
+     * Two forms switch it on, the two {@code ConfigLoader} binds as {@code true}: the literal boolean
+     * {@code true}, and a string carrying a {@code ${VAR}} or {@code ${VAR:-default}} placeholder that
+     * resolves — through the same {@link EnvSecretResolver} engine and the same case-insensitive
+     * {@code true} the loader's boolean typing applies — to {@code true}. Without this second form a
+     * deployment that drives the switch from an environment variable would bind the log on while this
+     * source projected it off, and the boot parity check would refuse a valid configuration.
+     * <p>
+     * Shape-guarded for the same reason as {@link #managementTlsDisabled}: every other shape — an absent
+     * block, a block that is not a map, a quoted {@code "true"} without a placeholder, a placeholder that
+     * names an unset variable without a default or is malformed — reads as off, which is the fail-safe
+     * direction, and {@code ConfigLoader} rejects those shapes moments later with a located error. The
+     * placeholder is resolved silently: a defaulted variable is reported once, by the loader.
      */
-    private static boolean accessLogEnabled(Map<String, Object> policyBlocks) {
-        return policyBlocks.get(ACCESS_LOG_BLOCK) instanceof Map<?, ?> accessLog
-                && Boolean.TRUE.equals(accessLog.get(ENABLED_KEY));
+    private static boolean accessLogEnabled(Map<String, Object> policyBlocks, EnvSecretResolver placeholderResolver) {
+        if (!(policyBlocks.get(ACCESS_LOG_BLOCK) instanceof Map<?, ?> accessLog)) {
+            return false;
+        }
+        Object enabled = accessLog.get(ENABLED_KEY);
+        if (enabled instanceof Boolean literal) {
+            return literal;
+        }
+        return enabled instanceof String placeholder && placeholderResolver.hasReference(placeholder)
+                && resolvesToTrue(placeholder, placeholderResolver);
+    }
+
+    /**
+     * Resolves a placeholder-carrying {@code access_log.enabled} the way the loader does and answers
+     * whether the result is the boolean {@code true}. A placeholder the engine refuses reads as off.
+     */
+    private static boolean resolvesToTrue(String placeholder, EnvSecretResolver placeholderResolver) {
+        try {
+            return Boolean.TRUE.toString().equalsIgnoreCase(placeholderResolver.resolve(placeholder, name -> {
+                // reported by ConfigLoader, which resolves the same placeholder moments later
+            }));
+        } catch (EnvSecretResolver.MissingVariableException | EnvSecretResolver.MalformedPlaceholderException e) {
+            LOGGER.debug(e, "Cannot resolve %s.%s — projecting the access log off", ACCESS_LOG_BLOCK, ENABLED_KEY);
+            return false;
+        }
     }
 
     /**

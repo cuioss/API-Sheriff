@@ -272,9 +272,10 @@ column names how the boot reports it.
 | `ApiSheriff-202`.
 
 | access log
-| The `access_log` switch and the fixed line pattern against the running gateway's resolved
-  `quarkus.http.access-log.enabled` and `quarkus.http.access-log.pattern` -- the running
-  configuration, which exists only in a booting gateway.
+| The `access_log` switch, the fixed line pattern and the recorded request start time against the
+  running gateway's resolved `quarkus.http.access-log.enabled`, `quarkus.http.access-log.pattern` and
+  `quarkus.http.record-request-start-time` -- the running configuration, which exists only in a booting
+  gateway.
 | `ApiSheriff-200` at `/access_log/enabled` or `/access_log`, then `ApiSheriff-201`.
 |===
 

@@ -81,8 +81,11 @@ values (operator decision `discovery-ttl`):
   an identity-provider outage is not hit by every request. Before the first success this means a failed
   discovery is retried at most every 30 seconds, where the memo retried on every engine use.
 * *No jitter and no configuration key.* The values are constants of `BffRuntimeProducer`. The
-  resolver is the producer's own and is not a CDI bean, so nothing outside the producer can build a
-  second one with other values.
+  resolver is the producer's own and is not a CDI bean, so no injection point can obtain the
+  producer's resolver, and no configuration key can change its values. This is a statement about
+  injection only: `CachingDiscoveryResolver` has a public constructor, so other code could still
+  construct a separate resolver with other values. Such a resolver would not be the one the engine
+  legs and the readiness probe use.
 
 The readiness probe reads the same resolver's state, through the gateway-owned view the producer
 publishes, for its `oidc_discovery` datum, whose text is unchanged (ADR-0079).
