@@ -24,6 +24,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import de.cuioss.sheriff.gateway.integration.BffKeycloakLoginFlow.Session;
 
@@ -88,7 +90,8 @@ class BffEndpointScopesIT {
     static final Set<String> OIDC_SCOPES = Set.of("openid", "profile", "email");
 
     /** {@code oidc.scopes} united with the scoped routes' additive {@code scopes}. */
-    static final Set<String> SCOPED_ROUTE_SCOPES = Set.of("openid", "profile", "email", ENDPOINT_SCOPE);
+    static final Set<String> SCOPED_ROUTE_SCOPES =
+            Stream.concat(OIDC_SCOPES.stream(), Stream.of(ENDPOINT_SCOPE)).collect(Collectors.toUnmodifiableSet());
 
     /** A path on the scoped session route; the echo upstream answers any path. */
     static final String SCOPED_SESSION_PATH = "/app/scoped/get";
