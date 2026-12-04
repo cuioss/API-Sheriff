@@ -77,7 +77,7 @@ image::doc/resources/diagrams/request-pipeline.svg[Request pipeline: edge checks
 
 [IMPORTANT]
 ====
-*0.2.4 is an ALPHA release.* The configuration surface and the APIs *may change without a
+*0.2.6 is an ALPHA release.* The configuration surface and the APIs *may change without a
 migration path*. Per this project's pre-1.0 rules, breaking changes are made freely: keys are
 renamed or removed, values change meaning, and no deprecation shim, compatibility alias or
 upgrade tooling is provided. A `gateway.yaml` that boots today may fail to boot on the next
@@ -175,7 +175,7 @@ link:doc/user/context-path.adoc[The Context Path].
 [[_known_limitations]]
 == Known Limitations
 
-Verified as still open at the 0.2.4 cut. Each is a deliberate boundary or a known gap, not a
+Verified as still open at the 0.2.6 cut. Each is a deliberate boundary or a known gap, not a
 surprise waiting to be discovered.
 
 A route with no `forward` block forwards every header and query parameter::
@@ -224,8 +224,10 @@ authenticated asset, `Cache-Control: no-store`, and drops `Set-Cookie`; and a `s
 entry in `set` mode overwrites the origin's value. Only a few named route
 keys act on a response header: `keep_identity_headers` (above), the cookie policy for `Set-Cookie`
 (see above), `not_modified: false`, which strips `ETag` and `Last-Modified`, and
-`upstream.rewrite_location: true`, which rewrites `Location`. There is no response-header allowlist
-or denylist.
+`upstream.rewrite_location: true`, which rewrites `Location`. Separately,
+`auth.upstream_step_up: true` on a session route answers an upstream step-up challenge itself instead
+of relaying that response (link:doc/user/bff-session.adoc#upstream-step-up[Server-Session BFF]). There
+is no response-header allowlist or denylist.
 Strip such headers at the upstream, or in front of the gateway, if they matter to you.
 +
 The TLS and HTTP/2 fingerprint of the listener is a separate residual that no gateway key disguises
@@ -291,6 +293,13 @@ mode the identity provider additionally fetches the gateway's client key from it
 See link:doc/fapi_status.adoc[FAPI 2.0 Status] (including its link:doc/fapi_status.adoc#_open_gaps_and_next_steps[open gaps])
 and link:doc/user/bff-session.adoc[the BFF setup guide].
 
+The 0.2.6 image carries two OpenSSL findings from its base image::
+`libssl3t64` `3.5.9-1~deb13u1` in the base image carries `CVE-2026-107494` and `CVE-2026-124709`
+(HIGH, denial of service in OpenSSL's QUIC handling), fixed upstream in `3.5.10-1~deb13u1`. No
+rebuilt base image was available at the cut. The gateway executable links neither `libssl` nor
+`libcrypto`, but an image scanner reports both. See the
+link:https://github.com/cuioss/API-Sheriff/releases/tag/0.2.6[0.2.6 release notes].
+
 Per-route rate limiting is planned, not implemented::
 The per-route `rate_limit` field is parsed and bound into `RateLimitConfig`, but nothing on the
 request path reads it: it applies no limit and causes no `429`. Every route that declares the key
@@ -300,12 +309,12 @@ detection substrate: the opt-in `block` action, and, under the opt-in `delay` ac
 whose share of the held-answer sub-budget is used up --
 see link:doc/development/source-detection-substrate.adoc[Per-Source Detection Substrate].
 
-From the first two-platform release on, the published image serves linux/amd64 and linux/arm64, each at GraalVM's default CPU baseline::
-From the first release the two-platform lane cuts, `ghcr.io/cuioss/api-sheriff` is one image index
-over two images, `linux/amd64` and `linux/arm64`, each built natively on its own architecture and
-run through the full integration-test suite before it is published. Tags up to and including `0.2.4`
-are `linux/amd64` only. Every tag from that release on resolves to the image for the pulling host's
-platform, so no
+From 0.2.6 on, the published image serves linux/amd64 and linux/arm64, each at GraalVM's default CPU baseline::
+From `0.2.6`, `ghcr.io/cuioss/api-sheriff` is one image index over two images, `linux/amd64` and
+`linux/arm64`, each built natively on its own architecture and run through the full integration-test
+suite before it is published. Tags up to and including `0.2.4` are `linux/amd64` only, and `0.2.5`
+published no image. Every tag from `0.2.6` on resolves to the image for the pulling host's platform,
+so no
 `--platform` flag is needed and an arm64 host -- AWS Graviton, Apple Silicon -- runs the arm64 image
 natively rather than under emulation. The native executable in each image is compiled for
 GraalVM's default target -- `quarkus.native.additional-build-args` carries no `-march`:

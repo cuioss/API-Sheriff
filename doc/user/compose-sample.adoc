@@ -48,35 +48,30 @@ WARNING: Every credential and every piece of key material in this sample is a pl
   still-published admin console. 2.24.0 is not enough -- it brought the sibling `!reset` tag, not
   `!override`. `start-sample.sh --plain-http` and `--auth-fronted` check the version and refuse an
   older Compose. The base sample has no such floor.
-* *A gateway image newer than `0.2.4`.* The pin in `deployment/compose-sample/.env` is still
-  `0.2.4`, which predates `oidc.back_channel_origin` and the `/bff/*` reserved paths and refuses the
-  sample's `gateway.yaml` at boot. Until the pin moves to a later release, use
-  <<_route_b_a_locally_built_image>>. Tags up to `0.2.4` are also `linux/amd64` only; later releases
-  publish `linux/amd64` and `linux/arm64`.
 ====
 
 There are two routes to the gateway image; pick one.
 
 === Route A -- the published image (the default)
 
-Once the pin names a release after `0.2.4`, the sample needs nothing but access to `ghcr.io`. The
-bring-up script pulls the pinned image if it is missing; to pull it yourself:
+The sample needs nothing but access to `ghcr.io`. The bring-up script pulls the pinned image if it is
+missing; to pull it yourself:
 
 [source,bash]
 ----
-docker pull ghcr.io/cuioss/api-sheriff:0.2.4
+docker pull ghcr.io/cuioss/api-sheriff:0.2.6
 ----
 
 The published tag names an index over one image per platform, so the pull selects the image for
-your host, Apple Silicon and AWS Graviton included. For what the image contains, how it is tagged,
+your host, Apple Silicon and AWS Graviton included; tags up to and including `0.2.4` are
+`linux/amd64` only. For what the image contains, how it is tagged,
 and how to verify its signatures and SBOMs, see
 link:container-image.adoc[Container Image -- Pulling, Running and Verifying].
 
 [[_route_b_a_locally_built_image]]
 === Route B -- a locally built image
 
-Use Route B while the pin is `0.2.4` or earlier (see the prerequisites), or to run the sample
-against local changes. It does not serve a CPU below the published image's baseline -- an x86-64 CPU
+Use Route B to run the sample against local changes. It does not serve a CPU below the published image's baseline -- an x86-64 CPU
 without AVX2, or an older AArch64 core such as Graviton 1 or the Raspberry Pi 4, listed in
 link:../../README.adoc#_known_limitations[the README's Known Limitations]: the commands set no
 `-march`, so a local build compiles for that same baseline.

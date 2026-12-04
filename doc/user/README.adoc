@@ -17,7 +17,7 @@ contract; the guides in this layer are task-oriented entry points into it.
 
 [IMPORTANT]
 ====
-*0.2.4 is an ALPHA release.* The `gateway.yaml` surface and the APIs *may change without a
+*0.2.6 is an ALPHA release.* The `gateway.yaml` surface and the APIs *may change without a
 migration path*: keys may be renamed or removed and values may change meaning between releases,
 with no deprecation shim and no upgrade tooling. A descriptor that boots today may fail to boot on
 the next release -- deliberately and loudly, rather than silently changing behaviour.
@@ -156,7 +156,7 @@ link:../../README.adoc#_known_limitations[Known Limitations].
 | The runnable sample under `deployment/compose-sample`: three containers on one network, brought up
   with generated sample certificates and signing keys and gated on a real readiness probe. Covers
   both routes to the gateway image (the pinned GHCR default and the `API_SHERIFF_IMAGE` local-build
-  override, which the sample's BFF needs until the release after `0.2.4`), the request that proves
+  override), the request that proves
   the stack works, logging a browser in through the sample's server-session BFF at `/app` and the
   `check-bff-login.sh` script that proves that login (CI runs it on every pull request), and --
   explicitly -- every sample-only value that must change before the stack is reachable by anything

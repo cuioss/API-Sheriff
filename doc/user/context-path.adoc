@@ -142,7 +142,7 @@ path is the two properties. The worked example below moves *both* paths, to `/gw
     <artifactId>api-sheriff-build-parent</artifactId>
     <!-- The API Sheriff release you are adopting. Bumping this bumps the gateway with it:
          the parent declares the api-sheriff dependency at ${project.parent.version}. -->
-    <version>0.2.4</version>
+    <version>0.2.6</version>
     <relativePath/>
 </parent>
 
