@@ -52,8 +52,12 @@ ACCEPT = ", ".join([
 REFERENCE = r"(?P<name>[a-z0-9][a-z0-9._/-]*):(?P<tag>[A-Za-z0-9._-]+)(?:@sha256:(?P<digest>[0-9a-f]{64}))?"
 FROM_LINE = re.compile(r"^FROM\s+(?:--platform=\S+\s+)?(?P<ref>\S+)(?:\s+[Aa][Ss]\s+(?P<stage>\S+))?")
 IMAGE_LINE = re.compile(r"^\s*image:\s*[\"']?(?P<ref>[^\"'\s#]+)")
-# A Go package or module a Dockerfile installs at the version an ARG holds, e.g. `host/path@${NAME}`.
-MODULE_BINDING = re.compile(r"(?P<path>[a-z0-9.-]+\.[a-z]+/[A-Za-z0-9._/-]+)@\$\{(?P<arg>\w+)\}")
+GO_PATH = r"[a-z0-9.-]+\.[a-z]+/[A-Za-z0-9._/-]+"
+# A Go package or module a Dockerfile installs at the version an ARG holds: `host/path@${NAME}`,
+# `host/path@$NAME`, or either of them behind a literal `v`.
+MODULE_BINDING = re.compile(r"(?P<path>" + GO_PATH + r")@(?P<prefix>v?)\$\{?(?P<arg>\w+)\}?")
+# The same install with the version written out, which no ARG exposes to this check.
+MODULE_LITERAL = re.compile(r"(?:go\s+install|--with)[\s=]+" + GO_PATH + r"@v?\d")
 JAVA_LITERAL = re.compile(r"\"(?P<ref>[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64})\"")
 
 
@@ -195,26 +199,37 @@ def latest_go_module(path):
 
 
 def build_arguments(repo, files, targets):
-    """Yields (path, line number, name, value, wanted value) for every version ARG of a Dockerfile."""
+    """Yields (path, line number, old text, new text) for every version ARG of a Dockerfile."""
     for path in files:
         if kind_of(path) != "dockerfile":
             continue
         text = (repo / path).read_text(encoding="utf-8")
-        modules = {match["arg"]: match["path"] for match in MODULE_BINDING.finditer(text)}
+        if literal := MODULE_LITERAL.search(text):
+            raise Undetermined(f"{path}: '{literal[0]}' pins a Go module outside a build ARG")
+        modules = {match["arg"]: match for match in MODULE_BINDING.finditer(text)}
+        unread = set(modules)
         for number, line in enumerate(text.splitlines(), 1):
             match = re.match(r"^ARG\s+(\w+)=(\S+)", line)
             if not match:
                 continue
-            key, value = match.groups()
+            key, value = match[1], match[2].strip("\"'")
             if key in VERSION_PARITY_ARGS:
                 image = VERSION_PARITY_ARGS[key]
                 if image not in targets:
                     raise Undetermined(f"{path}:{number}: {key} has no {image} pin to follow")
-                yield path, number, key, value, "v" + targets[image][0]
+                wanted = "v" + targets[image][0]
             elif key in modules:
-                yield path, number, key, value, latest_go_module(modules[key])
-            elif re.match(r"v\d", value):
+                wanted = latest_go_module(modules[key]["path"])
+                if modules[key]["prefix"]:
+                    wanted = wanted.removeprefix("v")
+            elif re.match(r"v?\d+\.\d", value) or (key.endswith("_VERSION") and re.match(r"v?\d", value)):
                 raise Undetermined(f"{path}:{number}: nothing says what {key}={value} is the version of")
+            else:
+                continue
+            unread.discard(key)
+            yield path, number, match[0], match[0].replace(value, wanted)
+        if unread:
+            raise Undetermined(f"{path}: no default to check for {', '.join(sorted(unread))}")
 
 
 def check(repo):
@@ -250,10 +265,10 @@ def check(repo):
             bare = re.escape(f"{name}:{tag}") + r"(?![A-Za-z0-9._@-])"
             edits.setdefault(path, []).append(("bare", None, bare, f"{name}:{new_tag}"))
 
-    for path, number, key, value, wanted in build_arguments(repo, files, targets):
-        if value != wanted:
-            stale.append(f"{path}:{number}: older version: {key}={value} -> {wanted}")
-            edits.setdefault(path, []).append(("line", number, f"{key}={value}", f"{key}={wanted}"))
+    for path, number, old, new in build_arguments(repo, files, targets):
+        if old != new:
+            stale.append(f"{path}:{number}: older version: {old} -> {new}")
+            edits.setdefault(path, []).append(("line", number, old, new))
 
     for name, (tag, reason) in HELD_TAGS.items():
         if name in targets:
