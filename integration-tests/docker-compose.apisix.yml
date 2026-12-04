@@ -24,7 +24,7 @@ services:
   apisix:
     # Digest-pinned; Dependabot cannot update this automatically, so bump the tag
     # and the digest together. Check: https://hub.docker.com/r/apache/apisix
-    image: apache/apisix:3.14.0-debian@sha256:e3ef0a9d31e021e4c85d05caea051db9b1115009822e8b605cff999d51ca4141
+    image: apache/apisix:3.21.0-debian@sha256:1741a8e1186e5c39ea10e6b4fb3e682534d1705efb8328195de5b41ad0657380
 
     # Gate every APISIX service behind the dedicated comparison profile.
     profiles:

@@ -109,9 +109,9 @@ services:
   # mesh sidecar, a load balancer. nginx is used here because the sample already runs it for the demo
   # upstream, so this introduces no new image and no new hardening posture to reason about.
   tls-terminator:
-    # The same pinned MINOR line the demo upstream uses, for the same reason: a sample that worked
-    # yesterday still works today. Bump deliberately, not implicitly.
-    image: nginx:1.27-alpine
+    # The same pin the demo upstream uses, for the same reason: a sample that worked yesterday still
+    # works today.
+    image: nginx:1.31-alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
     # Bypasses docker-entrypoint.sh for the same reason the demo upstream does: its
     # 10-listen-on-ipv6-only.sh step rewrites the mounted config in place, which fails under
     # read_only: true and takes the container down with it.

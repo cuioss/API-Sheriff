@@ -10,34 +10,36 @@
 # HTML report therefore requires rebuilding k6 with the extension linked in.
 #
 # ENGINE-PARITY INVARIANT: the k6 version built here MUST match the version behind the
-# digest-pinned grafana/k6 image in Dockerfile.k6 (currently 2.1.0). A dashboard run and a
+# digest-pinned grafana/k6 image in Dockerfile.k6 (currently 2.4.0). A dashboard run and a
 # baseline run measured by different engines are not comparable, which would silently defeat the
 # purpose of the comparison. The runtime stage below reuses that exact digest-pinned image and
 # replaces only the binary, so everything except the linked-in extension is byte-identical to the
 # baseline environment.
 
-# --- builder: compile k6 2.1.0 with the dashboard output extension linked in -----------------
-FROM golang:1.25-alpine AS builder
+# --- builder: compile k6 2.4.0 with the dashboard output extension linked in -----------------
+FROM golang:1.27-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS builder
 
 # All three pins are explicit; no floating `latest`. K6_VERSION is the parity-critical one and
 # must be bumped together with the FROM digest in Dockerfile.k6.
-ARG K6_VERSION=v2.1.0
-ARG XK6_VERSION=v0.20.1
-ARG XK6_DASHBOARD_VERSION=v0.7.5
+ARG K6_VERSION=v2.4.0
+ARG XK6_VERSION=v1.5.1
+ARG XK6_DASHBOARD_VERSION=v0.8.1
 
 # git is required by the Go module fetcher for the extension's source.
 RUN apk add --no-cache git=~2
 
 RUN go install go.k6.io/xk6/cmd/xk6@${XK6_VERSION}
 
-RUN xk6 build ${K6_VERSION} \
+# --k6-version, not the positional argument: xk6 also reads K6_VERSION from the environment and refuses
+# the two together. The output directory has to exist.
+RUN mkdir /out && xk6 build --k6-version ${K6_VERSION} \
     --with github.com/grafana/xk6-dashboard@${XK6_DASHBOARD_VERSION} \
     --output /out/k6
 
 # --- runtime: the SAME digest-pinned baseline image, carrying the extended binary -------------
 # Reusing the baseline image (rather than a bare alpine) is what makes the engine-parity claim
 # above concrete: identical OS, identical CA bundle, identical entrypoint semantics.
-FROM grafana/k6:2.1.0@sha256:65c920dc067d5e2e00befbf982af6ad6ad0117034e8b1c65817c7975c52d4669
+FROM grafana/k6:2.4.0@sha256:d41bb79cd8de5a7ad619b53570e3712633e8bff0937010a5c6c57a4747e7a276
 
 LABEL org.opencontainers.image.title="API Sheriff k6 benchmarks (dashboard)" \
       org.opencontainers.image.description="k6 load generator with xk6-dashboard linked in, for the on-demand comparison lane" \

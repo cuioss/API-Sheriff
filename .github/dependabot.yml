@@ -48,10 +48,11 @@ updates:
       default-days: 3
 
   # Keycloak, pinned by tag AND digest in both compose files, and only Keycloak: every other compose
-  # image stays manually pinned. The integration-test stack and the compose sample each import a realm
-  # into the same Keycloak, so the two pins must agree — one group moves both in a single PR, and
-  # KeycloakImagePinWiringTest fails the build when they drift apart or this entry loses a directory.
-  # The bump PR runs the integration suite, and that run is what verifies the new release.
+  # image is moved at release time, by .claude/skills/release/check-image-pins.py. The
+  # integration-test stack and the compose sample each import a realm into the same Keycloak, so the
+  # two pins must agree — one group moves both in a single PR, and KeycloakImagePinWiringTest fails
+  # the build when they drift apart or this entry loses a directory. The bump PR runs the integration
+  # suite, and that run is what verifies the new release.
   #
   # Who merges: a minor or patch bump is auto-merged by the org sweeper, and only once the required
   # `integration-tests / conclusion` check is green; a major bump is never auto-merged and needs a
