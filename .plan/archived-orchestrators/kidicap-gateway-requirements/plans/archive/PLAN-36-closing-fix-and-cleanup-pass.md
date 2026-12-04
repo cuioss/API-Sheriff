@@ -189,6 +189,7 @@ Nothing here is a feature the downstream asked for, except the access log, which
 ## Claim Labels
 
 - OBSERVED: `verify -Ppre-commit` left 397 files dirty at a clean `origin/main` (`ea109224`), all `org.openrewrite.java.OrderImports` — read in the archived plan 20's `status.json` § `gate_measurement` and `logs/decision.log` [90dc6b]
+  - verdict: contradicted | checked_at: 13ab3cbb | by: kidicap-gateway-requirements/analyze | rescoped: yes | evidence: AuthConfig.java also carried an AutoFormat record de-indent (build-gate-discipline.adoc 45-75); the plan committed it
 - OBSERVED: `StepUpResultVerifier` is referenced nowhere in `api-sheriff doc integration-tests` at `52e895a1` — `git grep` re-read 2026-12-01; `PendingAuthorizationRecord.Widening` is built with `session.sub()`, `Attempt.INTERACTIVE`, `Landing.OPENER`, `Purpose.AUTHENTICATION` and no `acr_values` or `max_age` — `StepUpCoordinator` :213-216; the merge sets `.acr(claim(idToken, CLAIM_ACR))` — `CallbackEndpoint` :542
 - OBSERVED: the refresh-first leg's S = A premise is stated by the IT's own Javadoc — `BffUpstreamStepUpIT` :129-143; the already-in-A terminal branch — `UpstreamStepUp` :277
 - OBSERVED: the replay is GET or HEAD only — `DispatchStage` :340 `BODYLESS_METHODS`
@@ -200,7 +201,9 @@ Nothing here is a feature the downstream asked for, except the access log, which
 - HYPOTHESIS: the replay's late-body abort resets the discarded first attempt — confirm or refute at `TerminalDispatch` :304 and `BodylessMethodWatch` (verify-at-outline)
 - HYPOTHESIS: a bare RFC 9470 challenge yields `step_up_url` `<path>?` — confirm or refute at `UpstreamStepUp` :388-394 and `StepUpEndpoint` `UpstreamTrigger.isPresent` (verify-at-outline)
 - HYPOTHESIS: deliverable 5(b)-(f) and 7(a)-(e) sites and line numbers come from landings read at `3e530b3e` and earlier; every line number is re-read at outline
+  - verdict: contradicted | checked_at: 13ab3cbb | by: kidicap-gateway-requirements/analyze | rescoped: no | evidence: 7(a)-(c) partly met at base (TokenValidationRulesJwksRefreshTest DocumentedRange, RefusalEchoEscapingTest 136-210); 7(e) default is /bff/jwks (OidcConfig 601)
 - HYPOTHESIS: the PLAN-26 layer-2 remainder (ADR-0071 links, BFF-09 row, `variants/03` :298) is still open — not re-read since 2026-11-30; confirm or refute at the cited documents (verify-at-outline)
+  - verdict: contradicted | checked_at: 13ab3cbb | by: kidicap-gateway-requirements/analyze | rescoped: no | evidence: BFF-09 row already lists failed revocation and no refresh token; ADR-0080 still lacks the ADR-0071 link
 - HYPOTHESIS: SmallRye Fault Tolerance 6.11.1 defaults the retry jitter to 200 ms — read from bytecode 2026-11-23; the version Quarkus resolves at runtime was not read (verify-at-outline)
 - Verify-first clause: every claim above is re-read against `main` at outline; a refuted claim is dropped with its reason in the landing message, never silently. A deliverable whose premise is refuted entirely is reported and not padded.
 

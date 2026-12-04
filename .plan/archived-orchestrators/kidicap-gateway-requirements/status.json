@@ -1,7 +1,7 @@
 {
   "kind": "orchestrator",
   "title": "KIDICAP Gateway requirements on API Sheriff (AS-1..AS-14)",
-  "phase": "orchestrating",
+  "phase": "closed",
   "workstreams": [
     {
       "id": "WS-01",
