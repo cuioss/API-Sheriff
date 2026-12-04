@@ -238,6 +238,9 @@ public class ConfigProducer {
         return new EdgeHardeningOptions(declared == null ? EdgeHardeningConfig.defaults() : declared);
     }
 
+    // java:S4449 — false positive on the config_version stamp: configVersion(...) ends its Optional chain
+    // in orElse("unversioned"), so renderForLog never receives null.
+    @SuppressWarnings("java:S4449")
     private synchronized void buildOnce() {
         if (built) {
             return;
