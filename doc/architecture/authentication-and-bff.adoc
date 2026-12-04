@@ -107,7 +107,10 @@ answer read before any byte reaches the client
   with `step_up_url` on `oidc.step_up.path` (`?scope=` or `?acr_values=&max_age=`). The step-up path's
   upstream-signalled trigger requires a same-origin navigation proof and a live session, widens
   (`prompt=none` first) or steps up the session, merges into it, and answers a nonce-CSP completion
-  page that posts `completed` or `refused` to the opener or parent window.
+  page that posts `completed` or `refused` to the opener or parent window. An RFC 9470 step-up is
+  merged only once the token engine's `StepUpResultVerifier` has found the new ID token's `acr` and
+  `auth_time` satisfy the `acr_values` and `max_age` the challenge demanded; otherwise it is
+  `refused`, the session unchanged (`ApiSheriff-131`, `step-up-not-satisfied`).
 
 * *A challenge the session already satisfies* -- the terminal `403` without `step_up_url`
   (`ApiSheriff-155`). The leg adds at most one refresh, one replay and one step-up answer to a

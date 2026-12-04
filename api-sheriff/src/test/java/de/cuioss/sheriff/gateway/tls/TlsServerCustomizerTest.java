@@ -114,6 +114,52 @@ class TlsServerCustomizerTest {
         }
     }
 
+    /**
+     * CWE-117: each fail-closed refusal names the configured value it refuses, and the refusal reaches the
+     * boot log. A line feed planted in exactly one value reaches the message as its six-character escape,
+     * and no raw line feed survives.
+     */
+    @Nested
+    @DisplayName("escaped refusals — a configured TLS value cannot forge a boot log line")
+    class EscapedRefusals {
+
+        private static final String FORGED_SUFFIX = "\nApiSheriff-200 forged";
+        private static final String ESCAPED_SUFFIX = "\\u000AApiSheriff-200 forged";
+
+        @Test
+        @DisplayName("the min_version refusal names the value escaped")
+        void escapesTheMinVersion() {
+            assertEscapedRefusal(TlsConfig.builder().minVersion("1.1" + FORGED_SUFFIX).build(),
+                    "tls.min_version '1.1" + ESCAPED_SUFFIX + "'");
+        }
+
+        @Test
+        @DisplayName("the cipher_suites refusal names the unknown entry escaped")
+        void escapesTheCipherSuiteEntry() {
+            assertEscapedRefusal(TlsConfig.builder().cipherSuites(List.of("TLS_NO_SUCH" + FORGED_SUFFIX)).build(),
+                    "tls.cipher_suites entry 'TLS_NO_SUCH" + ESCAPED_SUFFIX + "'");
+        }
+
+        @Test
+        @DisplayName("the alpn refusal names the identifier escaped")
+        void escapesTheAlpnIdentifier() {
+            assertEscapedRefusal(TlsConfig.builder().alpn(List.of("h3" + FORGED_SUFFIX)).build(),
+                    "tls.alpn protocol 'h3" + ESCAPED_SUFFIX + "'");
+        }
+
+        private void assertEscapedRefusal(TlsConfig tls, String escapedClause) {
+            TlsServerCustomizer customizer = customizerFor(tls);
+            HttpServerOptions options = new HttpServerOptions();
+
+            IllegalStateException refused = assertThrows(IllegalStateException.class,
+                    () -> customizer.customizeHttpsServer(options));
+
+            assertAll("the escaped refusal",
+                    () -> assertTrue(refused.getMessage().contains(escapedClause), refused.getMessage()),
+                    () -> assertEquals(-1, refused.getMessage().indexOf('\n'), "no raw line feed in the refusal"));
+        }
+    }
+
     @Nested
     @DisplayName("cipher_suites")
     class CipherSuites {

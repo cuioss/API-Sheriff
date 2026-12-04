@@ -35,6 +35,7 @@ import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
 
 import de.cuioss.sheriff.gateway.bff.BffLogMessages;
+import de.cuioss.sheriff.gateway.http.GatewayCookies;
 import de.cuioss.tools.logging.CuiLogger;
 import org.jspecify.annotations.Nullable;
 
@@ -500,18 +501,7 @@ public final class SealedSessionCookieCodec {
      * @return the sealed value when the session cookie is present and non-empty; empty otherwise
      */
     public Optional<String> readSealedValue(@Nullable String cookieHeader) {
-        if (cookieHeader == null || cookieHeader.isBlank()) {
-            return Optional.empty();
-        }
-        for (String pair : cookieHeader.split(";")) {
-            String trimmed = pair.trim();
-            int equals = trimmed.indexOf('=');
-            if (equals > 0 && cookieName.equals(trimmed.substring(0, equals))) {
-                String value = trimmed.substring(equals + 1);
-                return value.isEmpty() ? Optional.empty() : Optional.of(value);
-            }
-        }
-        return Optional.empty();
+        return GatewayCookies.requestCookieValue(cookieHeader, cookieName).filter(value -> !value.isEmpty());
     }
 
     /**

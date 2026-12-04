@@ -35,6 +35,7 @@ import java.util.function.Supplier;
 
 import de.cuioss.sheriff.gateway.auth.IssuerKeySetStatus.KeySetState;
 import de.cuioss.sheriff.gateway.config.ConfigLogMessages;
+import de.cuioss.sheriff.gateway.config.validation.rule.RuleSupport;
 import de.cuioss.sheriff.gateway.events.GatewayException;
 import de.cuioss.sheriff.token.commons.events.SecurityEventCounter;
 import de.cuioss.sheriff.token.commons.transport.JwksType;
@@ -273,6 +274,14 @@ final class RetryingJwksLoader implements JwksLoader, AutoCloseable {
                 Thread.ofPlatform().name("sheriff-jwks-retry").daemon(true).factory());
     }
 
+    /**
+     * The issuer's logical name as every record of this wrapper shows it: rendered once, at construction,
+     * through {@link RuleSupport#renderForMessage}. {@code issuers[].name} is a free-form configured
+     * string, and {@code ApiSheriff-18}, {@code -129}, {@code -136} and {@code -137} — {@code -129} fires
+     * from boot while an identity provider is not up — would otherwise let a control, line-separator or
+     * format character in it forge or disguise a log line (CWE-117). The name is diagnostics only here:
+     * this wrapper keys nothing on it, and the issuer's identity lives with the producer's key-set view.
+     */
     private final String issuerName;
     private final Supplier<JwksLoader> delegateFactory;
     private final Duration initialRetryDelay;
@@ -346,7 +355,7 @@ final class RetryingJwksLoader implements JwksLoader, AutoCloseable {
     RetryingJwksLoader(String issuerName, Supplier<JwksLoader> delegateFactory, Duration refreshInterval,
             Duration unknownKeyIdWindow, Duration keyRotationGracePeriod, Duration initialRetryDelay,
             ScheduledExecutorService scheduler, InstantSource clock, LongSupplier monotonicClock) {
-        this.issuerName = Objects.requireNonNull(issuerName, "issuerName");
+        this.issuerName = RuleSupport.renderForMessage(Objects.requireNonNull(issuerName, "issuerName"));
         this.delegateFactory = Objects.requireNonNull(delegateFactory, "delegateFactory");
         Objects.requireNonNull(refreshInterval, "refreshInterval");
         this.unknownKeyIdWindow = Objects.requireNonNull(unknownKeyIdWindow, "unknownKeyIdWindow");

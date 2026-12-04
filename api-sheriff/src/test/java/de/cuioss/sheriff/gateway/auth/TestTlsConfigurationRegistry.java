@@ -147,8 +147,17 @@ public final class TestTlsConfigurationRegistry implements TlsConfigurationRegis
      * @return a registry where {@code name} carries trust material that cannot be loaded
      */
     static TestTlsConfigurationRegistry withBrokenMaterial(String name) {
+        return withBrokenMaterial(name, new IllegalStateException("trust store could not be read"));
+    }
+
+    /**
+     * @param name    the logical profile name to define
+     * @param failure what the runtime throws when it turns the material into an SSL context
+     * @return a registry where {@code name} carries trust material that fails with {@code failure}
+     */
+    static TestTlsConfigurationRegistry withBrokenMaterial(String name, RuntimeException failure) {
         TestTlsConfigurationRegistry registry = new TestTlsConfigurationRegistry();
-        registry.register(name, new BrokenTlsConfiguration());
+        registry.register(name, new BrokenTlsConfiguration(failure));
         return registry;
     }
 
@@ -303,6 +312,11 @@ public final class TestTlsConfigurationRegistry implements TlsConfigurationRegis
     private static final class BrokenTlsConfiguration extends BaseTlsConfiguration {
 
         private final KeyStore trustStore = trustStore();
+        private final RuntimeException failure;
+
+        private BrokenTlsConfiguration(RuntimeException failure) {
+            this.failure = failure;
+        }
 
         @Override
         public KeyStore getTrustStore() {
@@ -311,7 +325,7 @@ public final class TestTlsConfigurationRegistry implements TlsConfigurationRegis
 
         @Override
         public SSLContext createSSLContext() {
-            throw new IllegalStateException("trust store could not be read");
+            throw failure;
         }
     }
 }

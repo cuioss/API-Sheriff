@@ -308,6 +308,65 @@ class TokenValidatorProducerTest {
     }
 
     /**
+     * CWE-117: {@code issuers[].name} and {@code issuers[].jwks.tls_profile} are free-form strings the
+     * schema constrains by type only, and a {@code CONFIG_INVALID} refusal is written to the boot log. Each
+     * case plants a line feed in the configured value and asserts the refusal carries its six-character
+     * {@code \}{@code u000A} escape and no raw line feed.
+     */
+    @Nested
+    @DisplayName("escaped refusals — a configured issuer or profile name cannot forge a boot log line")
+    class EscapedRefusals {
+
+        private static final String FORGED_ISSUER_NAME = "primary\nApiSheriff-200 forged";
+        private static final String ESCAPED_ISSUER_NAME = "primary\\u000AApiSheriff-200 forged";
+
+        @Test
+        @DisplayName("an issuer name carrying a line feed is escaped in the no-jwks refusal")
+        void escapesTheIssuerNameInTheNoJwksRefusal() {
+            TokenValidatorProducer producer = producerFor(IssuerConfig.builder()
+                    .name(FORGED_ISSUER_NAME)
+                    .issuer(ISSUER)
+                    .build());
+
+            GatewayException thrown = assertThrows(GatewayException.class, producer::gatewayTokenValidator);
+
+            assertAll("the refusal names the issuer escaped",
+                    () -> assertEquals(EventType.CONFIG_INVALID, thrown.getEventType()),
+                    () -> assertTrue(thrown.getMessage().contains("Issuer '" + ESCAPED_ISSUER_NAME + "'"),
+                            thrown.getMessage()),
+                    () -> assertEquals(-1, thrown.getMessage().indexOf('\n'), "no raw line feed in the refusal"));
+        }
+
+        @Test
+        @DisplayName("the issuer and the tls_profile are both escaped in the jwks_verify_hostname collision refusal")
+        void escapesTheIssuerAndProfileInTheHostnameCollisionRefusal() {
+            IssuerConfig issuer = IssuerConfig.builder()
+                    .name(FORGED_ISSUER_NAME)
+                    .issuer(ISSUER)
+                    .jwks(IssuerConfig.Jwks.builder().source("http").url(JWKS_URL)
+                            .tlsProfile("pinned\nApiSheriff-201 forged").build())
+                    .build();
+            GatewayConfig config = GatewayConfig.builder()
+                    .version(1)
+                    .egressTls(new EgressTlsConfig(true, false, null, true, null))
+                    .tokenValidation(new TokenValidationConfig(List.of(issuer)))
+                    .build();
+            TokenValidatorProducer producer = new TokenValidatorProducer(config,
+                    new JwksTrustProfileResolver(TestTlsConfigurationRegistry.empty()));
+
+            GatewayException thrown = assertThrows(GatewayException.class, producer::gatewayTokenValidator);
+
+            assertAll("the refusal names the issuer and the profile escaped",
+                    () -> assertEquals(EventType.CONFIG_INVALID, thrown.getEventType()),
+                    () -> assertTrue(thrown.getMessage().contains("Issuer '" + ESCAPED_ISSUER_NAME + "'"),
+                            thrown.getMessage()),
+                    () -> assertTrue(thrown.getMessage().contains(
+                            "jwks.tls_profile 'pinned\\u000AApiSheriff-201 forged'"), thrown.getMessage()),
+                    () -> assertEquals(-1, thrown.getMessage().indexOf('\n'), "no raw line feed in the refusal"));
+        }
+    }
+
+    /**
      * Covers the three unusable jwks-source shapes that must all fail config-invalid:
      * an {@code http} source without a url, a {@code file} source without a file path,
      * and a source that is not supported at all.

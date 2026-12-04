@@ -155,7 +155,7 @@ One fixed line stating that `${VAR}` placeholders were resolved from the environ
 The last line, carrying the three counts.
 +
 ----
-RESULT: violations=0 defaulted=2 not-checked=9
+RESULT: violations=0 defaulted=2 not-checked=10
 ----
 
 *Every record is exactly one line* -- each report line on standard output and the `validate-config:`
@@ -171,9 +171,9 @@ or disguise what is printed:
 
 A message free of those characters is printed exactly as the boot logs it.
 
-A run that reaches the validation stage lists nine `NOT CHECKED` entries: the framework body limit
-and the eight families described below. A run that stops earlier, on a load or topology violation,
-lists only the eight families, because it never reached the body-limit check.
+A run that reaches the validation stage lists ten `NOT CHECKED` entries: the framework body limit
+and the nine families described below. A run that stops earlier, on a load or topology violation,
+lists only the nine families, because it never reached the body-limit check.
 
 [[_placeholder_policy]]
 == Placeholder policy
@@ -217,7 +217,7 @@ The boot compares the largest declared `max_body_bytes` against it; the check ha
 against and names it instead. At runtime a breach is reported as an `ApiSheriff-200` entry for file
 `application.properties`, followed by `ApiSheriff-201`.
 
-=== The eight out-of-pipeline families
+=== The nine out-of-pipeline families
 
 These refusals are raised outside the configuration pipeline. Each one stops the boot; the right-hand
 column names how the boot reports it.
@@ -270,6 +270,13 @@ column names how the boot reports it.
 | portal template
 | The operator `portal.html` refusal -- the template file is deployment material.
 | `ApiSheriff-202`.
+
+| access log
+| The `access_log` switch, the fixed line pattern and the recorded request start time against the
+  running gateway's resolved `quarkus.http.access-log.enabled`, `quarkus.http.access-log.pattern` and
+  `quarkus.http.record-request-start-time` -- the running configuration, which exists only in a booting
+  gateway.
+| `ApiSheriff-200` at `/access_log/enabled` or `/access_log`, then `ApiSheriff-201`.
 |===
 
 *Four of these depend on `gateway.yaml` alone* and could, in principle, be judged from the file. They

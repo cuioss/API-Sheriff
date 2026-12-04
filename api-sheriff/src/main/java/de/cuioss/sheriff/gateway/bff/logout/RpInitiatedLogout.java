@@ -31,6 +31,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import de.cuioss.sheriff.gateway.bff.BffLogMessages;
 import de.cuioss.sheriff.gateway.bff.session.SessionRecord;
+import de.cuioss.sheriff.gateway.http.GatewayCookies;
 import de.cuioss.sheriff.token.client.logout.EndSessionFlow;
 import de.cuioss.tools.logging.CuiLogger;
 import org.jspecify.annotations.Nullable;
@@ -358,18 +359,8 @@ public final class RpInitiatedLogout {
     }
 
     private static Optional<String> readState(@Nullable String cookieHeader) {
-        if (cookieHeader == null || cookieHeader.isBlank()) {
-            return Optional.empty();
-        }
-        for (String pair : cookieHeader.split(";")) {
-            String trimmed = pair.trim();
-            int equals = trimmed.indexOf('=');
-            if (equals > 0 && LOGOUT_STATE_COOKIE_NAME.equals(trimmed.substring(0, equals))) {
-                String value = trimmed.substring(equals + 1);
-                return value.isEmpty() ? Optional.empty() : Optional.of(value);
-            }
-        }
-        return Optional.empty();
+        return GatewayCookies.requestCookieValue(cookieHeader, LOGOUT_STATE_COOKIE_NAME)
+                .filter(value -> !value.isEmpty());
     }
 
     private static String newState() {

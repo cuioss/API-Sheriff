@@ -141,6 +141,63 @@ class ServerTlsDeclarationGateTest {
                         + "does not exist in the very state under test — unproven");
     }
 
+    /**
+     * CWE-117: the selected bucket name is a deployment-supplied free-form value, and a refusal is
+     * written to the boot log. A line feed planted in it reaches both refusals that name the bucket as
+     * its six-character escape, and no raw line feed survives.
+     */
+    @Nested
+    @DisplayName("Escaped bucket name — a configured bucket cannot forge a boot log line")
+    class EscapedBucketName {
+
+        private static final String FORGED_BUCKET = "named\nApiSheriff-200 forged";
+        private static final String ESCAPED_BUCKET = "named\\u000AApiSheriff-200 forged";
+
+        @Test
+        @DisplayName("The key-less bucket refusal names the bucket escaped")
+        void escapesTheBucketOfTheKeyLessBucketRefusal() {
+            String message = messageOfRefusal(Map.of(DeclaredKeyMaterialKeys.HTTP_TLS_CONFIGURATION_NAME,
+                    FORGED_BUCKET));
+
+            assertAll("the escaped refusal",
+                    () -> assertTrue(message.contains("bucket '" + ESCAPED_BUCKET + "'"), message),
+                    () -> assertTrue(message.contains("quarkus.tls." + ESCAPED_BUCKET + ".key-store"), message),
+                    () -> assertEquals(-1, message.indexOf('\n'), "no raw line feed in the refusal"));
+        }
+
+        @Test
+        @DisplayName("The plain-HTTP-with-key-material refusal names a keyed bucket escaped")
+        void escapesTheBucketOfThePlainHttpWithKeyMaterialRefusal() {
+            String message = messageOfIncoherentPlainHttp(Map.of(
+                    DeclaredKeyMaterialKeys.HTTP_TLS_CONFIGURATION_NAME, FORGED_BUCKET,
+                    "quarkus.tls." + FORGED_BUCKET + ".key-store.p12.path", KEYSTORE_PATH));
+
+            assertAll("the escaped refusal",
+                    () -> assertTrue(message.contains("the TLS registry bucket '" + ESCAPED_BUCKET + "'"), message),
+                    () -> assertEquals(-1, message.indexOf('\n'), "no raw line feed in the refusal"));
+        }
+
+        /**
+         * The remedy suggests {@code quarkus.tls.<bucket>.key-store.*} keys. The bucket there is the name
+         * the runtime looks up, so it is escaped but never capped: a name past the 60-character echo cap
+         * would otherwise send the operator to a bucket that is not the selected one.
+         */
+        @Test
+        @DisplayName("The key-less bucket refusal keeps a bucket longer than the echo cap whole in every key")
+        void keepsALongBucketWholeInTheSuggestedKeys() {
+            String longBucket = "named-" + "b".repeat(60);
+
+            String message = messageOfRefusal(Map.of(DeclaredKeyMaterialKeys.HTTP_TLS_CONFIGURATION_NAME,
+                    longBucket));
+
+            assertAll("every suggested key names the whole bucket",
+                    () -> assertTrue(message.contains("quarkus.tls." + longBucket + ".key-store.* key"), message),
+                    () -> assertTrue(message.contains("quarkus.tls." + longBucket + ".key-store.p12.path"), message),
+                    () -> assertTrue(message.contains("quarkus.tls." + longBucket + ".key-store.pem.<id>.cert"),
+                            message));
+        }
+    }
+
     @Nested
     @DisplayName("Refusal case (a) — nothing declares key material and plain HTTP was never asked for")
     class NoKeyMaterialDeclared {

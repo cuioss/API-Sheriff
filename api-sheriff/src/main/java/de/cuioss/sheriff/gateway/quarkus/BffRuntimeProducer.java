@@ -82,6 +82,7 @@ import de.cuioss.sheriff.gateway.config.model.EgressTlsConfig;
 import de.cuioss.sheriff.gateway.config.model.GatewayConfig;
 import de.cuioss.sheriff.gateway.config.model.OidcConfig;
 import de.cuioss.sheriff.gateway.config.validation.rule.OidcClientRules;
+import de.cuioss.sheriff.gateway.config.validation.rule.RuleSupport;
 import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.events.GatewayException;
 import de.cuioss.sheriff.gateway.routing.RouteTable;
@@ -295,9 +296,8 @@ import org.jspecify.annotations.Nullable;
  * and no jitter is applied. The discovery-dependent {@code end_session_endpoint} is read by the logout
  * leg per request, after the local session has been ended: a provider that publishes none, or metadata
  * that cannot be obtained, leaves the logout a local one that lands on {@code final_redirect}. The
- * resolver itself is not a bean — the token-sheriff-client extension refuses to boot an application
- * that injects one without its own {@code sheriff.client.discovery-cache.*} keys — so the producer
- * publishes a gateway-owned {@link GatewayReadinessCheck.DiscoveryState} view over it, and the readiness
+ * resolver itself is not a bean; the producer publishes a gateway-owned
+ * {@link GatewayReadinessCheck.DiscoveryState} view over it, and the readiness
  * probe reads the resolver's non-fetching state under {@code oidc_discovery}; boot never resolves, so a
  * fresh runtime reports {@code not-attempted}. A bearer-only gateway has no resolver.
  * <p>
@@ -499,13 +499,10 @@ public class BffRuntimeProducer {
      * readiness probe reports under {@code oidc_discovery}.
      * <p>
      * The view is a gateway-owned type on purpose, and the engine {@link CachingDiscoveryResolver} is
-     * deliberately <em>not</em> published as a bean. The token-sheriff-client Quarkus extension ships its
-     * own producer of that type, configured from its {@code sheriff.client.discovery-cache.*} keys, and
-     * refuses to start any application that declares an injection point of it — whatever the qualifier,
-     * {@link jakarta.enterprise.inject.Instance} included — unless those keys are set. Publishing the
-     * resolver would therefore either stop the boot or turn the fixed cache values (ADR-0084) into
-     * extension configuration keys. The view exposes the resolver's state alone, never its last-failure
-     * cause or last-success instant (ADR-0079).
+     * deliberately <em>not</em> published as a bean: a bean of the resolver would hand every injection
+     * point the means to resolve the metadata and to read the resolver's last-failure cause and
+     * last-success instant. The view exposes the resolver's state alone (ADR-0079), and the resolver's
+     * cache values stay fixed by the gateway (ADR-0084).
      * <p>
      * {@link Singleton} because the view is fixed once the resolver is chosen. Producing it never
      * resolves the metadata and never builds the runtime. A bearer-only gateway has no resolver: callers
@@ -1241,6 +1238,10 @@ public class BffRuntimeProducer {
      * {@code oidc.back_channel_allow_insecure_http} is {@code true} — the engine then admits cleartext
      * for the whole OIDC client, not just the back-channel origin. The collision of the first two is
      * refused first, so the pair is never reported as if it were in effect.
+     * <p>
+     * The profile name is a free-form configured string, so {@code ApiSheriff-126} and the collision
+     * refusal name it through {@link RuleSupport#renderForMessage} (CWE-117), as every refusal this class
+     * builds does with the configured value it echoes; the raw name stays the TLS-registry lookup key.
      *
      * @param oidc the global {@code oidc} block, already cleared by the BFF-mode activation predicate
      * @throws GatewayException with {@link EventType#CONFIG_INVALID} when
@@ -1255,7 +1256,7 @@ public class BffRuntimeProducer {
             LOGGER.warn(ConfigLogMessages.WARN.OIDC_HOSTNAME_VERIFICATION_DISABLED);
         }
         if (tlsProfile != null) {
-            LOGGER.warn(ConfigLogMessages.WARN.OIDC_TRUST_PROFILE_IN_EFFECT, tlsProfile);
+            LOGGER.warn(ConfigLogMessages.WARN.OIDC_TRUST_PROFILE_IN_EFFECT, RuleSupport.renderForMessage(tlsProfile));
         }
         if (Boolean.TRUE.equals(oidc.backChannelAllowInsecureHttp())) {
             LOGGER.warn(ConfigLogMessages.WARN.OIDC_BACK_CHANNEL_INSECURE_HTTP);
@@ -1265,7 +1266,7 @@ public class BffRuntimeProducer {
     private static void refuseRelaxedProfileCollision(boolean verifyHostname, @Nullable String tlsProfile) {
         if (!verifyHostname && tlsProfile != null) {
             throw new GatewayException(EventType.CONFIG_INVALID,
-                    "egress_tls.oidc_tls_profile '" + tlsProfile + "' is named while "
+                    "egress_tls.oidc_tls_profile '" + RuleSupport.renderForMessage(tlsProfile) + "' is named while "
                             + "egress_tls.oidc_verify_hostname is false — the two are mutually exclusive. The "
                             + "hostname relaxation applies only to the default-trust-store context the BFF "
                             + "OIDC back-channel derives, so a profile-supplied context leaves nothing to "
@@ -1292,7 +1293,8 @@ public class BffRuntimeProducer {
             case ON_FAILURE_REAUTHENTICATE -> SessionAuthenticationStage.OnFailure.REAUTHENTICATE;
             case ON_FAILURE_REJECT -> SessionAuthenticationStage.OnFailure.REJECT;
             default -> throw new GatewayException(EventType.CONFIG_INVALID,
-                    "oidc.session.refresh.on_failure '" + declared + "' is not recognised — use '"
+                    "oidc.session.refresh.on_failure '" + RuleSupport.renderForMessage(declared)
+                            + "' is not recognised — use '"
                             + ON_FAILURE_REAUTHENTICATE + "' or '" + ON_FAILURE_REJECT + "'");
         };
     }
@@ -1708,7 +1710,8 @@ public class BffRuntimeProducer {
         String scheme = uri.getScheme();
         String host = uri.getHost();
         if (scheme == null || host == null) {
-            throw new IllegalStateException("oidc.redirect_uri is not an absolute URI: " + redirectUri);
+            throw new IllegalStateException(
+                    "oidc.redirect_uri is not an absolute URI: " + RuleSupport.renderForMessage(redirectUri));
         }
         int port = uri.getPort();
         StringBuilder origin = new StringBuilder(scheme).append("://").append(host);

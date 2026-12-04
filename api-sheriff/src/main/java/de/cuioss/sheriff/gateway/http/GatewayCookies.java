@@ -17,11 +17,13 @@ package de.cuioss.sheriff.gateway.http;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 
 import de.cuioss.sheriff.gateway.bff.cookie.SessionActivityCookieCodec;
 import de.cuioss.sheriff.gateway.bff.session.SessionCookieCodec;
 import de.cuioss.sheriff.gateway.config.model.GatewayConfig;
 import de.cuioss.sheriff.gateway.config.model.OidcConfig;
+import org.jspecify.annotations.Nullable;
 
 /**
  * The one definition of the gateway's own cookies — the cookies API Sheriff sets and nothing else
@@ -166,6 +168,35 @@ public final class GatewayCookies {
         String pair = setCookiePair(setCookieLine);
         int separator = pair.indexOf('=');
         return separator < 0 ? "" : trimBlanks(pair.substring(0, separator));
+    }
+
+    /**
+     * Reads the value of one cookie out of a request {@code Cookie} header — the one parse every gateway
+     * reader of its own cookies shares. The header is split at each {@code ;}, each crumb is trimmed
+     * ({@link String#trim()}), and a crumb names the cookie when the text before its first {@code =} equals
+     * {@code cookieName} exactly, case-sensitively. The first such crumb wins; its value is the rest of the
+     * crumb after that {@code =}, returned as it stands, so an empty value is returned as the empty string
+     * rather than skipped for a later crumb of the same name. A crumb without {@code =}, or whose
+     * {@code =} comes first, names no cookie and is passed over.
+     *
+     * @param cookieHeader the raw request {@code Cookie} header value, may be absent or blank
+     * @param cookieName   the exact name of the cookie to read
+     * @return the value of the first crumb named {@code cookieName}, possibly empty; empty when the header
+     *         is absent or blank, or carries no crumb of that name
+     */
+    public static Optional<String> requestCookieValue(@Nullable String cookieHeader, String cookieName) {
+        Objects.requireNonNull(cookieName, "cookieName");
+        if (cookieHeader == null || cookieHeader.isBlank()) {
+            return Optional.empty();
+        }
+        for (String crumb : cookieHeader.split(";")) {
+            String trimmed = crumb.trim();
+            int equals = trimmed.indexOf('=');
+            if (equals > 0 && cookieName.equals(trimmed.substring(0, equals))) {
+                return Optional.of(trimmed.substring(equals + 1));
+            }
+        }
+        return Optional.empty();
     }
 
     private static String setCookiePair(String setCookieLine) {

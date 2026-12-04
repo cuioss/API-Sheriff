@@ -72,7 +72,7 @@ This extends ADR-0011 to the whole server-TLS surface. ADR-0011 stays in force, 
 | The runtime enumerates customizer beans after building the SSL options, so a customizer is the last writer. The TLS-registry keys do not work on this gateway, because the registry is consulted only when the certificate also comes from it.
 
 | Management interface
-| `NeutralTlsConfigSource`, a SmallRye `ConfigSource` that parses the gateway configuration and projects the management TLS policy onto the runtime key that governs it.
+| `NeutralPolicyConfigSource` (named `NeutralTlsConfigSource` until link:0088-The_per-request_access_log_is_off_by_default_and_writes_one_fixed_gateway-owned_pattern.adoc[ADR-0088] widened it to also project the access-log switch and pattern), a SmallRye `ConfigSource` that parses the gateway configuration and projects the management TLS policy onto the runtime key that governs it.
 | The management interface never enumerates customizers. The only lever left on that path is the configuration the recorder reads, so a config source is the seam by elimination.
 |===
 
@@ -236,5 +236,5 @@ A configuration surface earns its neutrality by being *bound*, and it earns its 
 * link:../user/tls-edge.adoc[TLS edge operator guide]: the neutral TLS policy keys and the plain-HTTP management opt-out
 * link:../LogMessages.adoc[Log messages]: `ApiSheriff-115` and `ApiSheriff-121`
 * `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/tls/TlsServerCustomizer.java`, `MtlsServerCustomizer.java` and `ServerTlsDeclarationGate.java`: the terminated-listener seam
-* `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/NeutralTlsConfigSource.java`: the management seam
+* `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/NeutralPolicyConfigSource.java`: the management seam
 * `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/tls/ManagementPlainHttpAudit.java` and `TerminatedListenerTlsAudit.java`: the effective-state audits

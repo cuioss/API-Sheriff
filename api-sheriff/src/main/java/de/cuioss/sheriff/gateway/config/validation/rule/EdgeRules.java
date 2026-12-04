@@ -19,7 +19,6 @@ import static de.cuioss.sheriff.gateway.config.validation.rule.RuleSupport.GATEW
 import static de.cuioss.sheriff.gateway.config.validation.rule.RuleSupport.renderForMessage;
 
 import java.math.BigInteger;
-import java.net.InetAddress;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -36,6 +35,7 @@ import de.cuioss.sheriff.gateway.config.model.ResolvedTopology;
 import de.cuioss.sheriff.gateway.config.model.ResolvedUpstream;
 import de.cuioss.sheriff.gateway.config.model.RouteConfig;
 import de.cuioss.sheriff.gateway.config.model.TlsConfig;
+import de.cuioss.sheriff.gateway.forward.TcpPeerGate;
 import de.cuioss.tools.logging.CuiLogger;
 import lombok.experimental.UtilityClass;
 import org.jspecify.annotations.Nullable;
@@ -240,32 +240,21 @@ public class EdgeRules {
     }
 
     /**
-     * Parses a {@code address/prefix} CIDR into its inclusive address range, or an
-     * empty optional when the entry is malformed (not exactly one {@code /}, a
-     * non-numeric or out-of-range prefix, or an address that is not an IP literal).
+     * Parses a {@code address/prefix} CIDR into its inclusive address range, or an empty optional when
+     * the entry is malformed. The entry is read by the runtime's own parser,
+     * {@link TcpPeerGate.Cidr#parse(String)}, so the boot judges exactly what the trusted-peer gate will
+     * match: an entry is malformed here precisely when the gate could not read it.
      */
     private static Optional<CidrRange> parseCidr(String cidr) {
-        int slash = cidr.indexOf('/');
-        if (slash < 0 || cidr.indexOf('/', slash + 1) >= 0) {
-            return Optional.empty();
-        }
-        int prefixLength;
+        TcpPeerGate.Cidr parsed;
         try {
-            prefixLength = Integer.parseInt(cidr.substring(slash + 1));
-        } catch (NumberFormatException _) {
-            return Optional.empty();
-        }
-        byte[] bytes;
-        try {
-            bytes = InetAddress.ofLiteral(cidr.substring(0, slash)).getAddress();
+            parsed = TcpPeerGate.Cidr.parse(cidr);
         } catch (IllegalArgumentException _) {
             return Optional.empty();
         }
-        int bits = bytes.length * 8;
-        if (prefixLength < 0 || prefixLength > bits) {
-            return Optional.empty();
-        }
-        BigInteger value = new BigInteger(1, bytes);
+        int bits = parsed.addressBits();
+        int prefixLength = parsed.prefixLength();
+        BigInteger value = new BigInteger(1, parsed.networkBytes());
         int hostBits = bits - prefixLength;
         BigInteger start = value.shiftRight(hostBits).shiftLeft(hostBits);
         BigInteger end = start.add(BigInteger.ONE.shiftLeft(hostBits)).subtract(BigInteger.ONE);

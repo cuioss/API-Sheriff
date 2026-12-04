@@ -18,8 +18,10 @@ package de.cuioss.sheriff.gateway.auth;
 import javax.net.ssl.SSLContext;
 
 import de.cuioss.sheriff.gateway.config.model.IssuerConfig;
+import de.cuioss.sheriff.gateway.config.validation.rule.RuleSupport;
 import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.events.GatewayException;
+import de.cuioss.sheriff.gateway.tls.TrustAllProfileGuard;
 import io.quarkus.tls.TlsConfiguration;
 import io.quarkus.tls.TlsConfigurationRegistry;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -83,7 +85,8 @@ import jakarta.inject.Inject;
  * above, and the resulting {@link SSLContext} accepts <em>any</em> certificate. A machine on the
  * path to the IdP could then serve its own JWKS, and every signing key the gateway validates bearer
  * tokens against would be the attacker's. A named profile means <em>these anchors</em>; it never
- * means <em>no verification at all</em>.
+ * means <em>no verification at all</em>. The refusal is the {@link TrustAllProfileGuard} the egress
+ * sibling runs as well.
  * <p>
  * An issuer that omits {@code tls_profile}, and an {@code egress_tls} block that omits
  * {@code oidc_tls_profile}, never reach this class: the caller skips resolution entirely, so that
@@ -123,7 +126,8 @@ public class JwksTrustProfileResolver {
      *                          {@link SSLContext}
      */
     public SSLContext resolve(IssuerConfig issuer, String tlsProfile) {
-        return resolveProfile("Issuer '" + issuer.name() + "' names jwks.tls_profile '" + tlsProfile + "'",
+        return resolveProfile("Issuer '" + RuleSupport.renderForMessage(issuer.name()) + "' names jwks.tls_profile '"
+                + RuleSupport.renderForMessage(tlsProfile) + "'",
                 "JWKS client would accept any certificate, so a machine on the path to the IdP could "
                         + "serve its own signing keys",
                 tlsProfile);
@@ -148,7 +152,7 @@ public class JwksTrustProfileResolver {
      *                          conditions as {@link #resolve(IssuerConfig, String)}
      */
     public SSLContext resolveEgressProfile(String egressKey, String tlsProfile) {
-        return resolveProfile(egressKey + " names '" + tlsProfile + "'",
+        return resolveProfile(egressKey + " names '" + RuleSupport.renderForMessage(tlsProfile) + "'",
                 "client dialling through it would accept any certificate, so a machine on the path to "
                         + "the peer could impersonate it",
                 tlsProfile);
@@ -157,30 +161,37 @@ public class JwksTrustProfileResolver {
     /**
      * The single fail-closed resolution core both public entry points share.
      *
-     * @param subject             the leading clause of every refusal, naming who declared which profile
+     * <p>
+     * The raw {@code tlsProfile} is the registry lookup key; every refusal names it only escaped, because
+     * the name is a free-form configured string and the refusal is written to the boot log (CWE-117).
+     * Inside a suggested {@code quarkus.tls.<name>.*} key it is escaped uncapped through
+     * {@link RuleSupport#renderForLog}: a capped name would point the operator at a different key than
+     * the one the registry looks up. The {@code subject} arrives already escaped, and the runtime's own
+     * message for unloadable material is escaped uncapped too, since it may quote a deployment key's
+     * value. The load failure is attached as its {@link RuleSupport#escapedCauseChain escaped copy}, so
+     * the boot failure report that prints the cause chain cannot carry the raw message either.
+     *
+     * @param subject             the leading clause of every refusal, naming who declared which profile,
+     *                            every configured value in it already escaped
      * @param trustAllConsequence the leg's own statement of what a {@code trust-all} profile would expose,
      *                            completing the sentence "the ... "
-     * @param tlsProfile          the logical profile name
+     * @param tlsProfile          the logical profile name, raw
      * @return the SSL context carrying the profile's trust anchors
      */
     private SSLContext resolveProfile(String subject, String trustAllConsequence, String tlsProfile) {
+        String keyProfile = RuleSupport.renderForLog(tlsProfile);
         TlsConfiguration configuration = registry.get(tlsProfile)
                 .orElseThrow(() -> new GatewayException(EventType.CONFIG_INVALID,
                         subject + " but no such trust profile is configured — define it via "
-                                + "quarkus.tls." + tlsProfile + ".trust-store.*"));
+                                + "quarkus.tls." + keyProfile + ".trust-store.*"));
         // Checked BEFORE the anchor-free guard below: a trust-all bucket carries trust options, so
         // it would otherwise pass that guard and yield a context accepting any certificate.
-        if (configuration.isTrustAll()) {
-            throw new GatewayException(EventType.CONFIG_INVALID,
-                    subject + " but that profile sets quarkus.tls." + tlsProfile + ".trust-all — the "
-                            + trustAllConsequence + "; bind the profile to real "
-                            + "anchors via quarkus.tls." + tlsProfile + ".trust-store.*");
-        }
+        TrustAllProfileGuard.refuseTrustAll(configuration, subject, tlsProfile, "the " + trustAllConsequence);
         if (configuration.getTrustStore() == null && configuration.getTrustStoreOptions() == null) {
             throw new GatewayException(EventType.CONFIG_INVALID,
                     subject + " but that profile carries no trust material — it would verify the "
                             + "IdP against the JVM default trust store instead of the anchors the "
-                            + "name promises; define it via quarkus.tls." + tlsProfile
+                            + "name promises; define it via quarkus.tls." + keyProfile
                             + ".trust-store.*");
         }
         try {
@@ -192,7 +203,9 @@ public class JwksTrustProfileResolver {
             // cui-rewrite:disable InvalidExceptionUsageRecipe
         } catch (Exception e) {
             throw new GatewayException(EventType.CONFIG_INVALID,
-                    subject + " but its trust material could not be loaded: " + e.getMessage(), e);
+                    subject + " but its trust material could not be loaded: "
+                            + RuleSupport.renderForLog(String.valueOf(e.getMessage())),
+                    RuleSupport.escapedCauseChain(e));
         }
     }
 }

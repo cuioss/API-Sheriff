@@ -179,8 +179,8 @@ Additional capabilities:
 
 === Confidential-Client Engine
 
-Library: **token-sheriff-client** (`de.cuioss.sheriff.token:token-sheriff-client`; Quarkus
-integration incl. RFC 9457 exception mapping via `token-sheriff-client-quarkus`)
+Library: **token-sheriff-client** (`de.cuioss.sheriff.token:token-sheriff-client`; the gateway
+uses the plain engine and wires it itself, without a Quarkus integration module)
 
 The OIDC/OAuth confidential-client engine, purpose-built for API Sheriff and used by the two
 BFF variants: authorization-code + PKCE retrieval, `state`/`nonce`/mix-up defence, PAR,
@@ -396,9 +396,9 @@ Tests are executed via Maven Failsafe plugin with the `integration-tests` profil
 
 == Library Summary
 
-NOTE: The three token-sheriff modules this Quarkus application depends on --
-`token-sheriff-client`, `token-sheriff-client-quarkus`, and `token-sheriff-validation-quarkus`
--- are *direct* Maven dependencies today (not a future, approval-pending addition), with versions
+NOTE: The two token-sheriff modules this Quarkus application depends on --
+`token-sheriff-client` and `token-sheriff-validation-quarkus` -- are *direct* Maven dependencies
+today (not a future, approval-pending addition), with versions
 supplied by the `token-sheriff-bom`. That BOM's version is the `version.token-sheriff` property in
 the root `pom.xml`, which is the authoritative source and reads `0.9.10` at the time of writing --
 check the property rather than this sentence, which only mirrors it. The `token-sheriff-client`
@@ -428,10 +428,6 @@ check the property rather than this sentence, which only mirrors it. The `token-
 | OIDC confidential-client engine (BFF variants)
 | token-sheriff-client
 | `de.cuioss.sheriff.token:token-sheriff-client`
-
-| Engine -- Quarkus integration
-| token-sheriff-client-quarkus
-| `de.cuioss.sheriff.token:token-sheriff-client-quarkus`
 
 | Logging (production)
 | cui-java-tools

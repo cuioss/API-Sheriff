@@ -39,6 +39,7 @@ import de.cuioss.sheriff.gateway.bff.reserved.ReservedPathRegistry;
 import de.cuioss.sheriff.gateway.bff.runtime.BffRuntime;
 import de.cuioss.sheriff.gateway.bff.runtime.ForwardedTrust;
 import de.cuioss.sheriff.gateway.bff.runtime.GatewayJson;
+import de.cuioss.sheriff.gateway.config.NeutralPolicyConfigSource;
 import de.cuioss.sheriff.gateway.config.RouteTableBuilder;
 import de.cuioss.sheriff.gateway.config.model.AuthConfig;
 import de.cuioss.sheriff.gateway.config.model.EnumerationDetectionConfig;
@@ -139,7 +140,9 @@ import org.jspecify.annotations.Nullable;
  * <strong>Boot-time assembly.</strong> The constructor completes every {@link Route} of the frozen
  * {@link RouteTable} with its boot-attached components via the {@link RouteAssembler}, which also
  * builds the {@link UpstreamClients} lookup holding the deduplicated shared Vert.x
- * clients and SmallRye guards the proxy dispatch resolves per route. It builds every stage once with the shared
+ * clients and upstream guards the proxy dispatch resolves per route — one guard per resilience shape,
+ * SmallRye's retry and timeout around the gateway's own circuit breaker, which is identified by that
+ * guard and registered with no fault-tolerance runtime (ADR-0087). It builds every stage once with the shared
  * {@link SecurityEventCounter}, the gateway-wide {@link SecurityConfiguration} seeded from the
  * resolved {@code security_defaults} {@link SecurityProfile} (an omitted block resolving to
  * {@link SecurityProfile#DEFAULT_PROFILE}), the boot-wired
@@ -179,7 +182,9 @@ import org.jspecify.annotations.Nullable;
  *       fixed CSRF defence; the bearer branch does not. A cookie-forwarding route's
  *       {@linkplain Route#cookieOriginDefence() same-origin check} runs next, on an unsafe request
  *       that carries a cookie the route would forward. A {@code session_fallback} route counts the
- *       selected branch against {@link SheriffMetrics#AUTH_BRANCH_TOTAL};</li>
+ *       selected branch against {@link SheriffMetrics#AUTH_BRANCH_TOTAL}, and every routed request
+ *       records its branch label on the routing context for the access log's branch token
+ *       ({@link NeutralPolicyConfigSource#AUTH_BRANCH_DATA_KEY});</li>
  *   <li>stage 5 — the zero-trust forward policy, consuming the route's resolved
  *       {@link Route#effectiveForward() effectiveForward}, its resolved
  *       {@link Route#effectiveCookies() effectiveCookies} (which rebuilds the outbound {@code Cookie}
@@ -739,14 +744,23 @@ public class GatewayEdgeRoute {
             // (a stage-1 rejection, an unrouted 404, the CORS preflight) keeps the global block.
             securityHeadersStage.applyRouteHeaders(request, route.securityHeaders(),
                     route.matcher().matchHeaderNames());
-            verbGateStage.process(request);
-            thoroughChecksStage.process(request, route.effectiveAllowedPaths());
             // Resolve the authentication branch through the same pure resolver stage 4 calls again,
-            // so the CSRF gate below and the authentication stage cannot disagree on it. Only a
-            // session_fallback route meters its branch — a plain route's branch is its posture and
-            // carries no signal, so it never touches sheriff_auth_branch_total.
+            // so the CSRF gate below and the authentication stage cannot disagree on it. It reads only
+            // the route's posture and whether an Authorization header is present, neither of which the
+            // verb gate or the thorough checks change, so it is resolved here, ahead of both.
             AuthConfig effectiveAuth = route.effectiveAuth();
             AuthBranch branch = AuthBranch.resolve(effectiveAuth, request);
+            // The access log's branch token reads this (ADR-0088): the bounded label only, never request
+            // input. Written on every routed request, whether or not the log is on — one map entry — and
+            // for the same reason as the metrics label above it is written before the stages that can end
+            // the request by throwing, so a verb-gate or thorough-checks rejection carries it too — also
+            // when an untrusted caller receives that rejection as the uniform 404.
+            ctx.put(NeutralPolicyConfigSource.AUTH_BRANCH_DATA_KEY, branch.label());
+            verbGateStage.process(request);
+            thoroughChecksStage.process(request, route.effectiveAllowedPaths());
+            // Only a session_fallback route meters its branch — a plain route's branch is its posture and
+            // carries no signal, so it never touches sheriff_auth_branch_total. Metered only once the
+            // request has passed the two stages above, as before.
             if (effectiveAuth.effectiveSessionFallback()) {
                 sheriffMetrics.recordAuthBranch(route.id(), branch);
             }

@@ -8,7 +8,7 @@
      role="img" aria-labelledby="title desc"
      font-family="ui-sans-serif, -apple-system, system-ui, 'Segoe UI', sans-serif">
   <title id="title">TLS edge accept-time SNI split and two server-TLS policy binding seams</title>
-  <desc id="desc">A multi-track flow diagram. On the top two tracks, an inbound TLS connection enters the Vert.x NetServer front listener, which parses the cleartext ClientHello SNI. If the SNI is listed in tls.passthrough_sni, the intact byte stream is relayed at L4 to the passthrough backend, which terminates TLS with its own certificate. Any other SNI (or none) fails closed to the terminated L7 HTTPS listener, which applies TlsServerCustomizer and MtlsServerCustomizer from gateway.yaml, runs the Host-vs-SNI smuggle guard (rejecting any Host matching a passthrough SNI with 404 PASSTHROUGH_HOST_SMUGGLED), and enters the request pipeline. On the bottom track, NeutralTlsConfigSource reads management.tls.enabled from gateway.yaml before CDI startup and projects quarkus.management.tls-configuration-name onto the management interface.</desc>
+  <desc id="desc">A multi-track flow diagram. On the top two tracks, an inbound TLS connection enters the Vert.x NetServer front listener, which parses the cleartext ClientHello SNI. If the SNI is listed in tls.passthrough_sni, the intact byte stream is relayed at L4 to the passthrough backend, which terminates TLS with its own certificate. Any other SNI (or none) fails closed to the terminated L7 HTTPS listener, which applies TlsServerCustomizer and MtlsServerCustomizer from gateway.yaml, runs the Host-vs-SNI smuggle guard (rejecting any Host matching a passthrough SNI with 404 PASSTHROUGH_HOST_SMUGGLED), and enters the request pipeline. On the bottom track, NeutralPolicyConfigSource reads management.tls.enabled from gateway.yaml before CDI startup and projects quarkus.management.tls-configuration-name onto the management interface.</desc>
 
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5"
@@ -87,7 +87,7 @@
   <text x="366" y="310" class="sub">single-ordinal source</text>
 
   <rect class="stroke" x="448" y="292" width="300" height="56" rx="6"/>
-  <text x="598" y="314" class="stage">Seam 2 · NeutralTlsConfigSource</text>
+  <text x="598" y="314" class="stage">Seam 2 · NeutralPolicyConfigSource</text>
   <text x="598" y="334" class="mono">quarkus.management.tls-configuration-name</text>
 
   <line class="track" x1="748" y1="320" x2="788" y2="320" marker-end="url(#arrow)"/>

@@ -50,6 +50,11 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
  * {@link ApiSheriffLogMessages.INFO#PORTAL_ENABLED} record names the path, the active entry count
  * and the template source.
  * <p>
+ * Both records, and the refusal logged with the abort record, carry the template location and reason
+ * exactly as {@link PortalRenderer} composes them: already escaped, because the location derives from
+ * the free-form {@code portal.template_dir} and the reason quotes template text (CWE-117). This class
+ * therefore adds no escaping of its own, and never logs a configured value the renderer did not compose.
+ * <p>
  * Without a {@code portal} block the producer returns {@link PortalEndpoint#inert()}, which never
  * matches — the edge then behaves exactly as it did before the portal existed.
  * <p>

@@ -30,7 +30,7 @@ import org.jspecify.annotations.Nullable;
  * by {@code QUARKUS_MANAGEMENT_PORT}.
  * <p>
  * The omission is structural rather than cosmetic. A {@code management.port} declared here could only
- * reach Quarkus through {@code NeutralTlsConfigSource}, whose ordinal is deliberately above the
+ * reach Quarkus through {@code NeutralPolicyConfigSource}, whose ordinal is deliberately above the
  * environment source's 300 so a policy named in {@code gateway.yaml} is not silently overridden. A
  * port projected at that ordinal would in turn silently override {@code QUARKUS_MANAGEMENT_PORT} —
  * exactly the operator surprise the ruling rules out — and the only way to let the environment win

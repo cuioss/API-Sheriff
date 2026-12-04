@@ -37,6 +37,7 @@ import de.cuioss.sheriff.gateway.config.model.ResolvedUpstream;
 import de.cuioss.sheriff.gateway.config.model.RouteConfig;
 import de.cuioss.sheriff.gateway.config.model.TlsConfig;
 import de.cuioss.sheriff.gateway.config.validation.ConfigValidator;
+import de.cuioss.sheriff.gateway.forward.TcpPeerGate;
 import de.cuioss.test.generator.junit.EnableGeneratorController;
 import de.cuioss.test.juli.LogAsserts;
 import de.cuioss.test.juli.TestLogLevel;
@@ -511,6 +512,89 @@ class EdgeRulesTest {
             List<ConfigError> errors = validator.validate(gateway, List.of(endpoint), topology);
 
             assertHasError(errors, "/tls/passthrough_sni", "must resolve to an origin without a base path");
+        }
+    }
+
+    /**
+     * The boot judges a {@code forwarded.trusted_proxies} entry through the runtime's own parser,
+     * {@link TcpPeerGate.Cidr#parse(String)}, so an entry boots exactly when the trusted-peer gate can read
+     * it. Every row names its verdict explicitly and is asserted on both sides: a boot that went back to a
+     * parse of its own, or a gate whose parse changed, fails here on the row where they part.
+     * <p>
+     * The spaced rows are the behaviour change of the shared parse: the gate always ignored spaces around
+     * the address and the prefix, and the boot now accepts the same entries rather than refusing what the
+     * gate would have matched.
+     */
+    @Nested
+    @DisplayName("CIDR parity — the boot judges trusted_proxies through the gate's own parse")
+    class CidrParity {
+
+        static Stream<Arguments> trustedProxyEntries() {
+            return Stream.of(
+                    Arguments.of("192.0.2.0/24", true),
+                    Arguments.of(" 192.0.2.0/24", true),
+                    Arguments.of("192.0.2.0 /24", true),
+                    Arguments.of("192.0.2.0/ 24", true),
+                    Arguments.of("\t192.0.2.0 / 24 ", true),
+                    Arguments.of("2001:db8:: / 48", true),
+                    Arguments.of("192.0.2.7/24", true),
+                    Arguments.of("192.0.2.0", false),
+                    Arguments.of("192.0.2.0/24/24", false),
+                    Arguments.of("192.0.2.0/", false),
+                    Arguments.of("/24", false),
+                    Arguments.of("192.0.2.0/33", false),
+                    Arguments.of("192.0.2.0/-1", false),
+                    Arguments.of("2001:db8::/129", false),
+                    Arguments.of("192.0.2 .0/24", false),
+                    Arguments.of("192.0.2.0/2 4", false));
+        }
+
+        @ParameterizedTest(name = "\"{0}\" boots: {1}")
+        @MethodSource("trustedProxyEntries")
+        @DisplayName("Should boot a trusted_proxies entry exactly when the trusted-peer gate can read it")
+        void shouldBootExactlyWhatTheGateReads(String entry, boolean readable) {
+            GatewayConfig gateway = validGateway()
+                    .forwarded(ForwardedConfig.builder().trustedProxies(List.of(entry)).build())
+                    .build();
+            EndpointConfig endpoint = endpoint("orders", "ORDERS", List.of(), routeConfig("r", HttpMethod.GET));
+            List<String> entries = List.of(entry);
+
+            List<ConfigError> errors = validator.validate(gateway, List.of(endpoint), topologyWith("ORDERS"));
+
+            if (readable) {
+                assertAll("the entry boots and the gate reads it",
+                        () -> assertTrue(errors.isEmpty(), () -> "expected the boot to accept it, got: " + errors),
+                        () -> assertDoesNotThrow(() -> new TcpPeerGate(entries)));
+            } else {
+                assertAll("the entry is refused at boot and unreadable by the gate",
+                        () -> assertHasError(errors, "/forwarded/trusted_proxies", "malformed trusted_proxies CIDR"),
+                        () -> assertThrows(IllegalArgumentException.class, () -> new TcpPeerGate(entries)));
+            }
+        }
+
+        /**
+         * A spaced entry is judged by the range the gate reads, not merely let through: the whole IPv4
+         * space spelled with spaces is still the trust-all refusal, and a broad range spelled with spaces
+         * still earns the ADR-0044 breadth WARN.
+         */
+        @Test
+        @DisplayName("Should judge a spaced entry by the range it parses to")
+        void shouldJudgeSpacedEntryByItsRange() {
+            EndpointConfig endpoint = endpoint("orders", "ORDERS", List.of(), routeConfig("r", HttpMethod.GET));
+            GatewayConfig trustAll = validGateway()
+                    .forwarded(ForwardedConfig.builder().trustedProxies(List.of(" 0.0.0.0 / 0 ")).build())
+                    .build();
+            GatewayConfig broad = validGateway()
+                    .forwarded(ForwardedConfig.builder().trustedProxies(List.of(" 10.0.0.0 / 8")).build())
+                    .build();
+
+            List<ConfigError> trustAllErrors = validator.validate(trustAll, List.of(endpoint), topologyWith("ORDERS"));
+            List<ConfigError> broadErrors = validator.validate(broad, List.of(endpoint), topologyWith("ORDERS"));
+
+            assertHasError(trustAllErrors, "/forwarded/trusted_proxies", "entire IPv4 address space");
+            assertTrue(broadErrors.isEmpty(), () -> "a broad range boots, got: " + broadErrors);
+            LogAsserts.assertLogMessagePresentContaining(TestLogLevel.WARN,
+                    ConfigLogMessages.WARN.BROAD_TRUSTED_PROXY.resolveIdentifierString());
         }
     }
 }

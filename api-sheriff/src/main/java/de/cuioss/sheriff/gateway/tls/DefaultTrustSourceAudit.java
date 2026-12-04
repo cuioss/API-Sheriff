@@ -20,6 +20,7 @@ import java.util.Objects;
 import java.util.Optional;
 
 import de.cuioss.sheriff.gateway.config.ConfigLogMessages;
+import de.cuioss.sheriff.gateway.config.validation.rule.RuleSupport;
 import de.cuioss.tools.logging.CuiLogger;
 import io.quarkus.runtime.StartupEvent;
 import io.quarkus.tls.TlsConfiguration;
@@ -80,7 +81,11 @@ import jakarta.inject.Inject;
  *
  * The records carry the store's <em>kind</em> and, for the system-property route, its path — a path
  * is an operator-supplied location rather than secret material. They never carry a password, an
- * alias, or any anchor bytes; the trust-store password system property is not read at all.
+ * alias, or any anchor bytes; the trust-store password system property is not read at all. The path and
+ * the store type are free-form system-property values, trimmed only, so each is escaped before it reaches
+ * a record — the path through {@code RuleSupport.renderForLog}, uncapped so the location stays whole, the
+ * type through {@code RuleSupport.renderForMessage} — and a control, line-separator or format character
+ * in either cannot forge or disguise a boot log line (CWE-117).
  *
  * <h2>Lazy-proxy hazard (lesson 2026-07-20-18-002)</h2>
  *
@@ -158,8 +163,9 @@ public class DefaultTrustSourceAudit {
         Optional<String> registryTierTrustKind = defaultBucketTrustKind();
 
         String rawTier = rawTierStorePath
-                .map(path -> "operator-supplied store (kind=" + systemPropertyTrustStoreKind()
-                        + ", path=" + path + ")")
+                .map(path -> "operator-supplied store (kind="
+                        + RuleSupport.renderForMessage(systemPropertyTrustStoreKind())
+                        + ", path=" + RuleSupport.renderForLog(path) + ")")
                 .orElse(PLATFORM_BUNDLE_RAW_TIER);
         String registryTier = registryTierTrustKind
                 .map(kind -> "operator-supplied trust material (kind=" + kind + ")")

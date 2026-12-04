@@ -160,12 +160,10 @@ public class GatewayReadinessCheck implements HealthCheck {
      * The non-fetching view of the state of the BFF runtime's one engine
      * {@link CachingDiscoveryResolver}, published by {@link BffRuntimeProducer#discoveryState()}.
      * <p>
-     * A gateway-owned type rather than the resolver itself: the token-sheriff-client Quarkus extension
-     * refuses to start an application that declares an injection point of {@link CachingDiscoveryResolver}
-     * unless its own {@code sheriff.client.discovery-cache.*} keys are set, and the gateway's cache values
-     * are fixed, not configuration (ADR-0084). The view carries the state alone, so the probe cannot read
-     * the status's last-failure cause or last-success instant (ADR-0079). Implementations are thread-safe
-     * and never fetch.
+     * A gateway-owned type rather than the resolver itself: the view carries the state alone, so the probe
+     * cannot read the status's last-failure cause or last-success instant (ADR-0079), and cannot resolve
+     * the metadata either. The resolver's cache values are fixed by the gateway, not configuration
+     * (ADR-0084). Implementations are thread-safe and never fetch.
      *
      * @since 1.0
      */

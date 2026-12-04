@@ -32,13 +32,10 @@ import org.junit.jupiter.api.Test;
  * Boots the whole application in the default, bearer-only test profile and proves the gateway's
  * discovery wiring does not stop the start.
  * <p>
- * The token-sheriff-client Quarkus extension refuses to start an application that declares an
- * injection point of the engine {@code CachingDiscoveryResolver} unless the extension's own
- * {@code sheriff.client.discovery-cache.*} keys are set: its build step records that guard for any
- * such injection point, whatever its qualifier and whether or not it is an {@code Instance}. The
- * gateway assembles its resolver itself, with fixed values (ADR-0084), so it must not declare one.
- * Without the fix every {@code @QuarkusTest} fails with {@code Failed to start quarkus}, and this
- * class with it. {@link DiscoveryResolverBffBootTest} is the same proof with the BFF runtime active.
+ * The gateway assembles its engine {@code CachingDiscoveryResolver} itself, with fixed values
+ * (ADR-0084), and publishes only a gateway-owned state view of it (ADR-0079). A bearer-only gateway
+ * runs no BFF runtime, so the readiness probe reports no OIDC datum at all.
+ * {@link DiscoveryResolverBffBootTest} is the same proof with the BFF runtime active.
  */
 @QuarkusTest
 @DisplayName("Application boot — bearer-only, with the gateway-owned discovery wiring")

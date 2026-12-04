@@ -27,6 +27,7 @@ import java.util.logging.LogRecord;
 import de.cuioss.sheriff.gateway.testsupport.SheriffDebugCapture;
 import de.cuioss.test.juli.LogAsserts;
 import de.cuioss.test.juli.TestLogLevel;
+import de.cuioss.test.juli.TestLoggerFactory;
 import de.cuioss.test.juli.junit5.EnableTestLogger;
 import io.quarkus.runtime.StartupEvent;
 import io.quarkus.test.junit.QuarkusTest;
@@ -259,6 +260,32 @@ class DefaultTrustSourceAuditTest {
                             "operator-supplied trust material (kind=JKS)"),
                     () -> LogAsserts.assertLogMessagePresentContaining(TestLogLevel.WARN,
                             "operator-supplied trust material (kind=PEM)"));
+        }
+
+        /**
+         * CWE-117: both system-property values are free-form and trimmed only, so an interior line feed
+         * survives into the tier fragment. Each reaches the INFO and the WARN record escaped; the
+         * surrounding {@link #captureManagedProperties()} / {@link #restoreManagedProperties()} pair
+         * puts both properties back on every exit, passing or failing.
+         */
+        @Test
+        @DisplayName("Escapes a line feed in the trust-store path and type in both records")
+        void escapesALineFeedInTheTrustStorePathAndType() {
+            System.setProperty(DefaultTrustSourceAudit.TRUST_STORE_PROPERTY, "/x\nApiSheriff-200 forged");
+            System.setProperty(DefaultTrustSourceAudit.TRUST_STORE_TYPE_PROPERTY, "PKCS12\nApiSheriff-201 forged");
+
+            audit(registryWithoutDefaultBucket()).auditDefaultTrustSource();
+
+            String escapedFragment = "operator-supplied store (kind=PKCS12\\u000AApiSheriff-201 forged, "
+                    + "path=/x\\u000AApiSheriff-200 forged)";
+            List<String> records = List.of(TestLogLevel.INFO, TestLogLevel.WARN).stream()
+                    .flatMap(level -> TestLoggerFactory.getTestHandler().resolveLogMessages(level).stream())
+                    .map(LogRecord::getMessage).toList();
+            assertAll("both records carry the escaped tier fragment and no raw line feed",
+                    () -> LogAsserts.assertLogMessagePresentContaining(TestLogLevel.INFO, escapedFragment),
+                    () -> LogAsserts.assertLogMessagePresentContaining(TestLogLevel.WARN, escapedFragment),
+                    () -> assertTrue(records.stream().noneMatch(message -> message != null && message.indexOf('\n') >= 0),
+                            () -> "no INFO or WARN record may carry a raw line feed: " + records));
         }
 
         @Test

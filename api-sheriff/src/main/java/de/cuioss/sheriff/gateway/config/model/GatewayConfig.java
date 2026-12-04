@@ -72,6 +72,8 @@ import org.jspecify.annotations.Nullable;
  *                         which is the server-side surface (ADR-0025)
  * @param portal           the application-portal settings, {@code null} when omitted — the portal
  *                         path is then not reserved and no gateway error renders as HTML
+ * @param accessLog        the per-request access-log switch, {@code null} when omitted — the access
+ *                         log is then off ({@link AccessLogConfig#switchedOn(AccessLogConfig)})
  * @author API Sheriff Team
  * @since 1.0
  */
@@ -96,7 +98,8 @@ Map<String, AnchorConfig> anchors,
 @Nullable EnumerationDetectionConfig enumerationDetection,
 @Nullable ThreatClassificationConfig threatClassification,
 @Nullable EgressTlsConfig egressTls,
-@Nullable PortalConfig portal) {
+@Nullable PortalConfig portal,
+@Nullable AccessLogConfig accessLog) {
 
     /**
      * Canonical constructor defensively copying {@code allowedMethods} and

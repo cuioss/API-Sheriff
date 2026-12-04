@@ -319,15 +319,27 @@ or `cookie`) the payload carries two more data, on `UP` and `DOWN`, with or with
   first use of the BFF engine, typically the first login.
 
 | `resolved`
-| The most recent attempt produced the metadata.
+| The most recent attempt produced the metadata. A resolved document is served for one hour; the
+  first engine use after that refreshes it, so a changed provider endpoint is picked up without a
+  restart.
 
 | `failed`
-| The most recent attempt threw. A failed attempt is not kept, so the next engine use resolves
-  again. The payload carries no cause.
+| The most recent attempt threw, or the state could not be read at all: a read that throws is caught
+  and reported as `failed`, never as a `DOWN` verdict. A failed attempt caches nothing; the next
+  attempt waits at least 30 seconds and is made by the next engine use. When an earlier resolution
+  produced a document, that document is still served for 24 hours past its one-hour time to live
+  while refreshes fail, so a `failed` inside that grace period does not yet stop logins. When nothing
+  was ever cached -- the first resolution failed, or the back channel could not be built and the state
+  could not be read -- there is no document to serve, and `failed` means logins fail now. The payload
+  carries no cause.
 |===
 
-`oidc_discovery` never changes the `UP`/`DOWN` verdict: a failed resolution stops only login, refresh
-and step-up, while bearer-only and public routes keep working. Alert on `failed`
+The time to live, grace period and retry interval are fixed, not configuration keys
+(link:../adr/0084-A_refreshed_ID_token_that_fails_the_OIDC_refresh-result_checks_ends_the_session.adoc[ADR-0084]).
+
+`oidc_discovery` never changes the `UP`/`DOWN` verdict: a failed resolution with no document left to
+serve stops only login, refresh and step-up, while bearer-only and public routes keep working. Alert on
+`failed`
 (link:../adr/0079-The_oidc_discovery_readiness_datum_reports_provider-metadata_resolution_and_never_changes_the_verdict.adoc[ADR-0079]).
 Reading the datum never triggers a resolution, and it names no issuer, URL or cause. The key-set
 state is no stand-in for it. A bearer-only deployment, or a session mode that built no BFF runtime,
@@ -745,7 +757,10 @@ link:#_oidc_client_authentication[Client authentication].
   Without a usable `end_session_endpoint` (none, blank, or not an absolute `https` URI with a
   host; a literal `http` endpoint is refused because the request carries the ID token) the answer is a `302` to `logout.final_redirect` and `WARN` `ApiSheriff-135` is logged once
   per process (repeats at `DEBUG`). A discovery failure, a session without an ID token or any failure
-  building the redirect lands there too, logged at `DEBUG`; discovery is retried at the next logout.
+  building the redirect lands there too, logged at `DEBUG`. The metadata is read through the
+  runtime's caching discovery resolver: after a failed attempt the next logout resolves again no
+  sooner than 30 seconds later, and a document resolved earlier is still served for 24 hours past its
+  one-hour time to live (see link:#_jwks_readiness[`oidc_discovery`]).
   In these cases the IdP session is not ended, but the refresh-token revocation is still attempted.
 
   The IdP redirect carries `Referrer-Policy: no-referrer`, whatever `security_headers` sets; every
@@ -963,6 +978,8 @@ link:#_oidc_client_authentication[Client authentication].
   absolute path with a single leading `/` and no `?`, `#`, backslash, control character or whitespace
   anywhere (blank, relative and `//host` values included) -- the path is matched exactly and
   `step_up_url` appends `?returnUrl=...`, and browsers read `\` as `/` and drop tabs and line breaks.
+  A path that is not canonical (a `//`, a dot segment, a `;` or a `%`) and a path another reserved
+  OIDC path claims are refused as well, like every reserved path (ADR-0089).
 
   Without a live session it answers `401` `application/problem+json`, never redirecting. `returnUrl`
   is validated as for a login and falls back to `login.default_return_url`; the target route is
@@ -1009,10 +1026,17 @@ tokens and the new ID token's `acr`; only the RFC 9470 step-up also takes `auth_
 the static `oidc.scopes`, so a session widened beyond them is narrowed back to them by such a
 step-up.
 
+*The RFC 9470 step-up's result is verified before it is merged.* Its pending record carries the
+`acr_values` and `max_age` the challenge demanded, and the callback hands that demand and the *new*
+ID token to the token engine's `StepUpResultVerifier` before anything is merged. A new ID token whose
+`acr` is absent or outside the demanded `acr_values`, or -- where `max_age` was demanded -- whose
+`auth_time` is absent or older than `max_age`, is refused: the session stays unchanged and `ApiSheriff-131` records the reason
+`step-up-not-satisfied`. The check reads the new token only, never the session's kept `acr`.
+
 The callback of either answers the *completion page* instead of a redirect: `completed` with the
 merged session's `Set-Cookie`, or `refused`, with only the binding cookie cleared and the session
-unchanged, on any identity-provider error, subject mismatch, missing session or grant that still
-lacks a requested scope. A push the identity provider refuses (`ApiSheriff-132`, e.g. a scope the
+unchanged, on any identity-provider error, subject mismatch, missing session, grant that still
+lacks a requested scope, or RFC 9470 result that does not satisfy the demand. A push the identity provider refuses (`ApiSheriff-132`, e.g. a scope the
 client is not assigned), or that fails in transport or by timeout, is answered `refused` too, at the step-up start and on the callback's
 interactive re-drive alike; nothing is stored, because the push precedes the pending record. A
 saturated pending store is `503` with `Retry-After: 30`, as for a login; a callback without a live

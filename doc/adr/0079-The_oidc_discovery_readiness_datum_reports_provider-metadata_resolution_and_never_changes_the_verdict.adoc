@@ -6,7 +6,7 @@
 :source-highlighter: highlight.js
 
 // adr-metadata
-// summary: On a gateway with an active BFF runtime, GatewayReadinessCheck reads the non-fetching state of the runtime's one engine CachingDiscoveryResolver through the gateway-owned DiscoveryState view BffRuntimeProducer publishes, and attaches oidc_discovery (not-attempted, resolved or failed) as a datum on UP and on DOWN alike. The datum never changes the readiness verdict. JWKS key-set readiness is the separate signal that does change it.
+// summary: On a gateway with an active BFF runtime, GatewayReadinessCheck reads the non-fetching state of the runtime's one engine CachingDiscoveryResolver through the gateway-owned DiscoveryState view BffRuntimeProducer publishes, and attaches oidc_discovery (not-attempted, resolved or failed, the last also when the state could not be read) as a datum on UP and on DOWN alike. The datum never changes the readiness verdict. JWKS key-set readiness is the separate signal that does change it.
 // tags: readiness, health-checks, oidc, discovery, bff, observability
 // affects: api-sheriff
 // supersedes:
@@ -42,10 +42,9 @@ The mechanism has three parts:
   when it throws. `status()` reads an in-memory snapshot, so a read never triggers a fetch and never
   waits for one. The producer publishes the resolver's state as a CDI bean of the gateway-owned type
   `GatewayReadinessCheck.DiscoveryState`, which carries `state()` and nothing else. It does not
-  publish the resolver itself: the token-sheriff-client Quarkus extension ships its own producer of
-  `CachingDiscoveryResolver` and refuses to start an application that declares an injection point of
-  that type, qualified or through `Instance`, unless the extension's `sheriff.client.discovery-cache.*`
-  keys are set. Those keys would make the fixed cache values of ADR-0084 configuration.
+  publish the resolver itself: a bean of the resolver would hand every injection point the means to
+  resolve the metadata and to read the last-failure cause and last-success instant this datum keeps
+  out of the probe.
 * *One datum on both verdicts.* `GatewayReadinessCheck` reads the view's `state()` on every probe call.
   On a gateway with an active BFF runtime, in server or cookie session mode, it adds two data: `oidc`,
   the session mode, and `oidc_discovery`, the state token. It adds them before it reaches the verdict,
@@ -53,7 +52,12 @@ The mechanism has three parts:
 * *A closed vocabulary.* `oidc_discovery` is one of three fixed tokens. The probe maps the engine
   states `NOT_ATTEMPTED`, `RESOLVED` and `FAILED` to `not-attempted` (no engine use has asked for the
   metadata yet), `resolved` and `failed`. The datum text is unchanged by the switch to the engine
-  resolver. The datum names no issuer, no URL and no cause. The probe reads the state only and never
+  resolver. `failed` also covers a state that could not be read at all: resolving the view builds the
+  runtime's back channel on first use, and a refused back-channel posture throws there on every call.
+  The probe catches that read failure, reports `failed` and logs the cause at `DEBUG` only, so the
+  exception never escapes the probe and never turns the verdict `DOWN`. A resolver that cannot be read
+  is one every engine leg fails to resolve through, so logins fail exactly as after a failed
+  resolution. The datum names no issuer, no URL and no cause. The probe reads the state only and never
   the status's last-failure cause or last-success instant; the view it reads through exposes nothing
   else. The engine's own failure logging carries the cause.
 
@@ -75,8 +79,14 @@ at least 30 seconds. The values are fixed constants of `BffRuntimeProducer`, not
 no jitter is applied. ADR-0084 records that decision.
 
 The datum keeps its meaning under the cache. `resolved` says the most recent refresh produced a
-document, `failed` that it threw. A `failed` datum inside the grace period does not mean logins fail:
-the stale document is still served.
+document, `failed` that it threw or that the state could not be read. What a `failed` datum means for
+logins depends on whether an earlier resolution produced a document:
+
+* *A failed refresh of a cached document.* Inside the grace period it does not mean logins fail: the
+  stale document is still served.
+* *Nothing cached.* When the first resolution failed, or the state could not be read because the
+  back channel failed to build, no resolver has a document to serve. Logins fail at once, and the
+  grace period offers nothing.
 
 === The boundary with JWKS readiness
 
@@ -162,8 +172,10 @@ fixed token and the cause stays in the log.
   until an engine use refreshes the document, at the earliest one hour after it was resolved. The probe
   accepts this lag in exchange for sending no request.
 * *A gateway can be `UP` while every login fails.* This is deliberate. The alert for that state is
-  `oidc_discovery: failed`, not the verdict. Inside the 24-hour grace period a `failed` datum is the
-  early warning: logins still work on the stale document until the grace period ends.
+  `oidc_discovery: failed`, not the verdict. A `failed` datum is an early warning only when an earlier
+  resolution produced a document: inside the 24-hour grace period, logins still work on that stale
+  document until the grace period ends. When nothing was ever cached -- the first resolution failed, or
+  the back channel could not be built -- `failed` means logins are failing now.
 
 == Links
 

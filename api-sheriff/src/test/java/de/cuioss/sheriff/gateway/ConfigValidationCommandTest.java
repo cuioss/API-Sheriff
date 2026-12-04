@@ -68,8 +68,8 @@ class ConfigValidationCommandTest {
 
     private static final String VALID_TOPOLOGY = "WEB_BACKEND=https://web.internal:8443\n";
 
-    /** The number of not-checked entries of a run: the framework body limit plus the eight families. */
-    private static final int NOT_CHECKED_COUNT = 9;
+    /** The number of not-checked entries of a run: the framework body limit plus the nine families. */
+    private static final int NOT_CHECKED_COUNT = 10;
 
     /**
      * The four out-of-pipeline refusals that depend on {@code gateway.yaml} alone and must therefore
@@ -190,6 +190,30 @@ class ConfigValidationCommandTest {
                 assertTrue(notChecked.stream().anyMatch(line -> line.contains(refusal)),
                         () -> "'" + refusal + "' is not named in " + notChecked);
             }
+        }
+
+        /**
+         * The access-log parity refusal (ADR-0088) is raised by the boot outside the pipeline and needs the
+         * running gateway's resolved access-log keys, so a clean offline report must still name it rather
+         * than omit a refusal the boot can raise.
+         */
+        @Test
+        @DisplayName("The access-log parity refusal is named in a not-checked line on a valid run")
+        void namesTheAccessLogParityRefusal() throws Exception {
+            writeGateway(VALID_GATEWAY);
+
+            int exitCode = runOverConfigDir(Map.of());
+
+            List<String> accessLog = outLinesStartingWith("NOT CHECKED: access log - ");
+            assertAll("the access-log family",
+                    () -> assertEquals(ConfigValidationCommand.EXIT_VALID, exitCode),
+                    () -> assertEquals(1, accessLog.size(), () -> "exactly one access-log line in " + outLines()),
+                    () -> assertTrue(accessLog.getFirst().contains("quarkus.http.access-log.enabled"),
+                            () -> "the line names the resolved keys it compares against: " + accessLog),
+                    () -> assertTrue(accessLog.getFirst().contains("quarkus.http.record-request-start-time"),
+                            () -> "the line names the start-time key the check compares too: " + accessLog),
+                    () -> assertTrue(accessLog.getFirst().contains("ApiSheriff-200"),
+                            () -> "the line names how the boot reports it: " + accessLog));
         }
 
         @Test

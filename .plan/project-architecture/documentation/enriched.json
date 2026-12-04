@@ -4,7 +4,7 @@
   ],
   "generation": {
     "by": "architecture",
-    "tree_sha": "55fc881ff8ac3cf4d24a437be58b77651af2de93e5ebfba65f0b7cc3f043edce"
+    "tree_sha": "0500a4ee162de3fa28314556b76dfad8e1b7b2ab9c1373ee52515be1bb21ff95"
   },
   "insights": [],
   "internal_dependencies": [],
@@ -63,9 +63,14 @@
           "skill": "pm-documents:ref-svg-diagrams"
         }
       ]
+    },
+    "module_testing": {
+      "defaults": [],
+      "minimal": true,
+      "optionals": []
     }
   },
-  "skills_by_profile_reasoning": "documentation: AsciiDoc design docs under doc/ incl. 4 ADRs (manage-adr optional applies)",
+  "skills_by_profile_reasoning": "documentation: AsciiDoc design docs under doc/ incl. 4 ADRs (manage-adr optional applies); module_testing deliberately minimal: the module has no test sources, doc correctness is guarded by api-sheriff contract tests",
   "tips": [],
   "type": "module"
 }

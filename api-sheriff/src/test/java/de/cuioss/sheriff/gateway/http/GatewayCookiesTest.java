@@ -17,6 +17,9 @@ package de.cuioss.sheriff.gateway.http;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.util.Locale;
+import java.util.Optional;
+
 import de.cuioss.sheriff.gateway.bff.cookie.SessionActivityCookieCodec;
 import de.cuioss.sheriff.gateway.bff.logout.RpInitiatedLogout;
 import de.cuioss.sheriff.gateway.bff.pending.BindingCookieCodec;
@@ -30,12 +33,14 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Tests for {@link GatewayCookies}: the reserved prefix is a gateway cookie on every gateway, the
- * configured session cookie and — in every session mode — its activity cookie are added to it, and a
- * name is read and compared the way a user agent reads and stores it.
+ * configured session cookie and — in every session mode — its activity cookie are added to it, a
+ * name is read and compared the way a user agent reads and stores it, and a request {@code Cookie}
+ * header is read by the one parse the gateway's own cookie readers share.
  * <p>
  * Every matched case is paired with a name as close to it as a different cookie can be, so a
  * definition that matched by substring, ignored case beyond the prefix, or matched nothing, fails.
@@ -244,6 +249,126 @@ class GatewayCookiesTest {
         @DisplayName("Should reject a missing configuration")
         void shouldRejectMissingConfiguration() {
             assertThrows(NullPointerException.class, () -> GatewayCookies.of(null));
+        }
+    }
+
+    /**
+     * The one request {@code Cookie} parse every gateway reader of its own cookies shares — the session
+     * handle, the sealed session, the activity cookie, the login bindings and the logout state. Each case
+     * pins one rule of that parse, so a change to the shared reading turns this set red before it reaches
+     * any of the five readers.
+     */
+    @Nested
+    @DisplayName("requestCookieValue — the one Cookie-header parse the gateway's readers share")
+    class RequestCookieValue {
+
+        private final String name = Generators.letterStrings(4, 12).next();
+
+        private final String value = Generators.letterStrings(1, 24).next();
+
+        @ParameterizedTest(name = "header \"{0}\"")
+        @NullAndEmptySource
+        @ValueSource(strings = {"   ", "\t", " \t "})
+        @DisplayName("Should read nothing from an absent, empty or blank header")
+        void shouldReadNothingFromAbsentOrBlankHeader(@Nullable String header) {
+            assertEquals(Optional.empty(), GatewayCookies.requestCookieValue(header, name));
+        }
+
+        @Test
+        @DisplayName("Should read the value of the one crumb carrying the name")
+        void shouldReadNamedCrumb() {
+            String header = name + "x=other; " + name + "=" + value + "; x" + name + "=other";
+
+            assertEquals(Optional.of(value), GatewayCookies.requestCookieValue(header, name),
+                    "the crumbs whose names only contain the name are other cookies");
+        }
+
+        @Test
+        @DisplayName("Should take the first of two crumbs of the same name")
+        void shouldTakeFirstOfDuplicateNames() {
+            String later = value + Generators.letterStrings(1, 8).next();
+
+            assertEquals(Optional.of(value),
+                    GatewayCookies.requestCookieValue(name + "=" + value + "; " + name + "=" + later, name));
+        }
+
+        @Test
+        @DisplayName("Should return an empty first value as it stands rather than skip to a later crumb")
+        void shouldKeepEmptyFirstValue() {
+            String header = name + "=; " + name + "=" + value;
+
+            assertEquals(Optional.of(""), GatewayCookies.requestCookieValue(header, name),
+                    "a parse that skipped the empty crumb would hand the later, possibly injected, value on");
+        }
+
+        @Test
+        @DisplayName("Should pass over a crumb without = and a crumb whose = comes first")
+        void shouldPassOverNamelessCrumbs() {
+            assertAll("a crumb that names no cookie",
+                    () -> assertEquals(Optional.of(value),
+                            GatewayCookies.requestCookieValue(name + "; " + name + "=" + value, name),
+                            "a bare crumb equal to the name is no cookie of that name"),
+                    () -> assertEquals(Optional.empty(), GatewayCookies.requestCookieValue(name, name),
+                            "a header of only a bare crumb carries no value"),
+                    () -> assertEquals(Optional.empty(),
+                            GatewayCookies.requestCookieValue("=" + name + "=" + value, name),
+                            "a crumb starting with = is nameless, whatever its value holds"));
+        }
+
+        @Test
+        @DisplayName("Should trim spaces and tabs around a crumb, and skip empty crumbs")
+        void shouldTrimSurroundingWhitespace() {
+            String header = " ; \t" + name + "x=1 ;\t " + name + "=" + value + " \t;; ";
+
+            assertEquals(Optional.of(value), GatewayCookies.requestCookieValue(header, name));
+        }
+
+        @Test
+        @DisplayName("Should not read a crumb whose name is followed by a space before its =")
+        void shouldNotReadNameWithSpaceBeforeEquals() {
+            assertEquals(Optional.empty(), GatewayCookies.requestCookieValue(name + " =" + value, name),
+                    "only the whole crumb is trimmed; the name position must equal the name exactly");
+        }
+
+        @Test
+        @DisplayName("Should compare the name case-sensitively")
+        void shouldCompareNameCaseSensitively() {
+            String caseVariant = name.toUpperCase(Locale.ROOT).equals(name)
+                    ? name.toLowerCase(Locale.ROOT)
+                    : name.toUpperCase(Locale.ROOT);
+
+            assertAll("a cookie of another case is another cookie",
+                    () -> assertEquals(Optional.empty(),
+                            GatewayCookies.requestCookieValue(caseVariant + "=" + value, name)),
+                    () -> assertEquals(Optional.of(value),
+                            GatewayCookies.requestCookieValue(caseVariant + "=other; " + name + "=" + value, name),
+                            "control: the exact name in the same header is read"));
+        }
+
+        @Test
+        @DisplayName("Should keep every = after the first as part of the value")
+        void shouldKeepEqualsInsideValue() {
+            String sealed = value + "==." + value + "=";
+
+            assertEquals(Optional.of(sealed), GatewayCookies.requestCookieValue(name + "=" + sealed, name));
+        }
+
+        @Test
+        @DisplayName("Should return an oversized pair whole, leaving size limits to the edge")
+        void shouldReturnOversizedPairWhole() {
+            String oversized = Generators.letterStrings(16_384, 20_000).next();
+            String header = "a=1; " + name + "=" + oversized + "; b=2";
+
+            assertEquals(Optional.of(oversized), GatewayCookies.requestCookieValue(header, name),
+                    "the parse neither truncates nor refuses a long value");
+        }
+
+        @Test
+        @DisplayName("Should reject a missing cookie name")
+        void shouldRejectMissingCookieName() {
+            String header = name + "=" + value;
+
+            assertThrows(NullPointerException.class, () -> GatewayCookies.requestCookieValue(header, null));
         }
     }
 }

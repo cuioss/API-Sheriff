@@ -213,12 +213,13 @@ The reserved-path set of
 link:0018-BFF_session_mode_is_one_SessionBinding_seam_behind_a_fixed_reserved-path_and_CSRF_model.adoc[ADR-0018]
 is therefore unchanged, no new default path exists, and no amendment of ADR-0018 is owed.
 
-The reserved-path boot rule ADR-0018's boot-rule amendment describes is extended here, without
-amending that record, because the set it protects is unchanged: the four reserved paths the
-`redirect_uri` and `logout` keys register -- the callback, `logout.path`, the logout return leg and
-`logout.backchannel_path` -- are held to the same shape check and canonical form as the declared
-reserved paths, and two reserved endpoints that resolve to the same path are refused at boot instead
-of the later one being dropped silently. The path-valued `oidc.logout.path` and
+The boot rule of
+link:0089-The_boot_refuses_a_reserved_path_its_configured_spelling_cannot_reach.adoc[ADR-0089]
+covers the step-up path, and this decision relies on it unchanged. Under that rule the four reserved
+paths the `redirect_uri` and `logout` keys register -- the callback, `logout.path`, the logout return
+leg and `logout.backchannel_path` -- are held to the same shape check and canonical form as the
+declared reserved paths, and two reserved endpoints that resolve to the same path are refused at boot
+instead of the later one being dropped silently. The path-valued `oidc.logout.path` and
 `oidc.logout.backchannel_path` are judged on their declared value, so a declared blank or relative
 value is refused at boot on its own pointer instead of booting with the endpoint silently
 unregistered. A declared URI-valued `oidc.redirect_uri` or `oidc.logout.post_logout_redirect_uri`
@@ -393,6 +394,7 @@ everything else to the browser, inside the session it already has.
 
 * link:0057-Session_routes_obtain_their_declared_scopes_by_refreshing_inside_the_grant_and_widening_the_live_session_outside_it.adoc[ADR-0057]: the gateway-declared leg, the scope-driven refresh leg and the widening this leg reuses
 * link:0018-BFF_session_mode_is_one_SessionBinding_seam_behind_a_fixed_reserved-path_and_CSRF_model.adoc[ADR-0018]: the reserved-path model, consulted and not amended
+* link:0089-The_boot_refuses_a_reserved_path_its_configured_spelling_cannot_reach.adoc[ADR-0089]: the reserved-path boot rule this record relies on, which covers the step-up path and the four `redirect_uri` and `logout` paths
 * link:0060-Dispatch_sends_a_bodyless_method_no_body_and_frames_every_declared-length_body_by_exactly_that_length.adoc[ADR-0060]: the framing decision that defines "bodyless"
 * link:0006-body-streaming-vs-httpresult.adoc[ADR-0006] and link:0008-data-plane-transport.adoc[ADR-0008]: the streamed data plane
 * link:0066-An_HTTP2_response_answered_while_its_request_body_is_open_is_ended_once_request_data_stops_arriving_or_a_time_cap_passes_and_its_stream_is_then_reset_with_NO_ERROR.adoc[ADR-0066]: the request body's lifetime against an early answer

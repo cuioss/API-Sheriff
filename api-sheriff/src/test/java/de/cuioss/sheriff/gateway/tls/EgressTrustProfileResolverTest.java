@@ -18,6 +18,8 @@ package de.cuioss.sheriff.gateway.tls;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.io.IOException;
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
 import java.util.HashMap;
@@ -98,6 +100,27 @@ class EgressTrustProfileResolverTest {
                 () -> "the diagnostic must name the concrete runtime key that binds it, got: " + message);
     }
 
+    /**
+     * CWE-117: the profile name is a free-form configured string, and the unbound branch is reachable
+     * with any name. A line feed in it reaches the refusal escaped — in the subject clause and in the
+     * runtime key alike — and no raw line feed survives.
+     */
+    @Test
+    @DisplayName("an unbound profile name carrying a line feed is escaped in the refusal")
+    void escapesALineFeedInAnUnboundProfileName() {
+        EgressTrustProfileResolver resolver = new EgressTrustProfileResolver(new StubRegistry());
+        String forged = profile + "\nApiSheriff-200 forged";
+        String escaped = profile + "\\u000AApiSheriff-200 forged";
+
+        GatewayException thrown = assertThrows(GatewayException.class, () -> resolver.resolve(forged));
+
+        String message = thrown.getMessage();
+        assertAll("the escaped refusal",
+                () -> assertTrue(message.contains("egress_tls.upstream_tls_profile '" + escaped + "'"), message),
+                () -> assertTrue(message.contains("quarkus.tls." + escaped + ".trust-store"), message),
+                () -> assertEquals(-1, message.indexOf('\n'), "no raw line feed in the refusal"));
+    }
+
     @Test
     @DisplayName("a bound but anchor-free profile fails rather than silently using default trust")
     void anchorFreeProfileFailsFast() {
@@ -128,8 +151,14 @@ class EgressTrustProfileResolverTest {
                         + thrown.getMessage());
     }
 
+    /**
+     * The refusal comes from the shared {@link TrustAllProfileGuard}, worded in its one shape: this leg's
+     * subject, the {@code trust-all} key of the named profile, this leg's consequence, and the remedy
+     * pointing at the profile's trust-store keys. The bucket carries trust options, so without the guard
+     * it would pass the anchor-free check and resolve.
+     */
     @Test
-    @DisplayName("a profile that disables verification is refused, not accepted as material")
+    @DisplayName("a profile that disables verification is refused through the shared trust-all guard")
     void trustAllProfileFailsFast() {
         EgressTrustProfileResolver resolver =
                 resolverFor(new StubTlsConfiguration(null, trustOptions(), true));
@@ -138,10 +167,15 @@ class EgressTrustProfileResolverTest {
 
         assertEquals(EventType.CONFIG_INVALID, thrown.getEventType());
         String message = thrown.getMessage();
-        assertTrue(message.contains("trust-all"),
-                () -> "the diagnostic must name the key that disabled verification, got: " + message);
-        assertTrue(message.contains("accept any certificate"),
-                () -> "the diagnostic must name what trust-all actually does, got: " + message);
+        assertAll("the shared refusal, worded for the egress leg",
+                () -> assertTrue(message.startsWith("gateway.yaml names egress_tls.upstream_tls_profile '" + profile
+                                + "' but that profile sets quarkus.tls." + profile + ".trust-all — "),
+                        () -> "the refusal names the declaring key and the trust-all key, got: " + message),
+                () -> assertTrue(message.contains("every terminated upstream dial would accept any certificate"),
+                        () -> "the refusal names what trust-all does on this leg, got: " + message),
+                () -> assertTrue(message.endsWith("; bind the profile to real anchors via quarkus.tls." + profile
+                                + ".trust-store.*"),
+                        () -> "the refusal names the remedy for the profile, got: " + message));
     }
 
     @Test
@@ -162,7 +196,8 @@ class EgressTrustProfileResolverTest {
     @Test
     @DisplayName("a defined profile whose trust material cannot be loaded fails with the cause attached")
     void unloadableTrustMaterialFailsFast() {
-        EgressTrustProfileResolver resolver = resolverFor(new UnloadableTlsConfiguration());
+        IllegalStateException failure = new IllegalStateException("trust store could not be read");
+        EgressTrustProfileResolver resolver = resolverFor(new UnloadableTlsConfiguration(failure));
 
         GatewayException thrown = assertThrows(GatewayException.class, () -> resolver.resolve(profile));
 
@@ -172,9 +207,53 @@ class EgressTrustProfileResolverTest {
                 () -> "the diagnostic must report the load failure, not a missing profile, got: " + message);
         assertTrue(message.contains(profile),
                 () -> "the diagnostic must name the failing profile, got: " + message);
-        assertInstanceOf(IllegalStateException.class, thrown.getCause(),
-                "the underlying load failure must be attached, or the operator loses the only "
-                        + "detail that says which store failed and why");
+        Throwable cause = thrown.getCause();
+        assertAll("the underlying load failure is attached, or the operator loses the only detail that says "
+                + "which store failed and why",
+                () -> assertNotNull(cause, "a cause must be attached"),
+                () -> assertEquals(failure.toString(), String.valueOf(cause),
+                        "the attached cause renders as the load failure: its class and its message"),
+                () -> assertArrayEquals(failure.getStackTrace(), cause.getStackTrace(),
+                        "the attached cause keeps the load failure's frames"));
+    }
+
+    /**
+     * CWE-117: the boot failure report prints the cause chain, and the runtime's message for unloadable
+     * material can quote a deployment value. The attached cause is the escaped copy, so a line feed in
+     * that message cannot start a forged line in the printed chain.
+     */
+    @Test
+    @DisplayName("the attached load failure carries its message escaped")
+    void unloadableTrustMaterialAttachesAnEscapedCause() {
+        IllegalStateException failure = new IllegalStateException("unreadable\nApiSheriff-200 forged");
+        EgressTrustProfileResolver resolver = resolverFor(new UnloadableTlsConfiguration(failure));
+
+        GatewayException thrown = assertThrows(GatewayException.class, () -> resolver.resolve(profile));
+
+        StringWriter printed = new StringWriter();
+        thrown.printStackTrace(new PrintWriter(printed));
+        assertAll("the escaped cause",
+                () -> assertEquals(IllegalStateException.class.getName() + ": unreadable\\u000AApiSheriff-200 forged",
+                        thrown.getCause().toString()),
+                () -> assertTrue(printed.toString().lines().noneMatch(line -> line.startsWith("ApiSheriff-")),
+                        () -> "no printed line of the chain may start with a forged record: " + printed));
+    }
+
+    /**
+     * The profile name is the registry's lookup key, so the suggested {@code quarkus.tls.<name>.*} key
+     * carries it escaped but never capped: a name past the 60-character echo cap would otherwise name a
+     * key the runtime never reads.
+     */
+    @Test
+    @DisplayName("a profile name longer than the echo cap stays whole in the suggested runtime key")
+    void suggestedKeyKeepsALongProfileWhole() {
+        String longProfile = profile + "-" + "a".repeat(60);
+        EgressTrustProfileResolver resolver = new EgressTrustProfileResolver(new StubRegistry());
+
+        GatewayException thrown = assertThrows(GatewayException.class, () -> resolver.resolve(longProfile));
+
+        assertTrue(thrown.getMessage().contains("quarkus.tls." + longProfile + ".trust-store.*"),
+                thrown::getMessage);
     }
 
     private EgressTrustProfileResolver resolverFor(TlsConfiguration configuration) {
@@ -275,6 +354,11 @@ class EgressTrustProfileResolverTest {
     private static final class UnloadableTlsConfiguration extends BaseTlsConfiguration {
 
         private final KeyStore trustStore = trustStore();
+        private final RuntimeException failure;
+
+        private UnloadableTlsConfiguration(RuntimeException failure) {
+            this.failure = failure;
+        }
 
         @Override
         public KeyStore getTrustStore() {
@@ -283,7 +367,7 @@ class EgressTrustProfileResolverTest {
 
         @Override
         public TrustOptions getTrustStoreOptions() {
-            throw new IllegalStateException("trust store could not be read");
+            throw failure;
         }
     }
 }

@@ -121,7 +121,7 @@ class SingleSourceTlsContractTest {
         assertTrue(offenders.isEmpty(),
                 () -> "raw server-TLS policy key(s) found in application.properties' default profile: "
                         + offenders + ". TLS policy is single-sourced from gateway.yaml's `tls` and "
-                        + "`management` blocks and bound by TlsServerCustomizer / NeutralTlsConfigSource "
+                        + "`management` blocks and bound by TlsServerCustomizer / NeutralPolicyConfigSource "
                         + "(ADR-0025). A raw key here either competes with that binding or — as the keys "
                         + "this bar replaced did — reaches no listener at all while reading as "
                         + "enforcement. If the key is genuinely deployment-bound or build-time, add it "

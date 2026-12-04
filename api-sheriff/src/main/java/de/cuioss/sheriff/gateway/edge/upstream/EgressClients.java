@@ -20,6 +20,7 @@ import java.util.concurrent.TimeUnit;
 import de.cuioss.sheriff.gateway.config.ConfigLogMessages;
 import de.cuioss.sheriff.gateway.config.model.EgressTlsConfig;
 import de.cuioss.sheriff.gateway.config.model.GatewayConfig;
+import de.cuioss.sheriff.gateway.config.validation.rule.RuleSupport;
 import de.cuioss.sheriff.gateway.edge.assembly.UpstreamTarget;
 import de.cuioss.sheriff.gateway.tls.EgressTrustProfileResolver;
 import de.cuioss.tools.logging.CuiLogger;
@@ -127,7 +128,10 @@ public final class EgressClients {
             LOGGER.warn(ConfigLogMessages.WARN.EGRESS_HOSTNAME_VERIFICATION_DISABLED);
         }
         if (upstreamTlsProfile != null) {
-            LOGGER.warn(ConfigLogMessages.WARN.EGRESS_TRUST_PROFILE_IN_EFFECT, upstreamTlsProfile);
+            // The name is a free-form configured string: escaped for the record (CWE-117), raw for the
+            // registry lookup below.
+            LOGGER.warn(ConfigLogMessages.WARN.EGRESS_TRUST_PROFILE_IN_EFFECT,
+                    RuleSupport.renderForMessage(upstreamTlsProfile));
         }
         // Only a NAMED profile reaches the resolver. With none named, no setTrustOptions call is made
         // at any of the three sites, so the clients keep the JVM default trust store byte-for-byte as
