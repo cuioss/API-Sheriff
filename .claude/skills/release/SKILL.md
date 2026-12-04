@@ -125,7 +125,7 @@ actually did (Step 5, *Path A*), instead of inferring the outcome from the merge
 | job | publishes |
 |---|---|
 | `release` (job `release` in `release.yml`) — `uses: reusable-maven-release.yml` | Maven artifacts to Maven Central; the SCM tag; the GitHub release |
-| `publish-image` (job `publish-image` in `release.yml`) — local, `needs: [release]`, a matrix of **two legs**: `linux/amd64` on `ubuntu-latest` and `linux/arm64` on `ubuntu-24.04-arm` | per leg: one platform image, built natively and integration-tested on its own architecture, pushed **only** under the leg-local tag `leg-<release-tag sha>-<arch>`, plus that leg's SPDX SBOM (`api-sheriff-<version>-<arch>-sbom.spdx.json`). **No release tag, no signature.** |
+| `publish-image` (job `publish-image` in `release.yml`) — local, `needs: [release]`, a matrix of **two legs**: `linux/amd64` on `ubuntu-24.04` and `linux/arm64` on `ubuntu-24.04-arm` | per leg: one platform image, built natively and integration-tested on its own architecture, pushed **only** under the leg-local tag `leg-<release-tag sha>-<arch>`, plus that leg's SPDX SBOM (`api-sheriff-<version>-<arch>-sbom.spdx.json`). **No release tag, no signature.** |
 | `join` (job `join` in `release.yml`) — local, `needs: [release, publish-image]`, runs only when **both** legs succeeded | the image index over exactly the two leg digests, first under the candidate tag `leg-<release-tag sha>-index`; **three** Cosign signatures — the index digest and both platform digests; and only once all three verified, the two release tags `<version>` and `sha-<release-tag sha>` on that index |
 
 A fourth job, `cleanup-dry-run`, runs on a dry run only and publishes nothing; on a release it is
