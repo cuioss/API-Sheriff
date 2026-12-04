@@ -18,7 +18,7 @@ package de.cuioss.sheriff.gateway.quarkus;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
+import java.util.Optional;
 
 import de.cuioss.sheriff.gateway.config.ConfigLogMessages;
 import de.cuioss.sheriff.gateway.config.NeutralPolicyConfigSource;
@@ -376,7 +376,7 @@ public class ConfigProducer {
     }
 
     private static String configVersion(GatewayConfig gateway) {
-        Metadata metadata = gateway.metadata();
-        return Objects.requireNonNullElse(metadata == null ? null : metadata.configVersion(), "unversioned");
+        // An Optional chain, so that nullness analysis can see the fallback leaves no null.
+        return Optional.ofNullable(gateway.metadata()).map(Metadata::configVersion).orElse("unversioned");
     }
 }

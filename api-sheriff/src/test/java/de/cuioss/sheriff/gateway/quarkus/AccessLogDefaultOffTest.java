@@ -46,9 +46,9 @@ import org.junit.jupiter.api.Test;
  * response's bytes have been handed to the connection, so the client can hold the complete response
  * before it exists (see {@link AccessLogLines}). Absence is therefore not read off the moment the
  * response arrives: the test requires that no line for the request appears throughout a bounded
- * {@linkplain #ABSENCE_WINDOW window} after it. A log that is on writes the line within that window
- * and fails the test. What the test establishes is absence within the window, not that no line is
- * ever written.
+ * {@linkplain #ABSENCE_WINDOW window} after it. A log that is on is expected to write the line within
+ * that window and so fail the test, but nothing guarantees the timing. What the test establishes is
+ * absence within the window, not that no line is ever written.
  * <p>
  * The test goes red when a boot whose {@code gateway.yaml} declares no {@code access_log} block writes
  * a line. Two layers keep the log off on such a boot, the shipped
@@ -65,8 +65,8 @@ class AccessLogDefaultOffTest {
 
     /**
      * How long no line may appear after the response. The line trails the response only by the
-     * remainder of the server thread's synchronous {@code end} sequence, which is orders of magnitude
-     * shorter, so a log that is on fails well inside it.
+     * remainder of the server thread's synchronous {@code end} sequence, which is expected to be orders
+     * of magnitude shorter; the window is a generous bound for it, not a guarantee.
      */
     private static final Duration ABSENCE_WINDOW = Duration.ofSeconds(2);
 
