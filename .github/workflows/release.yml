@@ -216,10 +216,15 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
+        # THE RUNNER VERSIONS ARE PINNED, NEVER `ubuntu-latest`. The legs push with the runner's own
+        # Docker and the join compares local image IDs against the ones the legs recorded, so both
+        # depend on the Docker image store. `ubuntu-latest` moved to ubuntu-26.04, whose store turns
+        # the build's provenance attestation into an image index: the amd64 leg then pushed an index
+        # where a plain image manifest is required. Move these labels together, behind a dry run.
         include:
           - platform: linux/amd64
             arch: amd64
-            runner: ubuntu-latest
+            runner: ubuntu-24.04
           - platform: linux/arm64
             arch: arm64
             runner: ubuntu-24.04-arm
@@ -858,7 +863,8 @@ jobs:
       && needs.publish-image.result == 'success'
       && ((needs.release.result == 'success' && needs.release.outputs.released-version != '')
       || (github.event_name == 'workflow_dispatch' && inputs.dry_run == true && needs.release.result == 'skipped'))
-    runs-on: ubuntu-latest
+    # Pinned for the reason recorded at the publish-image matrix.
+    runs-on: ubuntu-24.04
     # Downloads, a registry write, three signatures and their verification — minutes, never the
     # native build, which happened on the legs.
     timeout-minutes: 30
@@ -1410,7 +1416,7 @@ jobs:
     name: Delete the package versions this dry run created
     needs: [publish-image, join]
     if: always() && github.event_name == 'workflow_dispatch' && inputs.dry_run == true
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       packages: write
