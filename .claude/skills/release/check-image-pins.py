@@ -1,0 +1,289 @@
+#!/usr/bin/env python3
+"""Assert that every third-party container image reference is pinned to the latest version.
+
+Covers the `FROM` lines of every tracked Dockerfile, the `image:` lines of every tracked
+`docker-compose*.yml`, digest-pinned image literals in Java sources, and the Go module `ARG`
+pins of the k6 dashboard build. "Latest" means the newest release tag of the same tag shape
+(`1.27-alpine` compares against `<major>.<minor>-alpine` only, so pre-releases and variants
+never qualify) together with the digest that tag serves right now.
+
+Exit codes: 0 every pin is current, 1 at least one is stale, 2 could not determine.
+An unresolvable reference is never a pass.
+
+`--write` rewrites the stale pins in place. It rewrites references, not prose: version numbers
+written out in comments and documents are left for the caller to update.
+"""
+import argparse
+import json
+import pathlib
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+# Images this repository builds itself. Anything else must resolve against a registry.
+LOCAL_IMAGES = {"api-sheriff"}
+
+# Tags that must not move to a newer version; their digest is still refreshed.
+HELD_TAGS = {
+    "eclipse-temurin": ("25-jre", "follows the Java release the project compiles for"),
+}
+
+# Dockerfile ARG pins that are Go modules rather than images.
+GO_MODULE_ARGS = {
+    "XK6_VERSION": "go.k6.io/xk6",
+    "XK6_DASHBOARD_VERSION": "github.com/grafana/xk6-dashboard",
+}
+
+# ARG that must carry the same version as an image tag, as `v<tag>`.
+VERSION_PARITY_ARGS = {"K6_VERSION": "grafana/k6"}
+
+ATTEMPTS = 3
+DOCKER_HUB = "registry-1.docker.io"
+TOKEN_URLS = {
+    DOCKER_HUB: "https://auth.docker.io/token?service=registry.docker.io&scope=repository:{}:pull",
+    "ghcr.io": "https://ghcr.io/token?scope=repository:{}:pull",
+    "quay.io": "https://quay.io/v2/auth?service=quay.io&scope=repository:{}:pull",
+}
+ACCEPT = ", ".join([
+    "application/vnd.oci.image.index.v1+json",
+    "application/vnd.docker.distribution.manifest.list.v2+json",
+])
+
+REFERENCE = r"(?P<name>[a-z0-9][a-z0-9._/-]*):(?P<tag>[A-Za-z0-9._-]+)(?:@sha256:(?P<digest>[0-9a-f]{64}))?"
+FROM_LINE = re.compile(r"^FROM\s+(?:--platform=\S+\s+)?(?P<ref>\S+)(?:\s+[Aa][Ss]\s+(?P<stage>\S+))?")
+IMAGE_LINE = re.compile(r"^\s*image:\s*[\"']?(?P<ref>[^\"'\s#]+)")
+JAVA_LITERAL = re.compile(r"\"(?P<ref>[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64})\"")
+
+
+class Undetermined(Exception):
+    """A reference could not be read or resolved."""
+
+
+def tracked_files(repo):
+    result = subprocess.run(["git", "-C", str(repo), "ls-files"], capture_output=True, text=True)
+    if result.returncode != 0:
+        raise Undetermined("git ls-files failed: " + result.stderr.strip())
+    return result.stdout.splitlines()
+
+
+def kind_of(path):
+    name = path.rsplit("/", 1)[-1]
+    if "Dockerfile" in name:
+        return "dockerfile"
+    if name.startswith("docker-compose") and name.endswith((".yml", ".yaml")):
+        return "compose"
+    if name.endswith(".java"):
+        return "java"
+    return None
+
+
+def parse_reference(ref, where):
+    match = re.fullmatch(REFERENCE, ref)
+    if not match:
+        raise Undetermined(f"{where}: cannot read image reference '{ref}'")
+    return match["name"], match["tag"], match["digest"]
+
+
+def references(repo, files):
+    """Yields (path, line number, name, tag, digest) for every third-party image reference."""
+    for path in files:
+        kind = kind_of(path)
+        if not kind:
+            continue
+        stages = set()
+        for number, line in enumerate((repo / path).read_text(encoding="utf-8").splitlines(), 1):
+            if kind == "dockerfile":
+                match = FROM_LINE.match(line)
+                if not match:
+                    continue
+                if match["stage"]:
+                    stages.add(match["stage"])
+                ref = match["ref"]
+                if ref == "scratch" or ref in stages:
+                    continue
+            elif kind == "compose":
+                match = IMAGE_LINE.match(line)
+                if not match or match["ref"].startswith("${"):
+                    continue
+                ref = match["ref"]
+            else:
+                match = JAVA_LITERAL.search(line)
+                if not match:
+                    continue
+                ref = match["ref"]
+            name, tag, digest = parse_reference(ref, f"{path}:{number}")
+            if name not in LOCAL_IMAGES:
+                yield path, number, name, tag, digest
+
+
+def split_registry(name):
+    first, _, rest = name.partition("/")
+    if rest and "." in first:
+        return first, rest
+    return DOCKER_HUB, name if rest else "library/" + name
+
+
+def fetch(url, headers=None, method="GET"):
+    request = urllib.request.Request(url, headers=headers or {}, method=method)
+    for attempt in range(1, ATTEMPTS + 1):
+        try:
+            return urllib.request.urlopen(request, timeout=30)
+        except urllib.error.HTTPError:
+            raise  # the registry answered; asking again changes nothing
+        except OSError:
+            if attempt == ATTEMPTS:
+                raise
+            time.sleep(2 * attempt)
+
+
+def version_key(tag):
+    return [int(part) for part in re.findall(r"\d+", tag)]
+
+
+def tag_shape(tag):
+    """A pattern matching tags that differ from `tag` in their version numbers only."""
+    version = re.match(r"(v?)(\d+(?:\.\d+)*)(.*)", tag)
+    if not version:
+        raise Undetermined(f"tag '{tag}' carries no version number")
+    prefix, numbers, suffix = version.groups()
+    digits = r"\.".join([r"\d+"] * len(numbers.split(".")))
+    return re.escape(prefix) + digits + re.escape(suffix)
+
+
+def latest(name, tag):
+    """Returns (newest tag, digest it serves) for the image."""
+    host, repository = split_registry(name)
+    if host not in TOKEN_URLS:
+        raise Undetermined(f"{name}: no registry support for {host}")
+    token = json.load(fetch(TOKEN_URLS[host].format(repository)))["token"]
+    auth = {"Authorization": "Bearer " + token}
+    if name in HELD_TAGS:
+        newest = HELD_TAGS[name][0]
+    else:
+        shape = tag_shape(tag)
+        found = []
+        path = f"/v2/{repository}/tags/list?n=1000"
+        while path:
+            response = fetch(f"https://{host}{path}", auth)
+            found += json.load(response).get("tags") or []
+            following = re.search(r"<([^>]+)>;\s*rel=\"next\"", response.headers.get("Link") or "")
+            path = following[1].replace(f"https://{host}", "") if following else None
+        candidates = [t for t in found if re.fullmatch(shape, t)]
+        if tag not in candidates:
+            raise Undetermined(f"{name}: the tag listing does not contain the pinned tag {tag}")
+        newest = max(candidates, key=version_key)
+    head = fetch(f"https://{host}/v2/{repository}/manifests/{newest}", dict(auth, Accept=ACCEPT), "HEAD")
+    digest = head.headers.get("docker-content-digest", "")
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        raise Undetermined(f"{name}:{newest}: the registry returned no digest")
+    return newest, digest[len("sha256:"):]
+
+
+def latest_go_module(module):
+    return json.load(fetch(f"https://proxy.golang.org/{module}/@latest"))["Version"]
+
+
+def check(repo):
+    """Returns (stale findings, replacements per file)."""
+    files = tracked_files(repo)
+    found = list(references(repo, files))
+    if not any(kind_of(item[0]) == "dockerfile" for item in found):
+        raise Undetermined("no Dockerfile reference found - wrong --repo?")
+
+    tags = {}
+    for _, _, name, tag, _ in found:
+        tags[name] = max(tags.get(name, tag), tag, key=version_key)
+    targets = {name: latest(name, tag) for name, tag in sorted(tags.items())}
+
+    stale, edits = [], {}
+    for path, number, name, tag, digest in found:
+        new_tag, new_digest = targets[name]
+        if (tag, digest) == (new_tag, new_digest):
+            continue
+        old = f"{name}:{tag}" + (f"@sha256:{digest}" if digest else "")
+        new = f"{name}:{new_tag}@sha256:{new_digest}"
+        reason = "unpinned" if not digest else ("older version" if tag != new_tag else "older digest")
+        stale.append(f"{path}:{number}: {reason}: {old} -> {new}")
+        edits.setdefault(path, []).append(("line", number, old, new))
+        if digest:
+            # The same full pin quoted in documentation moves with it. ADRs record history.
+            for doc in files:
+                if doc.endswith((".adoc", ".md")) and not doc.startswith("doc/adr/") \
+                        and old in (repo / doc).read_text(encoding="utf-8"):
+                    edits.setdefault(doc, []).append(("all", None, old, new))
+        if tag != new_tag and kind_of(path) in ("dockerfile", "compose"):
+            # Tag-only restatements beside the pin (base.name label, cache_from).
+            bare = re.escape(f"{name}:{tag}") + r"(?![A-Za-z0-9._@-])"
+            edits.setdefault(path, []).append(("bare", None, bare, f"{name}:{new_tag}"))
+
+    for path in files:
+        if kind_of(path) != "dockerfile":
+            continue
+        for number, line in enumerate((repo / path).read_text(encoding="utf-8").splitlines(), 1):
+            match = re.match(r"^ARG\s+(\w+)=(\S+)", line)
+            if not match:
+                continue
+            key, value = match.groups()
+            if key in GO_MODULE_ARGS:
+                wanted = latest_go_module(GO_MODULE_ARGS[key])
+            elif key in VERSION_PARITY_ARGS:
+                image = VERSION_PARITY_ARGS[key]
+                if image not in targets:
+                    raise Undetermined(f"{path}:{number}: {key} has no {image} pin to follow")
+                wanted = "v" + targets[image][0]
+            else:
+                continue
+            if value != wanted:
+                stale.append(f"{path}:{number}: older version: {key}={value} -> {wanted}")
+                edits.setdefault(path, []).append(("line", number, f"{key}={value}", f"{key}={wanted}"))
+
+    for name, (tag, reason) in HELD_TAGS.items():
+        if name in targets:
+            print(f"HELD: {name}:{tag} - {reason}")
+    print(f"checked {len(found)} references to {len(targets)} images")
+    return stale, edits
+
+
+def apply(repo, edits):
+    for path, changes in edits.items():
+        text = (repo / path).read_text(encoding="utf-8")
+        lines = text.split("\n")
+        for mode, number, old, new in changes:
+            if mode == "line":
+                lines[number - 1] = lines[number - 1].replace(old, new, 1)
+        text = "\n".join(lines)
+        for mode, _, old, new in changes:
+            if mode == "all":
+                text = text.replace(old, new)
+            elif mode == "bare":
+                text = re.sub(old, new, text)
+        (repo / path).write_text(text, encoding="utf-8")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--repo", default=".", type=pathlib.Path, help="repository root")
+    parser.add_argument("--write", action="store_true", help="rewrite stale pins in place")
+    args = parser.parse_args()
+    try:
+        stale, edits = check(args.repo)
+    except (Undetermined, OSError, ValueError, KeyError) as error:
+        print(f"CANNOT DETERMINE: {error}", file=sys.stderr)
+        return 2
+    if not stale:
+        print("CURRENT: every image pin is the latest")
+        return 0
+    print("\n".join(stale))
+    if args.write:
+        apply(args.repo, edits)
+        print(f"REWROTE {len(edits)} files - review the diff, update prose, and verify")
+    else:
+        print(f"STALE: {len(stale)} pins")
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

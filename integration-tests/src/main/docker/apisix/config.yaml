@@ -6,7 +6,7 @@
 #
 # TLS -- WHY THE CERTIFICATE IS NOT CONFIGURED HERE
 # -------------------------------------------------
-# There is deliberately no ssl_cert / ssl_cert_key key below. APISIX 3.14.0's CLI
+# There is deliberately no ssl_cert / ssl_cert_key key below. APISIX's CLI
 # (apisix/cli/ops.lua) UNCONDITIONALLY overwrites apisix.ssl.ssl_cert and
 # apisix.ssl.ssl_cert_key with its built-in placeholder paths before rendering
 # nginx.conf:

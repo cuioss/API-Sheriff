@@ -32,7 +32,7 @@ services:
   # reproducible. Dependabot's `keycloak` group updates tag and digest together, in the same PR as the
   # integration-test stack, and KeycloakImagePinWiringTest keeps the two pins equal.
   keycloak:
-    image: quay.io/keycloak/keycloak:26.8.1@sha256:79c623a22abacf3fe6c00a5fb30f5b7843d717b234033b80995891c06116d244
+    image: quay.io/keycloak/keycloak:26.8.2@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3
     command:
       - start-dev
       - --import-realm
@@ -141,9 +141,9 @@ services:
   # point of the sample is that the gateway is the only way in, so reaching this service directly
   # from the host must not be possible.
   demo-api:
-    # Pinned to the 1.27 MINOR line rather than the floating :alpine tag, so a sample that worked
-    # yesterday still works today. Bump deliberately, not implicitly.
-    image: nginx:1.27-alpine
+    # Pinned by tag AND digest, so a sample that worked yesterday still works today. Every release
+    # moves the pin to the latest build (.claude/skills/release/SKILL.md).
+    image: nginx:1.31-alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
     # Bypasses docker-entrypoint.sh entirely. That script's 10-listen-on-ipv6-only.sh step rewrites
     # /etc/nginx/conf.d/default.conf in place, which fails under read_only: true and takes the whole
     # container down with it. Executing nginx directly skips every entrypoint step; none of the rest

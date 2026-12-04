@@ -865,7 +865,7 @@ a class that uses the rig out of the concurrent Failsafe execution: they run in 
 | What | Value
 
 | Stub image
-| `wiremock/wiremock:3.13.1@sha256:d61e7720f89483fdef5366843b58d1dfd06bcce5828179c9f2f54de5c28354b0`
+| `wiremock/wiremock:3.13.2@sha256:0d4ecb3e4dc8213fd7a4d37d6a78f6e6b553a6d2e15bd51b0999781282ac61b3`
   -- an exact release tag together with the digest of its multi-platform index. It is the one
   container image the integration tests start that the Compose stack does not.
 
@@ -968,7 +968,7 @@ gateway that reaches Keycloak through that proxy only.
 
 | Proxy
 | `sheriff-tls-relaxation-idp`, running
-  `nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10` -- a
+  `nginx:1.31-alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae` -- a
   release-line tag together with the digest of its multi-platform index -- and rendered from
   `tls-relaxation-idp/default.conf.template`. On the rig's network it carries the alias
   `keycloak`. It is attached to the Compose network as well, where it dials the Keycloak container by
@@ -1057,12 +1057,11 @@ the proxy.
 the `FROM` line of `integration-tests/src/main/docker/passthrough-backend/Dockerfile` (the fixture
 image `passthrough-backend` is built from, with `openssl` installed at build time), the `nginx-static`
 fairness backend of `docker-compose.benchmark.yml`, the late provider `JwksLateIdpReadinessIT` starts,
-and this proxy. The digest is what binds; the tag is kept for readability. The operator sample is the
-one deliberate exception: `deployment/compose-sample/docker-compose.yml` runs its `demo-api`, and
-`docker-compose.plain-http.yml` its `tls-terminator`, on the minor-line tag `nginx:1.27-alpine` so that
-an operator picks up patch releases. go-httpbin (`ghcr.io/mccutchen/go-httpbin:2.23.1`) and Toxiproxy
-(`ghcr.io/shopify/toxiproxy:2.12.0`) stay on exact release tags, and Keycloak carries a digest beside
-its tag.
+and this proxy. The digest is what binds; the tag is kept for readability. The operator sample --
+the `demo-api` of `deployment/compose-sample/docker-compose.yml` and the `tls-terminator` of
+`docker-compose.plain-http.yml` -- and every other third-party image of the repository, go-httpbin,
+Toxiproxy and Keycloak among them, carry a digest beside their tag too. Every release moves all of
+these pins to the latest version, with `.claude/skills/release/check-image-pins.py`.
 
 *The JSSE arguments, and the exemption that covers them.* This is the one launch of the gateway
 image in the module that passes JSSE trust-store system properties. The gateway refuses a hostname

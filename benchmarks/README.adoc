@@ -673,7 +673,7 @@ compiled into the binary — there is no runtime plugin path. `Dockerfile.k6-das
 rebuilds k6 with the extension linked in, as a second image beside the untouched `Dockerfile.k6`.
 
 The k6 version built there *must track* the version behind the digest-pinned `grafana/k6` image in
-`Dockerfile.k6` (currently *2.1.0*): a dashboard run and a baseline run measured by different
+`Dockerfile.k6` (currently *2.4.0*): a dashboard run and a baseline run measured by different
 engines are not comparable. The runtime stage reuses that exact digest-pinned image and replaces
 only the binary, so everything but the linked-in extension is byte-identical to the baseline
 environment. All three build versions (k6, `xk6`, `xk6-dashboard`) are explicit pins; no floating

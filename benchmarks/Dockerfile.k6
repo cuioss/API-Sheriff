@@ -5,7 +5,7 @@
 # byte-identical, so a floating tag is not acceptable here. The pinned version is also
 # the version Dockerfile.k6-dashboard must build its extension-enabled binary from --
 # a dashboard run and a baseline run measured by different engines are not comparable.
-FROM grafana/k6:2.1.0@sha256:65c920dc067d5e2e00befbf982af6ad6ad0117034e8b1c65817c7975c52d4669
+FROM grafana/k6:2.4.0@sha256:d41bb79cd8de5a7ad619b53570e3712633e8bff0937010a5c6c57a4747e7a276
 
 LABEL org.opencontainers.image.title="API Sheriff k6 benchmarks" \
       org.opencontainers.image.description="k6 load generator carrying the API Sheriff benchmark scripts" \

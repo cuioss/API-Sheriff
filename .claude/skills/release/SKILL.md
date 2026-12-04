@@ -1,6 +1,6 @@
 ---
 name: release
-description: Cut an API Sheriff release along one of exactly two paths — merging a .github/project.yml version bump, which IS the publishing act once the central cuioss-organization version-changed guard lets it through, or a deliberate workflow_dispatch, which fires unconditionally (a dry-run dispatch is refused on every ref and never publishes) and is the fallback. Covers the pre-cut safety assertions that must precede the merge, the dispatch, the non-atomic jars-then-image lane and its recovery paths, the post-cut "exactly one of each" verification, the mandatory GHCR public-package action after the first release, and the release-notes house format.
+description: Cut an API Sheriff release along one of exactly two paths — merging a .github/project.yml version bump, which IS the publishing act once the central cuioss-organization version-changed guard lets it through, or a deliberate workflow_dispatch, which fires unconditionally (a dry-run dispatch is refused on every ref and never publishes) and is the fallback. Moves every container image pin to the latest version first. Covers the pre-cut safety assertions that must precede the merge, the dispatch, the non-atomic jars-then-image lane and its recovery paths, the post-cut "exactly one of each" verification, the mandatory GHCR public-package action after the first release, and the release-notes house format.
 user-invocable: true
 allowed-tools: Bash, Read, Edit, Write
 ---
@@ -293,6 +293,48 @@ organisation.** See Step 9 — for the 0.1.0 cut this is live, not hypothetical.
 > it: the echo is the hand-off. A later block that needs one re-declares it at the top from the
 > echoed value. Assuming a variable survived from an earlier block is how `RUN_ID` ends up empty.
 
+### Step 0 — Move every container image pin to the latest (MANDATORY, both paths)
+
+**A release is always cut on the latest version of every third-party container image, pinned by tag
+and digest.** The release builds from `main` and from the tag it cuts there, so new pins have to be
+**merged to `main` before the cut**. A re-run cannot pick them up afterwards.
+
+Run the check on an up-to-date `main` (or a worktree cut from `origin/main`):
+
+```bash
+python3 .claude/skills/release/check-image-pins.py --repo .
+```
+
+| exit | meaning |
+|------|---------|
+| 0 | every pin is current — go to Step 1 |
+| 1 | at least one pin is stale — repin as below |
+| 2 | **could not determine** — a stop. An unresolvable reference is never a pass. |
+
+It covers the `FROM` line of every tracked Dockerfile, the `image:` line of every tracked
+`docker-compose*.yml`, the digest-pinned image literals in Java sources, and the `K6_VERSION`,
+`XK6_VERSION` and `XK6_DASHBOARD_VERSION` build args. "Latest" is the newest release tag of the same
+tag shape, with the digest it serves now. A tag it holds back is printed on a `HELD:` line with its
+reason; report those lines to the user. It does not cover GitHub Actions pins (Dependabot), the
+`API_SHERIFF_IMAGE` the compose sample runs (Step 10d), or image references written only in prose.
+
+**To repin**, on a branch cut from `origin/main`, in its own PR (never inside the version-bump PR,
+which skips bot review):
+
+1. `python3 .claude/skills/release/check-image-pins.py --repo . --write`
+2. Read the diff. The script rewrites references, not prose: search the tree for every old version
+   number and update the comments and documents that state it. ADRs record history and stay.
+3. Run the pre-commit process of `CLAUDE.md`, then
+   `python3 .plan/execute-script.py plan-marshall:build-maven:maven run --command-args "verify -Pintegration-tests -pl integration-tests -am"`.
+4. Prove what that run does not start: build `benchmarks/Dockerfile.k6-dashboard`, start the
+   comparison lane if the APISIX pin moved, and run the compose sample (`-Pcompose-sample`) if one of
+   its pins moved.
+5. Open the PR, get it merged, and wait for `main` to be green. Then run the check again.
+
+**If a newer version breaks something, do not skip the step.** Fix the breakage, or put the question
+to the user with `AskUserQuestion`. A tag the user agrees to hold goes into `HELD_TAGS` in the script
+with its reason, so the exception is visible in review and printed on every later run.
+
 ### Step 1 — Determine the version, choose the path, and prepare (do NOT merge yet)
 
 Read the release block in `.github/project.yml`:
@@ -458,6 +500,8 @@ and nothing else.
 The plan that authored this skill recorded a baseline and the method. **Items (i), (iii) and (iv)
 are TIME-VARYING — they were true at the SHA they were recorded at, not forever. Re-assert all three
 here, at cut time. Do not inherit them.**
+
+Item (vii) is time-varying too.
 
 **On Path A every item in this step runs BEFORE the merge**, because the merge is the release. On
 Path B it runs before the dispatch. Same assertions, same ordering rule.
@@ -703,6 +747,17 @@ that one state — a release reactor against exactly that version's `-SNAPSHOT` 
 genuine lag names a *different* version and still fails, on the trunk and at a tag alike. Test `(2a)`
 exercises the release-tag branch directly, because the trunk only ever takes the equality branch and
 the branch would otherwise stay unproven until the next cut failed on it.
+
+**(vii) Confirm every container image pin is still the latest.**
+
+```bash
+python3 .claude/skills/release/check-image-pins.py --repo .
+```
+
+Exit `0` proceeds. Registries move between Step 0 and the cut — the Quarkus base images are rebuilt
+at least weekly — so exit `1` **stops the release**: repin as in Step 0, merge, and restart Step 3.
+On Path A, bring the version-bump branch up to date with the new `main` afterwards. Exit `2` stops it
+too.
 
 ### Step 4 — Gate on a green `main`
 
@@ -1657,7 +1712,8 @@ never a bare "done", since `internal` is exactly the outcome that reads as done 
 version-bearing examples (Step 10) were updated, or that they were **checked and already correct**;
 the `reactor=… example=…` line from the Step 7a `build-parent/example/pom.xml` parity check and the
 PR that landed it, so the bump is reported as a *value*, not as a tick; the Keycloak version the
-release was verified against (`KEYCLOAK_VERSION` from Step 11, with `KEYCLOAK_PREV`); and how many dependency PRs were collapsed or removed while
+release was verified against (`KEYCLOAK_VERSION` from Step 11, with `KEYCLOAK_PREV`); the image-pin
+check's result at Step 3(vii), including every `HELD:` line, and the repin PR if Step 0 needed one; and how many dependency PRs were collapsed or removed while
 reformatting the notes.
 
 State plainly which image checks were made **anonymously** and which were authenticated. An
@@ -1674,6 +1730,8 @@ authenticated check passes.
   `merged == true` job gate and with the **centrally-owned** version-changed guard consumed through
   `needs.release.outputs.released-version`. **Never re-implement that guard locally**; a missing or
   broken central guard is a block to report, never one to substitute.
+- **Cut only on the latest container image pins.** Step 0 moves them, Step 3(vii) re-asserts them at
+  cut time. Exit 1 and exit 2 of `check-image-pins.py` both stop the release.
 - **On Path A the merge IS the release**, so every pre-cut assertion (Steps 2–4) runs **before** it.
   Never merge a version bump and then run the safety work.
 - **A merge that cut no release is a verdict to read, not a reason to dispatch.** Diagnose which
