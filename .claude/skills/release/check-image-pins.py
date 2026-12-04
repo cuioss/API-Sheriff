@@ -31,11 +31,8 @@ HELD_TAGS = {
     "eclipse-temurin": ("25-jre", "follows the Java release the project compiles for"),
 }
 
-# Dockerfile ARG pins that are Go modules rather than images.
-GO_MODULE_ARGS = {
-    "XK6_VERSION": "go.k6.io/xk6",
-    "XK6_DASHBOARD_VERSION": "github.com/grafana/xk6-dashboard",
-}
+# Compose variables that name an image this repository builds itself.
+LOCAL_IMAGE_VARIABLES = {"${API_SHERIFF_IMAGE}"}
 
 # ARG that must carry the same version as an image tag, as `v<tag>`.
 VERSION_PARITY_ARGS = {"K6_VERSION": "grafana/k6"}
@@ -55,6 +52,8 @@ ACCEPT = ", ".join([
 REFERENCE = r"(?P<name>[a-z0-9][a-z0-9._/-]*):(?P<tag>[A-Za-z0-9._-]+)(?:@sha256:(?P<digest>[0-9a-f]{64}))?"
 FROM_LINE = re.compile(r"^FROM\s+(?:--platform=\S+\s+)?(?P<ref>\S+)(?:\s+[Aa][Ss]\s+(?P<stage>\S+))?")
 IMAGE_LINE = re.compile(r"^\s*image:\s*[\"']?(?P<ref>[^\"'\s#]+)")
+# A Go package or module a Dockerfile installs at the version an ARG holds, e.g. `host/path@${NAME}`.
+MODULE_BINDING = re.compile(r"(?P<path>[a-z0-9.-]+\.[a-z]+/[A-Za-z0-9._/-]+)@\$\{(?P<arg>\w+)\}")
 JAVA_LITERAL = re.compile(r"\"(?P<ref>[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64})\"")
 
 
@@ -106,7 +105,7 @@ def references(repo, files):
                     continue
             elif kind == "compose":
                 match = IMAGE_LINE.match(line)
-                if not match or match["ref"].startswith("${"):
+                if not match or match["ref"] in LOCAL_IMAGE_VARIABLES:
                     continue
                 ref = match["ref"]
             else:
@@ -182,8 +181,40 @@ def latest(name, tag):
     return newest, digest[len("sha256:"):]
 
 
-def latest_go_module(module):
-    return json.load(fetch(f"https://proxy.golang.org/{module}/@latest"))["Version"]
+def latest_go_module(path):
+    """Returns the latest version of the module that provides `path`, a module or a package in it."""
+    module = path
+    while "/" in module:
+        try:
+            return json.load(fetch(f"https://proxy.golang.org/{module}/@latest"))["Version"]
+        except urllib.error.HTTPError as error:
+            if error.code not in (404, 410):
+                raise
+        module = module.rsplit("/", 1)[0]
+    raise Undetermined(f"{path}: the Go module proxy knows no module for it")
+
+
+def build_arguments(repo, files, targets):
+    """Yields (path, line number, name, value, wanted value) for every version ARG of a Dockerfile."""
+    for path in files:
+        if kind_of(path) != "dockerfile":
+            continue
+        text = (repo / path).read_text(encoding="utf-8")
+        modules = {match["arg"]: match["path"] for match in MODULE_BINDING.finditer(text)}
+        for number, line in enumerate(text.splitlines(), 1):
+            match = re.match(r"^ARG\s+(\w+)=(\S+)", line)
+            if not match:
+                continue
+            key, value = match.groups()
+            if key in VERSION_PARITY_ARGS:
+                image = VERSION_PARITY_ARGS[key]
+                if image not in targets:
+                    raise Undetermined(f"{path}:{number}: {key} has no {image} pin to follow")
+                yield path, number, key, value, "v" + targets[image][0]
+            elif key in modules:
+                yield path, number, key, value, latest_go_module(modules[key])
+            elif re.match(r"v\d", value):
+                raise Undetermined(f"{path}:{number}: nothing says what {key}={value} is the version of")
 
 
 def check(repo):
@@ -219,26 +250,10 @@ def check(repo):
             bare = re.escape(f"{name}:{tag}") + r"(?![A-Za-z0-9._@-])"
             edits.setdefault(path, []).append(("bare", None, bare, f"{name}:{new_tag}"))
 
-    for path in files:
-        if kind_of(path) != "dockerfile":
-            continue
-        for number, line in enumerate((repo / path).read_text(encoding="utf-8").splitlines(), 1):
-            match = re.match(r"^ARG\s+(\w+)=(\S+)", line)
-            if not match:
-                continue
-            key, value = match.groups()
-            if key in GO_MODULE_ARGS:
-                wanted = latest_go_module(GO_MODULE_ARGS[key])
-            elif key in VERSION_PARITY_ARGS:
-                image = VERSION_PARITY_ARGS[key]
-                if image not in targets:
-                    raise Undetermined(f"{path}:{number}: {key} has no {image} pin to follow")
-                wanted = "v" + targets[image][0]
-            else:
-                continue
-            if value != wanted:
-                stale.append(f"{path}:{number}: older version: {key}={value} -> {wanted}")
-                edits.setdefault(path, []).append(("line", number, f"{key}={value}", f"{key}={wanted}"))
+    for path, number, key, value, wanted in build_arguments(repo, files, targets):
+        if value != wanted:
+            stale.append(f"{path}:{number}: older version: {key}={value} -> {wanted}")
+            edits.setdefault(path, []).append(("line", number, f"{key}={value}", f"{key}={wanted}"))
 
     for name, (tag, reason) in HELD_TAGS.items():
         if name in targets:

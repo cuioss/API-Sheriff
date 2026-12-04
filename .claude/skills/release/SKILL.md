@@ -312,8 +312,9 @@ python3 .claude/skills/release/check-image-pins.py --repo .
 | 2 | **could not determine** — a stop. An unresolvable reference is never a pass. |
 
 It covers the `FROM` line of every tracked Dockerfile, the `image:` line of every tracked
-`docker-compose*.yml`, the digest-pinned image literals in Java sources, and the `K6_VERSION`,
-`XK6_VERSION` and `XK6_DASHBOARD_VERSION` build args. "Latest" is the newest release tag of the same
+`docker-compose*.yml`, the digest-pinned image literals in Java sources, and the Dockerfile build
+args that hold a version: `K6_VERSION`, which follows the k6 image, and every arg a Go module is
+installed at. A version arg or compose image variable it cannot attribute is exit 2. "Latest" is the newest release tag of the same
 tag shape, with the digest it serves now. A tag it holds back is printed on a `HELD:` line with its
 reason; report those lines to the user. It does not cover GitHub Actions pins (Dependabot), the
 `API_SHERIFF_IMAGE` the compose sample runs (Step 10d), or image references written only in prose.
@@ -750,8 +751,22 @@ the branch would otherwise stay unproven until the next cut failed on it.
 
 **(vii) Confirm every container image pin is still the latest.**
 
+The check runs on a checkout of the commit `origin/main` names now, never on whatever the working
+tree happens to hold, and Step 4 gates that same commit:
+
 ```bash
-python3 .claude/skills/release/check-image-pins.py --repo .
+git fetch origin main \
+  || { echo "ERROR: could not read origin/main - the pin check did not evaluate" >&2; exit 1; }
+PIN_SHA=$(git rev-parse origin/main)
+PIN_TREE=".plan/temp/pin-check-${PIN_SHA}"
+git worktree add --detach "$PIN_TREE" "$PIN_SHA" \
+  || { echo "ERROR: could not check out ${PIN_SHA} - the pin check did not evaluate" >&2; exit 1; }
+python3 "$PIN_TREE/.claude/skills/release/check-image-pins.py" --repo "$PIN_TREE"
+PIN_RESULT=$?
+git worktree remove --force "$PIN_TREE"
+test "$PIN_RESULT" -eq 0 \
+  || { echo "STOP: the pin check exited ${PIN_RESULT} for ${PIN_SHA}" >&2; exit 1; }
+echo "$PIN_SHA"
 ```
 
 Exit `0` proceeds. Registries move between Step 0 and the cut — the Quarkus base images are rebuilt
@@ -767,7 +782,10 @@ SHA you just recorded in (iii) — and not to "the last few runs on the branch".
 run as readily as a green one.
 
 ```bash
+PIN_SHA=<the SHA Step 3(vii) echoed>    # re-declare it: this block is its own shell
 MAIN_SHA=$(git rev-parse origin/main)   # the SHA from (iii); re-read it, do not retype it
+test "$MAIN_SHA" = "$PIN_SHA" \
+  || { echo "STOP: origin/main is not the commit the pin check read - restart Step 3" >&2; exit 1; }
 echo "$MAIN_SHA"
 gh run list --repo cuioss/API-Sheriff --commit "$MAIN_SHA" \
   --json workflowName,event,status,conclusion,databaseId,url
@@ -813,9 +831,17 @@ PREV_RUN_ID=$(gh run list --repo cuioss/API-Sheriff --workflow "Release" --limit
 echo "$PREV_RUN_ID"
 ```
 
-Then merge the `chore/release_${RELEASE_VERSION}` PR:
+Then merge the `chore/release_${RELEASE_VERSION}` PR, re-asserting in the same block that `main`
+is still the commit Steps 3(vii) and 4 gated:
 
 ```bash
+MAIN_SHA=<the SHA Step 4 echoed>   # re-declare it: this block is its own shell
+
+git fetch origin main \
+  || { echo "ERROR: could not re-read origin/main - the drift check did not evaluate" >&2; exit 1; }
+test "$(git rev-parse origin/main)" = "$MAIN_SHA" \
+  || { echo "STOP: origin/main moved since the Step 4 gate - restart Step 3" >&2; exit 1; }
+
 gh pr merge <n> --repo cuioss/API-Sheriff --squash
 ```
 
