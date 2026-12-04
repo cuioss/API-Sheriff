@@ -50,14 +50,18 @@ ACCEPT = ", ".join([
 ])
 
 REFERENCE = r"(?P<name>[a-z0-9][a-z0-9._/-]*):(?P<tag>[A-Za-z0-9._-]+)(?:@sha256:(?P<digest>[0-9a-f]{64}))?"
-FROM_LINE = re.compile(r"^FROM\s+(?:--platform=\S+\s+)?(?P<ref>\S+)(?:\s+[Aa][Ss]\s+(?P<stage>\S+))?")
+FROM_ARGUMENTS = re.compile(r"(?i)^FROM\s+(?:--\S+\s+)*(?P<ref>\S+)(?:\s+AS\s+(?P<stage>\S+))?\s*$")
+# `COPY --from=<ref>` and `RUN --mount=...,from=<ref>` name a stage or an image.
+SOURCE_REFERENCE = re.compile(r"(?:--from=|--mount=\S*?\bfrom=)(?P<ref>[^\s,]+)")
 IMAGE_LINE = re.compile(r"^\s*image:\s*[\"']?(?P<ref>[^\"'\s#]+)")
 GO_PATH = r"[a-z0-9.-]+\.[a-z]+/[A-Za-z0-9._/-]+"
-# A Go package or module a Dockerfile installs at the version an ARG holds: `host/path@${NAME}`,
-# `host/path@$NAME`, or either of them behind a literal `v`.
-MODULE_BINDING = re.compile(r"(?P<path>" + GO_PATH + r")@(?P<prefix>v?)\$\{?(?P<arg>\w+)\}?")
-# The same install with the version written out, which no ARG exposes to this check.
-MODULE_LITERAL = re.compile(r"(?:go\s+install|--with)[\s=]+" + GO_PATH + r"@v?\d")
+# Every `module@version` a Dockerfile instruction names, however it is quoted or flagged.
+MODULE_VERSION = re.compile(r"(?P<path>" + GO_PATH + r")@(?P<version>[^\s\"';&|)=]+)")
+# The only version spelling this check can follow: a build ARG, optionally behind a literal `v`.
+ARG_USE = re.compile(r"(?P<prefix>v?)\$(?:\{(?P<braced>\w+)\}|(?P<plain>\w+))")
+# An xk6 extension named without a version, which builds whatever is newest.
+UNVERSIONED_EXTENSION = re.compile(r"--with[\s=]+[\"']?" + GO_PATH + r"(?![A-Za-z0-9._/@-])")
+ARG_ASSIGNMENT = re.compile(r"(?<![\w-])(?P<key>\w+)=(?P<raw>\"[^\"]*\"|'[^']*'|[^\s\\]*)")
 JAVA_LITERAL = re.compile(r"\"(?P<ref>[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64})\"")
 
 
@@ -90,33 +94,64 @@ def parse_reference(ref, where):
     return match["name"], match["tag"], match["digest"]
 
 
+def instructions(text):
+    """Yields (keyword, [(line number, line)]) per Dockerfile instruction, comment lines dropped."""
+    parts = []
+    for number, line in enumerate(text.splitlines(), 1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        parts.append((number, line))
+        if not stripped.endswith("\\"):
+            yield parts[0][1].split()[0].upper(), parts
+            parts = []
+    if parts:
+        yield parts[0][1].split()[0].upper(), parts
+
+
+def joined(parts):
+    return " ".join(line.strip().removesuffix("\\").strip() for _, line in parts)
+
+
+def dockerfile_references(path, text):
+    """Yields (line number, reference) for every image a Dockerfile pulls."""
+    stages = set()
+    for keyword, parts in instructions(text):
+        found = []
+        if keyword == "FROM":
+            match = FROM_ARGUMENTS.match(joined(parts))
+            if not match:
+                raise Undetermined(f"{path}:{parts[0][0]}: cannot read this FROM instruction")
+            found.append(match["ref"])
+        elif keyword in ("COPY", "ADD", "RUN"):
+            found += [match["ref"] for match in SOURCE_REFERENCE.finditer(joined(parts))]
+        for ref in found:
+            if ref != "scratch" and ref.lower() not in stages and not ref.isdigit():
+                yield next((number for number, line in parts if ref in line), parts[0][0]), ref
+        if keyword == "FROM" and match["stage"]:
+            stages.add(match["stage"].lower())
+
+
+def line_references(path, kind, text):
+    """Yields (line number, reference) for the image references of a Compose file or Java source."""
+    for number, line in enumerate(text.splitlines(), 1):
+        if kind == "compose":
+            match = IMAGE_LINE.match(line)
+            if match and match["ref"] not in LOCAL_IMAGE_VARIABLES:
+                yield number, match["ref"]
+        elif match := JAVA_LITERAL.search(line):
+            yield number, match["ref"]
+
+
 def references(repo, files):
     """Yields (path, line number, name, tag, digest) for every third-party image reference."""
     for path in files:
         kind = kind_of(path)
         if not kind:
             continue
-        stages = set()
-        for number, line in enumerate((repo / path).read_text(encoding="utf-8").splitlines(), 1):
-            if kind == "dockerfile":
-                match = FROM_LINE.match(line)
-                if not match:
-                    continue
-                if match["stage"]:
-                    stages.add(match["stage"])
-                ref = match["ref"]
-                if ref == "scratch" or ref in stages:
-                    continue
-            elif kind == "compose":
-                match = IMAGE_LINE.match(line)
-                if not match or match["ref"] in LOCAL_IMAGE_VARIABLES:
-                    continue
-                ref = match["ref"]
-            else:
-                match = JAVA_LITERAL.search(line)
-                if not match:
-                    continue
-                ref = match["ref"]
+        text = (repo / path).read_text(encoding="utf-8")
+        found = dockerfile_references(path, text) if kind == "dockerfile" else line_references(path, kind, text)
+        for number, ref in found:
             name, tag, digest = parse_reference(ref, f"{path}:{number}")
             if name not in LOCAL_IMAGES:
                 yield path, number, name, tag, digest
@@ -198,38 +233,66 @@ def latest_go_module(path):
     raise Undetermined(f"{path}: the Go module proxy knows no module for it")
 
 
+def module_bindings(path, text):
+    """Returns {ARG name: {(module path, literal `v` prefix)}} for the Go installs of a Dockerfile."""
+    bindings = {}
+    for keyword, parts in instructions(text):
+        if keyword == "LABEL":
+            continue
+        command = joined(parts)
+        where = f"{path}:{parts[0][0]}"
+        if unversioned := UNVERSIONED_EXTENSION.search(command):
+            raise Undetermined(f"{where}: '{unversioned[0]}' names a Go module without a version")
+        for module in MODULE_VERSION.finditer(command):
+            use = ARG_USE.fullmatch(module["version"])
+            if not use:
+                raise Undetermined(f"{where}: '{module[0]}' does not take its version from a build ARG")
+            bindings.setdefault(use["braced"] or use["plain"], set()).add((module["path"], use["prefix"]))
+    return bindings
+
+
+def wanted_version(path, key, bound, targets):
+    """The version `key` has to hold, or None when it follows nothing."""
+    if key in VERSION_PARITY_ARGS:
+        image = VERSION_PARITY_ARGS[key]
+        if image not in targets:
+            raise Undetermined(f"{path}: {key} has no {image} pin to follow")
+        return "v" + targets[image][0]
+    if key not in bound:
+        return None
+    versions = set()
+    for module, prefix in bound[key]:
+        newest = latest_go_module(module)
+        versions.add(newest.removeprefix("v") if prefix else newest)
+    if len(versions) != 1:
+        raise Undetermined(f"{path}: {key} installs modules with different latest versions: {sorted(versions)}")
+    return versions.pop()
+
+
 def build_arguments(repo, files, targets):
     """Yields (path, line number, old text, new text) for every version ARG of a Dockerfile."""
     for path in files:
         if kind_of(path) != "dockerfile":
             continue
         text = (repo / path).read_text(encoding="utf-8")
-        if literal := MODULE_LITERAL.search(text):
-            raise Undetermined(f"{path}: '{literal[0]}' pins a Go module outside a build ARG")
-        modules = {match["arg"]: match for match in MODULE_BINDING.finditer(text)}
-        unread = set(modules)
-        for number, line in enumerate(text.splitlines(), 1):
-            match = re.match(r"^ARG\s+(\w+)=(\S+)", line)
-            if not match:
+        bound = module_bindings(path, text)
+        unread = set(bound) | {key for key in VERSION_PARITY_ARGS if re.search(r"\$\{?" + key + r"\b", text)}
+        for keyword, parts in instructions(text):
+            if keyword != "ARG":
                 continue
-            key, value = match[1], match[2].strip("\"'")
-            if key in VERSION_PARITY_ARGS:
-                image = VERSION_PARITY_ARGS[key]
-                if image not in targets:
-                    raise Undetermined(f"{path}:{number}: {key} has no {image} pin to follow")
-                wanted = "v" + targets[image][0]
-            elif key in modules:
-                wanted = latest_go_module(modules[key]["path"])
-                if modules[key]["prefix"]:
-                    wanted = wanted.removeprefix("v")
-            elif re.match(r"v?\d+\.\d", value) or (key.endswith("_VERSION") and re.match(r"v?\d", value)):
-                raise Undetermined(f"{path}:{number}: nothing says what {key}={value} is the version of")
-            else:
-                continue
-            unread.discard(key)
-            yield path, number, match[0], match[0].replace(value, wanted)
+            for number, line in parts:
+                for match in ARG_ASSIGNMENT.finditer(line):
+                    key, value = match["key"], match["raw"].strip("\"'")
+                    wanted = wanted_version(path, key, bound, targets)
+                    if wanted is None:
+                        if re.match(r"v?\d+\.\d", value) or (key.endswith("_VERSION") and re.match(r"v?\d", value)):
+                            raise Undetermined(
+                                f"{path}:{number}: nothing says what {key}={value} is the version of")
+                        continue
+                    unread.discard(key)
+                    yield path, number, match[0], match[0].replace(value, wanted)
         if unread:
-            raise Undetermined(f"{path}: no default to check for {', '.join(sorted(unread))}")
+            raise Undetermined(f"{path}: no ARG default to check for {', '.join(sorted(unread))}")
 
 
 def check(repo):
