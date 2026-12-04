@@ -1,0 +1,20 @@
+# TEMPORARY - for the 0.2.6 release only. Delete this file once 0.2.6 is published.
+#
+# Both findings are in libssl3t64 3.5.9-1~deb13u1 of the digest-pinned base image
+# quay.io/quarkus/quarkus-distroless-image:2.0, fixed upstream in 3.5.10-1~deb13u1. On 2026-12-04 no
+# rebuilt base image carried the fix: the pinned digest was still what the 2.0 tag served. The 0.2.5
+# image lane stopped on these two findings.
+#
+# Why neither is exploitable in this image: the image runs only /app/application, and that native
+# executable does not use the system OpenSSL. Checked on the x86-64 build of this tree: it links only
+# libm, libz and libc, imports no OpenSSL symbol, names neither libssl nor libcrypto, and the native
+# classpath carries no netty-tcnative native library and no QUIC codec. Both findings are in
+# OpenSSL's QUIC handling.
+#
+# Accepted by: the repository maintainer (OliverWolffGIP), 2026-12-04.
+
+# CVE-2026-107494 (HIGH) - OpenSSL: denial of service via unbounded QUIC frame queueing.
+CVE-2026-107494
+
+# CVE-2026-124709 (HIGH) - OpenSSL: denial of service via memory leak in QUIC stream handling.
+CVE-2026-124709
