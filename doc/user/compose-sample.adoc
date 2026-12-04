@@ -41,6 +41,10 @@ WARNING: Every credential and every piece of key material in this sample is a pl
 .Prerequisites
 ====
 * *Docker with Compose v2* -- `docker compose version` must succeed.
+* *Host tools* -- `keytool` (part of any JDK) and `openssl` to generate the sample certificates and
+  keys; `python3` and `curl` for the bring-up and login-check scripts.
+* *Access to three image registries* -- `ghcr.io` for the gateway, `quay.io` for Keycloak and Docker
+  Hub for nginx.
 * *Docker Compose 2.24.4 or newer for the two variants.* Both override files use the Compose-Spec
   `!override` merge tag (the plain-HTTP override to drop the gateway's published `8443`, the
   `/auth`-fronted override to empty Keycloak's port list). Older releases do not reject the file:
@@ -54,8 +58,8 @@ There are two routes to the gateway image; pick one.
 
 === Route A -- the published image (the default)
 
-The sample needs nothing but access to `ghcr.io`. The bring-up script pulls the pinned image if it is
-missing; to pull it yourself:
+The gateway needs no local build: the bring-up script pulls the pinned image from `ghcr.io` if it is
+missing. To pull it yourself:
 
 [source,bash]
 ----
