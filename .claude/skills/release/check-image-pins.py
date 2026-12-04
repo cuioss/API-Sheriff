@@ -139,8 +139,9 @@ def line_references(path, kind, text):
             match = IMAGE_LINE.match(line)
             if match and match["ref"] not in LOCAL_IMAGE_VARIABLES:
                 yield number, match["ref"]
-        elif match := JAVA_LITERAL.search(line):
-            yield number, match["ref"]
+        else:
+            for match in JAVA_LITERAL.finditer(line):
+                yield number, match["ref"]
 
 
 def references(repo, files):
@@ -283,6 +284,8 @@ def build_arguments(repo, files, targets):
             for number, line in parts:
                 for match in ARG_ASSIGNMENT.finditer(line):
                     key, value = match["key"], match["raw"].strip("\"'")
+                    if not value and (key in bound or key in VERSION_PARITY_ARGS):
+                        raise Undetermined(f"{path}:{number}: {key} has an empty default")
                     wanted = wanted_version(path, key, bound, targets)
                     if wanted is None:
                         if re.match(r"v?\d+\.\d", value) or (key.endswith("_VERSION") and re.match(r"v?\d", value)):
