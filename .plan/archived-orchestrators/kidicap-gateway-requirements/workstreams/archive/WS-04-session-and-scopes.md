@@ -28,7 +28,7 @@ engine-gated part recorded as a documented gap and re-staged. Per-endpoint token
 |------|--------|-------|
 | PLAN-14-session-and-scopes | staged | AS-5, AS-6, AS-14; 11 deliverables; engine seam is the epic's largest open question |
 | PLAN-20-upstream-signalled-step-up | shipped (#676, 2026-12-01) | the upstream-signalled leg of AS-14; bodyless-only replay; `landings/PLAN-20.md` |
-| PLAN-36-closing-fix-and-cleanup-pass | staged 2026-12-01 | the epic's last plan: PLAN-20's findings, the PLAN-26/33/34/35 residue, the approved cleanup, the breaker-identity ADR, the access log; filed under this charter because it amends PLAN-20's files first; charter otherwise closed |
+| PLAN-36-closing-fix-and-cleanup-pass | shipped (#684 + #683, 2026-12-04; `landings/PLAN-36.md`) | the epic's last plan: PLAN-20's findings, the PLAN-26/33/34/35 residue, the approved cleanup, the breaker-identity ADR, the access log; filed under this charter because it amends PLAN-20's files first; charter otherwise closed |
 
 Superseded at aggregation (2026-09-15): PLAN-03, PLAN-05, PLAN-09 — see `plans/superseded/README.md`.
 
