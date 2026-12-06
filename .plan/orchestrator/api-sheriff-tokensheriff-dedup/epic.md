@@ -1,0 +1,74 @@
+# Epic: Retire API Sheriff's remaining Token Sheriff duplicates
+
+slug: api-sheriff-tokensheriff-dedup
+
+> Hand-written narrative for one epic under `.plan/orchestrator/api-sheriff-tokensheriff-dedup/`. The
+> layout and authority contract live in the central standard — see
+> `persona-plan-orchestrator/standards/orchestration-model.md`. The ledger JSON files
+> (`status.json`, the `queue/{PLAN-ID}.json` rows) and `resume_anchor.md` are the machine
+> authority; any statement here that conflicts with them is stale prose.
+>
+> START HERE and the Ordered Queue are not in this file. They live in the generated,
+> git-tracked `queue-view.md` next to it (see the Persist / Stop-Resume Contract in that
+> standard). `queue-view.md` is never hand-edited. A merge conflict in it is never merged by
+> hand: merge the source files, run
+> `python3 .plan/execute-script.py plan-marshall:plan-orchestrator:orchestrator regenerate-view --slug api-sheriff-tokensheriff-dedup`
+> on the merged tree, and `git add` the result.
+
+## Vision
+
+PR #663 (PLAN-34, token-sheriff 0.9.10) deleted most gateway copies of library functionality and kept a
+few on purpose. A reuse analysis on 2026-12-06 (API Sheriff `main` `4c7507cb`, Token Sheriff `main`
+`6faf79a5`) re-examined every kept copy and found two kinds:
+
+- **Copies the gateway can drop now.** The back-channel logout-token validator and replay guard
+  (~475 lines), where the library is stricter and spec-correct (operator decision 2026-12-06: adopt it),
+  plus small gateway-internal duplication.
+- **Copies that need a library change first.** `RetryingJwksLoader` (~1,040 lines) and the readiness
+  key-set view, the `WWW-Authenticate` challenge lexer, the PEM key-pair parser and P-256 check, and the
+  log escaper. The library side is staged in Token Sheriff's epic `consumer-seams-0-9-11`
+  (`TokenSheriff/.plan/orchestrator/consumer-seams-0-9-11/`, landed in TokenSheriff PR #968) and ships
+  with Token Sheriff 0.9.11.
+
+**Done** means: WS-01 shipped; Token Sheriff 0.9.11 released; WS-02 shipped against it; every copy named
+in the specs deleted or recorded as deliberately kept with the reason. What stays gateway-owned by design
+(session/cookie/CSRF/pending stores, `TokenRefreshCoordinator`, TLS trust profiles, the data plane) is out
+of scope — the analysis judged that split sound.
+
+## Queue annotations
+
+- PLAN-01, PLAN-02 (WS-01) — need no library release; may run concurrently (disjoint surfaces).
+- PLAN-03, PLAN-04 (WS-02) — PARKED until Token Sheriff 0.9.11 is on Maven Central. Unpark with
+  `queue --transition PLAN-03 --status staged` once the release exists, after re-grounding both specs
+  against the released API (`cleanup`). PLAN-03 owns the version bump; PLAN-04 depends on it.
+
+## Decisions
+
+- 2026-12-06 — Operator: adopt Token Sheriff's `LogoutTokenValidator` unchanged, accepting its stricter
+  checks (spec-object `events` only, padded `typ`, blank `sub` beside `sid`, non-string `jti`, blank
+  `nonce`). Rationale: spec-correct, and the gateway's leniency only existed because it read stringified
+  claims. Staged as PLAN-01.
+- 2026-12-06 — Two workstreams split by the release gate: WS-01 now, WS-02 after 0.9.11. WS-02 rows are
+  staged as `parked`, the ledger's "paused, resumes onto its declared surface" status, rather than
+  expressing a cross-repository dependency the dependency reader cannot resolve.
+- 2026-12-06 — Not staged here: the step-up helpers (stored-`acr` verifier, PAR-pushed step-up) and the
+  refresh/logout helpers. Token Sheriff routed them to its `client-framework-aspects` epic, whose release is
+  not dated; see Watches. The gateway's `sessionSatisfiesChallenge` stays until that seam ships.
+- 2026-12-06 — `parallelization_scope` 2 (operator). Plan-profile default (executor lacks `profile`).
+
+## Open Defects
+
+- Tooling (plan-marshall): `orchestrator corpus spec-skills` may fail with `No module named
+  'extension_base'` (observed in the Token Sheriff executor the same day); `Skills:` lines were filled by
+  hand from the installed skill list — source: decompose 2026-12-06.
+
+## Watches
+
+- Token Sheriff `consumer-seams-0-9-11` progress and the 0.9.11 release — trigger to unpark WS-02.
+- Token Sheriff `client-framework-aspects` inbox messages `consumer-seams-0-9-11-001..003` (step-up
+  verifier for a stored session, PAR-pushed step-up, refresh/logout helpers). When a release carries them,
+  stage a follow-up here to delete `BffRuntimeProducer.sessionSatisfiesChallenge`, the PAR sequence in
+  `ScopedEngineFlows.stepUp`/`pushedRedirect`, and the small helpers in `TokenRefreshCoordinator` and
+  `RpInitiatedLogout`.
+- PLAN-35 follow-up "`RetryingJwksLoader` publication leak (~786-801)" is retired by PLAN-03's deletion,
+  not fixed separately.
