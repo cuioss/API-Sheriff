@@ -11,6 +11,8 @@ observed `visibility` (Step 9) — the field verbatim, `public` / `internal` / `
 (HTTP 403, no read:packages)` together with the anonymous token probe and the anonymous pull, never a
 bare "done", since `internal` is exactly the outcome that reads as done and is not; which
 version-bearing examples (Step 10) were updated, or that they were **checked and already correct**;
+the Step 11a regrounding — per document the counts kept / reworded / removed / corrected, the documents the
+walk did not cover, and the PR (or that the step was skipped, and why);
 the `reactor=… example=…` line from the Step 7a `build-parent/example/pom.xml` parity check and the
 PR that landed it, so the bump is reported as a *value*, not as a tick; the Keycloak version the
 release was verified against (`KEYCLOAK_VERSION` from Step 11, with `KEYCLOAK_PREV`); the image-pin

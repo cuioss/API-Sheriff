@@ -81,6 +81,7 @@ Run them in order. The last column marks where the point of no return is.
 | 9 | [steps/09-package-public.md](steps/09-package-public.md) | the package is public — proven anonymously | |
 | 10 | [steps/10-version-bearing-content.md](steps/10-version-bearing-content.md) | every version-bearing file names the new release; the sample is run against it | |
 | 11 | [steps/11-release-notes.md](steps/11-release-notes.md) | the notes in house format, with the Keycloak line and any notices | |
+| 11a | [steps/11a-reground-status-docs.md](steps/11a-reground-status-docs.md) | every status document (known limitations, open gaps, planned work) states only what is true now — verified against code, no history, nothing implemented | no |
 | 12 | [steps/12-report.md](steps/12-report.md) | the report | |
 
 Supporting files:
@@ -97,7 +98,8 @@ Supporting files:
 
 ### Which steps a situation needs
 
-- **Ordinary release:** 0 → 12, in order.
+- **Ordinary release:** 0 → 12, in order. Step 11a is not release-coupled; skip it only by saying so in the
+  report.
 - **The image lane failed after the jars were published:** stop at Step 7, classify with
   [references/partial-release.md](references/partial-release.md), then either re-run the one failed job
   or cut a replacement patch version — which is a full pass through 0 → 12 for the new version.
