@@ -307,7 +307,7 @@ budget sits in the table alongside the other five rather than outside it.
 | *Size asserted, policy unobservable*
 | `BffKeycloakLoginFlow.assertCookiesFitBrowserBudget` measures the *emitted header* against the
   test's own `BROWSER_COOKIE_BUDGET_BYTES` constant at the single login seam every `Bff*IT` funnels
-  through -- added by this plan's emitted-header deliverable. The gateway's own seal-time guard in
+  through. The gateway's own seal-time guard in
   `SealedSessionCookieCodec.seal()` is *not* that assertion: it fires against the *configured*
   budget, not the browser's.
 
@@ -348,8 +348,8 @@ Of the six properties enumerated:
 * *Three* carry an attribute assertion in the IT lane -- `SameSite`, the `__Host-` combination, and
   the `Secure` flag. All three live in one test,
   `BffCookieSessionIT.sealedSessionCookieIsHardened`.
-* *One* carries a size assertion -- the per-cookie budget, closed by this plan's emitted-header
-  assertion at the shared login seam (`BffKeycloakLoginFlow.assertCookiesFitBrowserBudget`).
+* *One* carries a size assertion -- the per-cookie budget, at the shared login seam
+  (`BffKeycloakLoginFlow.assertCookiesFitBrowserBudget`).
 * *Two* carry no assertion at all -- per-domain count and aggregate size.
 * *Zero* have their browser-side enforcement exercised anywhere in the integration lane.
 
@@ -358,10 +358,9 @@ the policy behind it is total here, not partial: four of six are asserted and no
 enforced. A green `Bff*IT` run is evidence about what the gateway emitted, never about what a
 browser does with it.
 
-*Standing backlog: two properties with no assertion, and six with no enforcement observation, in the
-integration lane.* The per-cookie budget was the third, and it is closed by this plan's
-emitted-header assertion. The remaining two, and the enforcement half of all six, remain open and are
-recorded here rather than in a rival index.
+*Standing backlog: two properties with no assertion (per-domain count and aggregate size), and six
+with no enforcement observation, in the integration lane.* It is recorded here rather than in a rival
+index.
 
 === The one lane that does cover the class
 

@@ -270,17 +270,10 @@ enforcement. This note applies the same two ideas to ordinary unit tests.
 [[open-work-list]]
 == Open Strengthening Verdicts in the Integration Lane
 
-The integration-lane pass was a *survey*: it read every file under `integration-tests/src/test/**`,
-authored no Java, and routed its fixes onward. Its `strengthen` verdicts are therefore a work list
-rather than closed rows. The unit-lane verdicts were applied and inversion-verified, and three of the
-integration-lane rows have been discharged since -- `BffSessionLoginIT.loginEstablishesUsableSession`
-and `TlsEdgeActivationWiringTest.failsafeWiresMtlsSystemProperties` by removal (the latter's check now
-lives in `MtlsLaneSelectionContractTest`, per failsafe lane), and
-`BffCookieActivationWiringTest.composeSuppliesTheSealingKey` by replacement with
-`thePeerReadsTheSameSealingKeyFile` -- and `DirectoryAssetServingIT.authenticatedAssetRejectsWithoutToken`
-now asserts the true event for an existing and a missing file alike. The rows below remain as the survey
-recorded them; read the test before acting on a row, because a body can move without the verdict being
-re-recorded.
+The integration-lane pass was a *survey*: it read every file under `integration-tests/src/test/**` and
+authored no Java, so its `strengthen` verdicts are a work list rather than closed rows. The rows below
+are the ones still open. Read the test before acting on a row, because a body can move without the
+verdict being re-recorded.
 
 [cols="3,1,4",options="header"]
 |===
@@ -301,40 +294,6 @@ re-recorded.
 | (c)
 | The allowlist leg asserts the absence of `client_secret`, a claim Keycloak never mints. Assert the
   disclosed claim *set* equals the mounted `default_view`.
-
-| `containerOverrideExceedsTheNegativeCaseBody` (`BodyLimitActivationWiringTest`)
-| (d)
-| Asserted against a hand-copied mirror of `LargeBodyIT`'s negative-case body size. Derive one from the
-  other -- see <<mirror-finding>>.
-
-| `unmountedPathDeniedByDefault` and `declaredAnchorNamespaceWithoutEndpointServesNothing`
-  (`ConfigLoadedIntegrationIT`)
-| (c)
-| A `404` is produced by *any* failure to load the route table. The class Javadoc names the positive
-  control -- the mounted `/proxy` route being live -- and the class contains no such test. One added
-  positive leg fixes both rows.
-
-| `sheriffMetersAppearAndMoveAfterProxyTraffic` (`MetricsIT`)
-| (d)
-| Named "appear *and move*"; every assertion is a `contains` over the scrape body. Its sibling
-  `securityEventsMeterAppearsAndMovesAfterRejection` shows the shape: sum before, act, assert strictly
-  greater.
-
-| `wrongCaClientCertRejected` (`MtlsHandshakeIT`)
-| (c)
-| When `test.mtls.wrong.keystore` is unset the helper builds a context with no key manager, identical to
-  `noClientCertRejected`, so the test passes for its sibling's reason. Assert the property resolves.
-
-| `midStreamResetSurfacesAsAbort` (`PassthroughFaultIT`)
-| (c)
-| `assertThrows(IOException.class, ...)` is satisfied by an unmapped SNI, an unreachable Toxiproxy or a
-  listener that is down, and no leg establishes that the relay works at all. Add the control, or narrow
-  the expected exception.
-
-| `overlayDeclaresAnExhaustibleAdmissionBudget` (`WsAdmissionActivationWiringTest`)
-| (d)
-| Both caps are asserted against a hand-copied mirror of `WebSocketProxyIT.LOW_CAP_SEQUENTIAL_UPGRADES`;
-  raising one alone silently disarms the exhaustion regression -- see <<mirror-finding>>.
 |===
 
 [[fitness-function-shape]]
@@ -602,7 +561,8 @@ A value is defined in one file, restated in another, and the restating file's Ja
 lockstep* -- "kept in lockstep with", "the variable the overlaid gateway.yaml resolves to". Nothing
 compares the two. The test is green whether the mirror is accurate or not, and green in a way that
 specifically disarms the guard it belongs to. Four integration-lane `strengthen` verdicts were this
-one defect; two of them are still on <<open-work-list>>.
+one defect. Where the value can be referenced across the two classes the fix is to derive one from
+the other (`BodyLimitActivationWiringTest` reads `LargeBodyIT.NEGATIVE_BODY_BYTES`).
 
 The shape generalises past tests. `LogMessagesCatalogueTest` checks identifier uniqueness and band
 membership but never reconciles the declared records against `doc/LogMessages.adoc`, so those rows are
