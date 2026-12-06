@@ -215,7 +215,7 @@ link:doc/configuration/routing-and-forwarding.adoc#_identity_set[Configuration -
 every upstream response header reaches the client unchanged on the HTTP and gRPC relays, a framework
 header such as `X-AspNet-Version` included. A route can narrow what crosses on the *request* side
 (`headers_deny` / `headers_allow`) but has no response-header allowlist or denylist. Only a few named
-keys act on one response header each: the cookie policy for `Set-Cookie`, `not_modified: false` for
+keys act on one response header each: the cookie policy for `Set-Cookie`, `not_modified.enabled: false` for
 `ETag` and `Last-Modified`, and `upstream.rewrite_location: true` for `Location`; and
 `auth.upstream_step_up: true` on a session route answers an upstream step-up challenge itself instead
 of relaying it (link:doc/user/bff-session.adoc#upstream-step-up[Server-Session BFF]). The asset
