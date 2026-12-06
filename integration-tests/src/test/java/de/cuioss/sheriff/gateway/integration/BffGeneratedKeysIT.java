@@ -170,6 +170,17 @@ class BffGeneratedKeysIT {
     private static final String CERTIFICATE_KEY = "generated-keys-gateway.key";
 
     /**
+     * How often the replay is repeated while the gateway still relays the pre-restart token. The
+     * gateway retries a refresh that failed before Keycloak processed it on the next request after
+     * five seconds ({@code ApiSheriff-127}); two repeats fit inside the 45-second token's life after a
+     * refresh request that ran into the request timeout.
+     */
+    private static final int REPLAY_RETRIES = 2;
+
+    /** Longer than the gateway's five-second back-off after a transient refresh failure. */
+    private static final int REPLAY_BACKOFF_SECONDS = 6;
+
+    /**
      * The fixed host port of the application listener, published on every interface (see
      * {@link OneOffGatewayContainers#applicationPortPublication(int)}). The compose stack publishes
      * {@code 10443}–{@code 10455}; the other one-off gateways take {@code 10459} and
@@ -269,21 +280,28 @@ class BffGeneratedKeysIT {
             // Act (6) — replay the pre-restart cookie once the near-expiry window is open
             long elapsed = Duration.ofNanos(System.nanoTime() - loggedInAt).toSeconds();
             sleepSeconds(Math.max(0, WAIT_INTO_REFRESH_WINDOW_SECONDS - elapsed));
-            Response replay = BffKeycloakLoginFlow.gateway(session.gatewayCookies(), ORIGIN)
-                    .header("Accept", "application/json")
-                    .redirects().follow(false)
-                    .when().get(MEDIATED_PATH)
-                    .then().extract().response();
+            Response replay = replayPreRestartSession(session);
+            // A refresh that times out before Keycloak processed it keeps the session and is retried by the
+            // next request after a short back-off (ApiSheriff-127). The first refresh a freshly restarted
+            // gateway sends carries a new client key and a new proof key and can hit that path on a loaded
+            // runner, so the replay is repeated while the pre-restart token is still the one relayed and the
+            // token has life left. A refusal still fails: it ends the session, which is not a 200.
+            for (int retry = 0; retry < REPLAY_RETRIES && replay.statusCode() == 200
+                    && tokenBefore.equals(bearerToken(replay)); retry++) {
+                sleepSeconds(REPLAY_BACKOFF_SECONDS);
+                replay = replayPreRestartSession(session);
+            }
 
             // Assert (6) — the restart verdict
             long sinceLogin = Duration.ofNanos(System.nanoTime() - loggedInAt).toSeconds();
-            assertEquals(200, replay.statusCode(), () -> "observed verdict: the refresh of the pre-restart session "
-                    + "was REFUSED (status " + replay.statusCode() + ", " + sinceLogin + "s after the login) and the "
+            Response verdict = replay;
+            assertEquals(200, verdict.statusCode(), () -> "observed verdict: the refresh of the pre-restart session "
+                    + "was REFUSED (status " + verdict.statusCode() + ", " + sinceLogin + "s after the login) and the "
                     + "session ended through oidc.session.refresh.on_failure. The expected verdict is that the "
                     + "refresh succeeds with a token bound to the new proof key. If Keycloak now refuses, this "
                     + "test, its class Javadoc, the rotation documentation and the decision record must change "
                     + "together. " + gatewayLog(NETWORK_ALIAS));
-            String tokenAfter = bearerToken(replay);
+            String tokenAfter = bearerToken(verdict);
             String logAfter = docker("read the gateway log", "logs", NETWORK_ALIAS);
             assertAll("the session continued on the replaced keys",
                     () -> assertNotEquals(tokenBefore, tokenAfter,
@@ -304,6 +322,15 @@ class BffGeneratedKeysIT {
         awaitReadiness(NETWORK_ALIAS, managementOrigin, response -> response.statusCode() == 200,
                 BOOT_TIMEOUT_SECONDS, "the generated-keys gateway to report readiness UP");
         OneOffGatewayContainers.assertApplicationPortAnswers(NETWORK_ALIAS, ORIGIN);
+    }
+
+    /** Mediated call carrying the cookies of a session established before the restart. */
+    private static Response replayPreRestartSession(Session session) {
+        return BffKeycloakLoginFlow.gateway(session.gatewayCookies(), ORIGIN)
+                .header("Accept", "application/json")
+                .redirects().follow(false)
+                .when().get(MEDIATED_PATH)
+                .then().extract().response();
     }
 
     private static RequestSpecification gateway() {

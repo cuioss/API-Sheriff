@@ -1097,9 +1097,6 @@ declaration's *existence* is proven while its *boundary* is not.
   at 3600. The suite runs in server
   mode only and does not measure the instant at which the session ends.
 
-  *This row was `GAP` with `none` in this column* while the suite above already existed; the row
-  had not been updated.
-
 | *G10* `oidc.user_info.allowed_claims`
   `gateway.yaml` ×4 -- base:339, cookie:187, mtls:167, ws:142
 | user_info claim projection
@@ -1129,26 +1126,14 @@ rather than forgotten:
 
 The G-numbers are the ranked inventory the matrix orders, by blast radius: a limit whose breach
 degrades the whole gateway outranks one that degrades a single request. G1 to G5 are the gateway-wide
-and information-flow rows, and each now has its boundary assertion named in its matrix row.
+and information-flow rows; each has its boundary assertion named in its matrix row.
 
-*How the closed gaps were closed is the part worth carrying forward.* Three rows that once stood here
--- the session-refresh leeway, the runtime egress refusal behind G2, and the absolute session lifetime
-G9 -- were each closed not by a new assertion on the existing instances but by a *dedicated instance
-that makes the boundary reachable*: a client that mints a 45-second access token so the leeway window
-falls inside a test, a one-off gateway whose explicit `allowed_egress_hosts` list deliberately names
-another host beside a control that differs by that single key, and a second instance whose descriptor
-declares a 40-second lifetime with the 3600-second instance as its control. A boundary that looks
-impractical to test usually is impractical only against the instance that declares the production
-value.
-
-One of the remaining five is additionally *impractical to boundary-test at proportionate cost*:
-G11's runtime leg needs a handshake fixture matrix. The *wiring* shape fits it better than the boundary
-shape -- a descriptor guard that fails on drift is worth more than a boundary test nobody can afford
-to run.
-
-A row's status is only as good as the evidence for it: the session-refresh leeway was once carried as
-`WIRED` while no descriptor-parsing guard asserted it, so neither half of the `WIRED` definition held,
-and the row was corrected to `GAP` before it was closed.
+A boundary that looks impractical to test is usually impractical only against the instance that declares
+the production value: a dedicated instance that declares a reachable value, beside a control that
+differs by that single key, makes it testable (the rows of the matrix that do this name their
+instances). One of the five is *impractical to boundary-test at proportionate cost*: G11's runtime leg
+needs a handshake fixture matrix. The *wiring* shape fits it better than the boundary shape -- a
+descriptor guard that fails on drift is worth more than a boundary test nobody can afford to run.
 
 == Report-Only Finding: the body-cap guard does not reach the endpoints tree
 
