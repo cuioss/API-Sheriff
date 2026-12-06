@@ -183,15 +183,14 @@ The `forward` block is a three-mode policy: `headers_allow` / `query_allow` is a
 `headers_deny` / `query_deny` is a negative-list, and *declaring neither means everything crosses*.
 A route that omits the block, or one of its two dimensions, forwards that dimension in full.
 +
-*The bound.* The policy decides what crosses *within* a route the operator exposed; it never decides
-*which* routes are reachable. Route matching stays deny-by-default -- a request matching no route still reaches no upstream. Nor does it leak
-credentials: no forward mode copies the browser `Cookie` -- it crosses only as the route's `cookies`
-block admits it, and the gateway's own cookies never do -- an inbound `Authorization`, like a
-client-sent provenance or URL-override header (`X-Original-URL`, `X-Forwarded-Server`, ...), is
-re-admitted only where a route declares a positive-list naming it, and the hop-by-hop, framing and
-regenerated forwarding headers the gateway owns are withheld regardless (see
-link:doc/configuration/routing-and-forwarding.adoc#_never_forward_set[the never-forward set]). Note also that a *declared-empty* list is not the
-absent state: `headers_allow: []` is a positive-list naming nothing, and keeps forwarding nothing.
+*The bound.* The policy decides what crosses *within* a route the operator exposed, never *which*
+routes are reachable: a request matching no route still reaches no upstream. Credentials stay out of
+forward-all: the browser `Cookie` crosses only as the route's `cookies` block admits it, an inbound
+`Authorization` and a client-sent provenance or URL-override header (`X-Original-URL`,
+`X-Forwarded-Server`, ...) are re-admitted only where a positive-list names them, and the headers the
+gateway owns are withheld regardless (see
+link:doc/configuration/routing-and-forwarding.adoc#_never_forward_set[the never-forward set]). A
+*declared-empty* list is not the absent state: `headers_allow: []` forwards nothing.
 +
 *Mitigation, one line:* declare a positive-list (`headers_allow` / `query_allow`) on any route
 that must withhold client input. See
@@ -209,26 +208,19 @@ link:doc/configuration/routing-and-forwarding.adoc#_cookies[Configuration -- `co
 link:doc/adr/0037-The_gateway-owned_header_sets_are_enumerated_per_direction_and_bounded_by_knowledge.adoc[ADR-0037].
 
 Upstream response headers are relayed except for gateway-owned names::
-Both directions carry a *gateway-owned never-relay set* -- the connection-specific and framing
-names, plus, on the request side, the credentials and provenance headers the gateway owns. The
-response side also strips the upstream's identity headers, `Server` and `X-Powered-By`, by default --
-on the HTTP relay, the gRPC relay and an asset route with `source: upstream`. A route keeps them only
-by setting `keep_identity_headers: true` (see
-link:doc/configuration/routing-and-forwarding.adoc#_identity_set[Configuration -- the identity set]). Beyond those sets the
-two directions differ: a route can *narrow* what crosses on the request side (`headers_deny` /
-`headers_allow`), while on the HTTP and gRPC relays every other upstream response header -- a
-framework header outside the identity set, such as `X-AspNet-Version` -- reaches the client
-unchanged. Two places do change origin headers: an asset route with `source: upstream` answers
-through the asset envelope, which sets its own `Content-Type`, `X-Content-Type-Options` and, for an
-authenticated asset, `Cache-Control: no-store`, and drops `Set-Cookie`; and a `security_headers`
-entry in `set` mode overwrites the origin's value. Only a few named route
-keys act on a response header: `keep_identity_headers` (above), the cookie policy for `Set-Cookie`
-(see above), `not_modified: false`, which strips `ETag` and `Last-Modified`, and
-`upstream.rewrite_location: true`, which rewrites `Location`. Separately,
+Beyond the gateway-owned never-relay set -- the connection-specific and framing names, and the
+upstream's identity headers `Server` and `X-Powered-By`, which a route keeps only with
+`keep_identity_headers: true` (see
+link:doc/configuration/routing-and-forwarding.adoc#_identity_set[Configuration -- the identity set]) --
+every upstream response header reaches the client unchanged on the HTTP and gRPC relays, a framework
+header such as `X-AspNet-Version` included. A route can narrow what crosses on the *request* side
+(`headers_deny` / `headers_allow`) but has no response-header allowlist or denylist. Only a few named
+keys act on one response header each: the cookie policy for `Set-Cookie`, `not_modified.enabled: false` for
+`ETag` and `Last-Modified`, and `upstream.rewrite_location: true` for `Location`; and
 `auth.upstream_step_up: true` on a session route answers an upstream step-up challenge itself instead
-of relaying that response (link:doc/user/bff-session.adoc#upstream-step-up[Server-Session BFF]). There
-is no response-header allowlist or denylist.
-Strip such headers at the upstream, or in front of the gateway, if they matter to you.
+of relaying it (link:doc/user/bff-session.adoc#upstream-step-up[Server-Session BFF]). The asset
+envelope and a `security_headers` entry in `set` mode overwrite origin values too. Strip other headers
+at the upstream, or in front of the gateway, if they matter to you.
 +
 The TLS and HTTP/2 fingerprint of the listener is a separate residual that no gateway key disguises
 (link:doc/user/tls-edge.adoc#_tls_and_http2_fingerprints[TLS and HTTP/2 fingerprints]).
@@ -237,12 +229,9 @@ The server-mode session store is single-node and in-memory::
 `InMemorySessionStore` is the only implementation of the `SessionStore` seam, and `session.store`
 accepts exactly one value, `memory`. There is no distributed or persistent option. A server-mode
 BFF deployment is therefore single-node, or several replicas behind sticky sessions in the
-orchestration layer, and a replica that restarts or fails over ends the sessions it held. A session
-ends at its absolute lifetime (`oidc.session.ttl_seconds`) and, earlier, at its idle timeout
-(`oidc.session.idle_timeout_seconds`). An expired session is removed by a periodic sweep within a
-minute of expiring, so it does not hold a slot until the store fills. Size
-`oidc.session.max_sessions` against expected peak concurrency -- at the ceiling a new login is
-refused fail-closed, and that happens only when that many sessions are still live. See
+orchestration layer, and a replica that restarts or fails over ends the sessions it held. Size
+`oidc.session.max_sessions` against expected peak concurrency: at the ceiling a new login is refused
+fail-closed. See
 link:doc/user/bff-session.adoc#multi-replica[Running more than one replica].
 Cookie mode is the stateless alternative by design.
 
@@ -270,28 +259,20 @@ the properties the integration lane is structurally incapable of observing at al
 its assertions. Read all three before treating a green suite as proof of a specific bound.
 
 The FAPI 2.0 controls hold in key mode only, and no conformance-suite run exists::
-In key mode the BFF implements the FAPI 2.0 controls (DPoP route). It pushes every authorization
-request (PAR), binds every access token it obtains to one DPoP key, refuses a token response that is not
-bound to that key, and authenticates to the identity provider with `private_key_jwt`. Two limits
-belong to that statement:
+The BFF's status against the FAPI 2.0 client requirements is stated requirement by requirement in
+link:doc/fapi_status.adoc[FAPI 2.0 Status]. Two limits qualify it:
 +
 * *No conformance-suite run exists.* The controls are implemented and evidenced; no conformance
   claim is made.
-* *It holds in key mode only.* With `oidc.client_secret` configured the client-authentication requirement is not met.
-  Pushed requests and the DPoP sender constraint stay in effect in that mode.
-+
-*How a BFF is configured.* Key-based client authentication is the default: an `oidc` block that
-declares no `client_secret` authenticates with `private_key_jwt`, signed with the key
-`oidc.client_authentication.key_file` names or with a key generated at startup. A client secret
-remains an operator choice, selected by configuring `oidc.client_secret`. Client-secret
-authentication is not FAPI 2.0 conformant and may weaken security, and the gateway says so at every
-boot (`ApiSheriff-133`).
+* *It holds in key mode only.* With `oidc.client_secret` configured the client-authentication
+  requirement is not met and security may be weakened; the gateway says so at every boot
+  (`ApiSheriff-133`). Pushed requests and the DPoP sender constraint stay in effect in that mode.
 +
 *What every BFF deployment needs from its identity provider.* A pushed-authorization-request
 endpoint and DPoP-bound access tokens, in both modes; without them every login is refused. In key
 mode the identity provider additionally fetches the gateway's client key from its JWKS endpoint.
-See link:doc/fapi_status.adoc[FAPI 2.0 Status] (including its link:doc/fapi_status.adoc#_open_gaps_and_next_steps[open gaps])
-and link:doc/user/bff-session.adoc[the BFF setup guide].
+The open gaps are listed in link:doc/fapi_status.adoc#_open_gaps_and_next_steps[FAPI 2.0 Status],
+the setup in link:doc/user/bff-session.adoc[the BFF setup guide].
 
 The 0.2.6 image carries two OpenSSL findings from its base image::
 `libssl3t64` `3.5.9-1~deb13u1` in the base image carries `CVE-2026-107494` and `CVE-2026-124709`
@@ -309,12 +290,11 @@ detection substrate: the opt-in `block` action, and, under the opt-in `delay` ac
 whose share of the held-answer sub-budget is used up --
 see link:doc/development/source-detection-substrate.adoc[Per-Source Detection Substrate].
 
-From 0.2.6 on, the published image serves linux/amd64 and linux/arm64, each at GraalVM's default CPU baseline::
-From `0.2.6`, `ghcr.io/cuioss/api-sheriff` is one image index over two images, `linux/amd64` and
-`linux/arm64`, each built natively on its own architecture and run through the full integration-test
-suite before it is published. Tags up to and including `0.2.4` are `linux/amd64` only, and `0.2.5`
-published no image. Every tag from `0.2.6` on resolves to the image for the pulling host's platform,
-so no
+The published image serves linux/amd64 and linux/arm64, each at GraalVM's default CPU baseline::
+`ghcr.io/cuioss/api-sheriff` is one image index over two images, `linux/amd64` and `linux/arm64`, each
+built natively on its own architecture and run through the full integration-test suite before it is
+published. Tags up to and including `0.2.4` are `linux/amd64` only, and `0.2.5` has no image. A tag from
+`0.2.6` on resolves to the image for the pulling host's platform, so no
 `--platform` flag is needed and an arm64 host -- AWS Graviton, Apple Silicon -- runs the arm64 image
 natively rather than under emulation. The native executable in each image is compiled for
 GraalVM's default target -- `quarkus.native.additional-build-args` carries no `-march`:
