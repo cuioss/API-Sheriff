@@ -274,11 +274,11 @@ link:fapi_status.adoc#_open_gaps_and_next_steps[Open Gaps and Next Steps] for wh
 | *RFC 9470 step-up authentication*
 | No gateway parses an upstream `WWW-Authenticate` challenge to trigger re-authorization.
   Because API Sheriff is the OIDC relying party holding the session, it can intercept a
-  `401` carrying `insufficient_user_authentication` (with `acr_values` / `max_age` / `scope`) and
-  re-drive the browser through the authorization-code flow with the elevated parameters, returning
-  it to the URL of the request that was challenged (`StepUpCoordinator`). The coordinator has a
-  silent-satisfaction seam that would first try to elevate without a redirect, but
-  `BffRuntimeProducer` binds it to a no-op at the 0.2.4 cut, so every challenge re-drives.
+  `401` carrying `insufficient_user_authentication` (with `acr_values` / `max_age`) on a route that
+  declares `auth.upstream_step_up: true`, and answer a `403` whose `step_up_url` re-drives the browser
+  through the authorization-code flow with the elevated parameters (`StepUpCoordinator`). A challenge
+  the live session already satisfies, by its `acr` and `auth_time`, gets a terminal `403` without
+  that URL.
   Structurally impossible for validation-only gateways.
 
 | *Datastore-free distributed configuration* (deferred)
