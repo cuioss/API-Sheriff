@@ -1,0 +1,21 @@
+{
+  "kind": "orchestrator",
+  "title": "Retire API Sheriff's remaining Token Sheriff duplicates",
+  "phase": "orchestrating",
+  "workstreams": [
+    {
+      "id": "WS-01",
+      "slug": "adopt-now",
+      "status": "active"
+    },
+    {
+      "id": "WS-02",
+      "slug": "after-token-sheriff-0-9-11",
+      "status": "active"
+    }
+  ],
+  "metadata": {
+    "parallelization_scope": "2"
+  },
+  "created": "2026-12-06T22:54:33Z"
+}
