@@ -20,22 +20,24 @@ git grep -n -i -E '^=+ .*(Known Limitations|Open Gaps|Open [A-Za-z ]*Verdicts|Pl
 git grep -l -i -E 'Report-Only Finding|Verified as still open|still open at' -- '*.adoc'
 ```
 
-The set the headings grep produced at the 0.2.6 cut, and what that pass actually did with each:
+The set the headings grep produced at the 0.2.6 cut, and what the passes made so far did with each. The
+first four rows are the 0.2.6 pass; the last two were walked in a follow-up after the cut, because the
+0.2.6 pass had not covered them:
 
-| document | section | 0.2.6 pass |
+| document | section | walked |
 |---|---|---|
-| `README.adoc` | *Known Limitations* | walked, reworded |
-| `doc/fapi_status.adoc` | the requirement matrix, *Open Gaps and Next Steps*, *Out of Scope* | walked, reworded |
-| `doc/features-analysis.adoc` | *Tier 3 — Planned, Not Implemented*, the summary matrix | walked, no change |
-| `doc/development/declared-limit-assertion-coverage.adoc` | *Open Gaps* and the two *Report-Only Finding* sections | walked, reworded |
-| `doc/development/test-corpus-integrity.adoc` | *Open Strengthening Verdicts in the Integration Lane* | **not walked** |
-| `doc/development/cookie-deliverability-blindness.adoc` | no status section by heading — an analysis note; check whether *What Else the Same Gap Hides* still lists open items | **not walked** |
+| `README.adoc` | *Known Limitations* | 0.2.6 pass: reworded |
+| `doc/fapi_status.adoc` | the requirement matrix, *Open Gaps and Next Steps*, *Out of Scope* | 0.2.6 pass: reworded |
+| `doc/features-analysis.adoc` | *Tier 3 — Planned, Not Implemented*, the summary matrix | 0.2.6 pass: no change |
+| `doc/development/declared-limit-assertion-coverage.adoc` | *Open Gaps* and the two *Report-Only Finding* sections | 0.2.6 pass: reworded |
+| `doc/development/test-corpus-integrity.adoc` | *Open Strengthening Verdicts in the Integration Lane* | follow-up pass: 9 rows, 6 closed and removed, 3 kept |
+| `doc/development/cookie-deliverability-blindness.adoc` | the *enumerated property surface* and its *Standing backlog* — an analysis note with no status heading | follow-up pass: backlog kept (two unasserted properties), history reworded |
 
 **A document the grep finds that is not in this table is a row it is missing — add it. A row the grep no
-longer finds was restructured — say so in the report.** The two "not walked" rows are the debt: walk
-them at the next pass, and a pass that cannot say which documents it left unwalked has reported a
-coverage it does not have. Walk the set **one by one**: a rewrite of the whole set in one sweep verifies
-nothing.
+longer finds was restructured — say so in the report.** A pass that cannot say which documents it left
+unwalked has reported a coverage it does not have; an analysis note with no status heading (the cookie
+row) is found by reading the document for a *backlog*, *count* or *remaining* statement, not by grep.
+Walk the set **one by one**: a rewrite of the whole set in one sweep verifies nothing.
 
 ## 11a.2 — Verify each item against the thing that makes it true
 
