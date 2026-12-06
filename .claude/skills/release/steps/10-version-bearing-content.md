@@ -113,7 +113,8 @@ this cut". It is therefore a claim of verification, and re-stamping it without r
 entries makes the claim false in the most damaging possible way — it asserts an audit nobody ran.**
 
 **Walk every entry and confirm it is still true at `$RELEASE_VERSION`.** Delete what the cycle
-fixed; add what it introduced. **This is not optional polish** — it is the one section of the README
+fixed; add what it introduced. The method — what counts as evidence, what a status entry may and may not carry — is
+[Step 11a](11a-reground-status-docs.md), which applies it to every status document, not only this one. **This is not optional polish** — it is the one section of the README
 whose correctness the release explicitly vouches for.
 
 **How to verify an entry:** trace it to the code or the schema that makes it true — the producer, the
