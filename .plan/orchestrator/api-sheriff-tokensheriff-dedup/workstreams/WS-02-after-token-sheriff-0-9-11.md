@@ -31,5 +31,5 @@ re-grounded against the released API before they are unparked.
 
 ## Sequencing and Surface Notes
 
-- Token Sheriff side: `consumer-seams-0-9-11` PLAN-01 (JWKS) feeds PLAN-03; its PLAN-02 and PLAN-03 feed
-  PLAN-04. A library plan that ships modified changes these specs — re-ground before unparking.
+- Token Sheriff side: `client-framework-aspects` PLAN-17 (JWKS) feeds PLAN-03; its PLAN-18 and PLAN-19 feed
+  PLAN-04 (transferred 2026-12-07 from `consumer-seams-0-9-11` PLAN-01..03). A library plan that ships modified changes these specs — re-ground before unparking.

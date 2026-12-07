@@ -14,8 +14,8 @@ workstream: WS-02
 
 Move API Sheriff to Token Sheriff 0.9.11 and delete the gateway's `RetryingJwksLoader` (~1,040 lines) now
 that the library's opt-in unknown-kid refresh installs a key set by the comparison-basis rule and its issuer
-status distinguishes never-loaded from loaded-but-degraded (Token Sheriff epic `consumer-seams-0-9-11`
-PLAN-01). The gateway keeps its configuration keys and readiness payload; only the machinery behind them
+status distinguishes never-loaded from loaded-but-degraded (Token Sheriff epic `client-framework-aspects`
+PLAN-17, formerly `consumer-seams-0-9-11` PLAN-01). The gateway keeps its configuration keys and readiness payload; only the machinery behind them
 moves to the library.
 
 ## Deliverables
@@ -76,7 +76,7 @@ moves to the library.
 
 - OBSERVED: the gateway wraps every issuer's library loader in `RetryingJwksLoader`, adding a fast first-load retry, a comparison-basis unknown-kid refresh with key-set retirement, and a readiness key-set state — read at `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/auth/RetryingJwksLoader.java` § class Javadoc and `auth/TokenValidatorProducer.java` § `toJwksLoader` (lines 266-297).
 - OBSERVED: PLAN-34 dropped adopting the 0.9.10 knobs because the library's kid-holding rule can be abused — read at `.plan/local/archived-plans/2026-11-25-plan-34-adapt-to-token-sheriff-0-9-10/solution_outline.md` § Dropped and kept-back parts.
-- HYPOTHESIS: Token Sheriff 0.9.11 ships the comparison-basis install rule and never-loaded / last-successful-load accessors on `IssuerStatusView` — confirm/refute against the released `token-sheriff-validation` 0.9.11 jar, `IssuerStatusView` and `HttpJwksLoader` (verify-at-outline; staged in TokenSheriff `consumer-seams-0-9-11` PLAN-01).
+- HYPOTHESIS: Token Sheriff 0.9.11 ships the comparison-basis install rule and never-loaded / last-successful-load accessors on `IssuerStatusView` — confirm/refute against the released `token-sheriff-validation` 0.9.11 jar, `IssuerStatusView` and `HttpJwksLoader` (verify-at-outline; staged in TokenSheriff `client-framework-aspects` PLAN-17).
 - HYPOTHESIS: the library initial-load retry does not cover a `file` JWKS source — confirm/refute at the 0.9.11 `JwksLoaderFactory.createFileLoader` (verify-at-outline).
 
 ## Expected Surface

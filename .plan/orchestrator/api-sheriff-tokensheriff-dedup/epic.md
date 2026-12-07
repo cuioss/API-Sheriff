@@ -26,9 +26,11 @@ few on purpose. A reuse analysis on 2026-12-06 (API Sheriff `main` `4c7507cb`, T
   plus small gateway-internal duplication.
 - **Copies that need a library change first.** `RetryingJwksLoader` (~1,040 lines) and the readiness
   key-set view, the `WWW-Authenticate` challenge lexer, the PEM key-pair parser and P-256 check, and the
-  log escaper. The library side is staged in Token Sheriff's epic `consumer-seams-0-9-11`
-  (`TokenSheriff/.plan/orchestrator/consumer-seams-0-9-11/`, landed in TokenSheriff PR #968) and ships
-  with Token Sheriff 0.9.11.
+  log escaper. The library side is staged in Token Sheriff's epic `client-framework-aspects` as PLAN-17
+  (JWKS), PLAN-18 (challenge parser, key material) and PLAN-19 (sanitiser), workstream WS-06
+  (`TokenSheriff/.plan/orchestrator/client-framework-aspects/`), and ships with Token Sheriff 0.9.11. They
+  were staged first in the epic `consumer-seams-0-9-11` (PLAN-01..03), which Token Sheriff merged into
+  `client-framework-aspects` and closed on 2026-12-07.
 
 **Done** means: WS-01 shipped; Token Sheriff 0.9.11 released; WS-02 shipped against it; every copy named
 in the specs deleted or recorded as deliberately kept with the reason. What stays gateway-owned by design
@@ -55,6 +57,12 @@ of scope — the analysis judged that split sound.
   refresh/logout helpers. Token Sheriff routed them to its `client-framework-aspects` epic, whose release is
   not dated; see Watches. The gateway's `sessionSatisfiesChallenge` stays until that seam ships.
 - 2026-12-06 — `parallelization_scope` 2 (operator). Plan-profile default (executor lacks `profile`).
+- 2026-12-07 — Repointed (operator, from the Token Sheriff session): Token Sheriff merged its epic
+  `consumer-seams-0-9-11` into `client-framework-aspects`, so one orchestrator carries release 0.9.11. The
+  library plans keep their substance under new ids: its PLAN-01 is now `client-framework-aspects` PLAN-17,
+  PLAN-02 is PLAN-18, PLAN-03 is PLAN-19. Every pointer in this ledger now names the new ids. Token Sheriff
+  scoped 0.9.11 as its PLAN-14, -16, -17, -18, -19, -02 and -11; its PLAN-02 carries the stored-session
+  step-up verifier and PAR-pushed step-up, so that part of the Watch below arrives with 0.9.11.
 
 ## Open Defects
 
@@ -64,9 +72,12 @@ of scope — the analysis judged that split sound.
 
 ## Watches
 
-- Token Sheriff `consumer-seams-0-9-11` progress and the 0.9.11 release — trigger to unpark WS-02.
+- Token Sheriff `client-framework-aspects` PLAN-17 to PLAN-19 progress and the 0.9.11 release — trigger to
+  unpark WS-02.
 - Token Sheriff `client-framework-aspects` inbox messages `consumer-seams-0-9-11-001..003` (step-up
-  verifier for a stored session, PAR-pushed step-up, refresh/logout helpers). When a release carries them,
+  verifier for a stored session, PAR-pushed step-up, refresh/logout helpers), drained there on 2026-12-07:
+  the step-up items went into its PLAN-02 (in release 0.9.11), the refresh/logout helpers into its PLAN-04
+  (a later release, after its ADR-0032). When a release carries them,
   stage a follow-up here to delete `BffRuntimeProducer.sessionSatisfiesChallenge`, the PAR sequence in
   `ScopedEngineFlows.stepUp`/`pushedRedirect`, and the small helpers in `TokenRefreshCoordinator` and
   `RpInitiatedLogout`.

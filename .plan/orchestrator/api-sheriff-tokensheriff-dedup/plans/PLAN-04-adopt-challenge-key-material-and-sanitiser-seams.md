@@ -13,7 +13,7 @@ workstream: WS-02
 ## Objective
 
 Replace four gateway copies with the Token Sheriff 0.9.11 seams staged for them (Token Sheriff epic
-`consumer-seams-0-9-11` PLAN-02 and PLAN-03): the RFC 9110 `WWW-Authenticate` lexer and its
+`client-framework-aspects` PLAN-18 and PLAN-19, formerly `consumer-seams-0-9-11` PLAN-02 and PLAN-03): the RFC 9110 `WWW-Authenticate` lexer and its
 render-and-reparse round trip, the PEM key-pair parser and copied P-256 check, the hand-built publishable
 JWK, and the gateway's own CWE-117 escaper. Operator-facing behaviour — boot refusal texts naming the
 configuration field, problem responses, log records — stays as it is.
@@ -73,7 +73,7 @@ configuration field, problem responses, log records — stays as it is.
 - OBSERVED: `UpstreamChallenge` carries its own RFC 9110 challenge-list lexer and re-renders a parsed challenge for `StepUpChallengeParser` — read at `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/bff/challenge/UpstreamChallenge.java` § `listElements`..`isTokenChar` (lines ~301-458) and `render` (lines ~268-289).
 - OBSERVED: `ClientSigningKey` re-implements the PEM parse and copies the library's private P-256 check — read at `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/bff/client/ClientSigningKey.java` § lines 322-483 and class Javadoc lines 72-76.
 - OBSERVED: `RuleSupport` holds a second CWE-117 escaper and an escaped cause chain; `ConfigValidationCommand` a third replacement routine — read at `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/validation/rule/RuleSupport.java` § lines 153-276 and `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/ConfigValidationCommand.java` § `isReplacedCharacter` (lines 347-352).
-- HYPOTHESIS: Token Sheriff 0.9.11 ships a public multi-challenge parser, parsed-challenge overloads, an `insufficient_user_authentication` builder, `PemKeyPairLoader.load(byte[], KeyPairPolicy)` with typed reasons, a publishable-JWK builder and a Unicode-preserving sanitiser mode with a cause-chain helper — confirm/refute against the released 0.9.11 client and validation jars (verify-at-outline; staged in TokenSheriff `consumer-seams-0-9-11` PLAN-02 and PLAN-03).
+- HYPOTHESIS: Token Sheriff 0.9.11 ships a public multi-challenge parser, parsed-challenge overloads, an `insufficient_user_authentication` builder, `PemKeyPairLoader.load(byte[], KeyPairPolicy)` with typed reasons, a publishable-JWK builder and a Unicode-preserving sanitiser mode with a cause-chain helper — confirm/refute against the released 0.9.11 client and validation jars (verify-at-outline; staged in TokenSheriff `client-framework-aspects` PLAN-18 and PLAN-19).
 - HYPOTHESIS: the gateway's 8-token/128-character scope bound in `UpstreamChallenge.InsufficientScope.of` is gateway policy that stays — confirm/refute at `UpstreamChallenge.java` § `InsufficientScope.of` (lines ~146-167) (verify-at-outline).
 
 ## Expected Surface
