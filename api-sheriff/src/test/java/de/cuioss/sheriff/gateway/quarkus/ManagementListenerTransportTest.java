@@ -38,6 +38,7 @@ import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpClientOptions;
 import io.vertx.core.http.HttpClientRequest;
 import io.vertx.core.http.HttpClientResponse;
+import io.vertx.core.http.Http2Settings;
 import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.HttpVersion;
 import jakarta.inject.Inject;
@@ -50,7 +51,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 /**
  * The transport bounds that act on the management interface, observed on a live management listener.
  * <p>
- * No {@code HttpServerOptionsCustomizer} reaches the management interface, so none of
+ * No {@code HttpServerConfigCustomizer} reaches the management interface, so none of
  * {@code EdgeHardeningOptions}' bounds applies there. What does apply is the part of the
  * {@code quarkus.management.limits.*} family Quarkus 3.40.1 hands to the management interface: six
  * listener options ({@code HttpServerOptionsUtils.applyCommonOptionsForManagementInterface}) — the
@@ -199,7 +200,7 @@ class ManagementListenerTransportTest {
                             "control: the exchange really ran over HTTP/2"),
                     () -> assertEquals(OK, response.statusCode(), "control: the probe is served"),
                     () -> assertEquals(TRANSPORT_HEADER_LIST_SIZE,
-                            request.connection().remoteSettings().getMaxHeaderListSize(),
+                            ((Http2Settings) request.connection().remoteSettings()).getMaxHeaderListSize(),
                             "no HTTP/2 setting reaches the management listener, so it announces the transport's 8 KiB"));
         } finally {
             client.close().toCompletionStage().toCompletableFuture().get(EXCHANGE_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);

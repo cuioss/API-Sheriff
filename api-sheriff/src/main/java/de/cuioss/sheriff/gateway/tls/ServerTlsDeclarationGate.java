@@ -24,8 +24,8 @@ import de.cuioss.sheriff.gateway.config.DeclaredKeyMaterialKeys;
 import de.cuioss.sheriff.gateway.config.model.GatewayConfig;
 import de.cuioss.sheriff.gateway.config.model.TlsConfig;
 import de.cuioss.sheriff.gateway.config.validation.rule.RuleSupport;
-import io.quarkus.vertx.http.HttpServerOptionsCustomizer;
-import io.vertx.core.http.HttpServerOptions;
+import io.quarkus.vertx.http.HttpServerConfigCustomizer;
+import io.vertx.core.http.HttpServerConfig;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.Config;
@@ -92,11 +92,11 @@ import org.jspecify.annotations.Nullable;
  * about the certificate that is actually missing, and offers no remedy. The refusal therefore has to
  * be raised <em>before</em> that guard.
  * <p>
- * <strong>An {@link HttpServerOptionsCustomizer} is the earliest hook that qualifies.</strong> In
+ * <strong>An {@link HttpServerConfigCustomizer} is the earliest hook that qualifies.</strong> In
  * {@code initializeMainHttpServer} the customizer loop —
  * {@code customizeHttpServer} / {@code customizeHttpsServer} / {@code customizeDomainSocketServer} —
  * runs strictly before the {@code getKeyCertOptions() == null} test and the throw that follows it,
- * so throwing from {@link #customizeHttpServer(HttpServerOptions)} pre-empts the framework message
+ * so throwing from {@link #customizeHttpServer(HttpServerConfig)} pre-empts the framework message
  * with this one. {@link TlsServerCustomizer} already fails the boot from this same seam for an
  * unusable cipher allowlist, so the pattern is the project's, not a new one.
  * <p>
@@ -121,7 +121,7 @@ import org.jspecify.annotations.Nullable;
  * @since 1.0
  */
 @ApplicationScoped
-public class ServerTlsDeclarationGate implements HttpServerOptionsCustomizer {
+public class ServerTlsDeclarationGate implements HttpServerConfigCustomizer {
 
     /**
      * Route 2 — the DEFAULT TLS registry bucket. Named buckets are reached through
@@ -211,10 +211,10 @@ public class ServerTlsDeclarationGate implements HttpServerOptionsCustomizer {
      * not exist in the very state this gate is about, so a check hung off them could never fire in
      * it. The plain options always exist, and the hook is invoked before the framework's own guard.
      *
-     * @param options the plain listener's options, untouched by this gate
+     * @param options the plain listener's configuration, untouched by this gate
      */
     @Override
-    public void customizeHttpServer(HttpServerOptions options) {
+    public void customizeHttpServer(HttpServerConfig options) {
         assertServerTlsDeclarationIsCoherent();
     }
 

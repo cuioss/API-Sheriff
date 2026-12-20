@@ -20,10 +20,11 @@ import java.util.Objects;
 import de.cuioss.sheriff.gateway.config.model.GatewayConfig;
 import de.cuioss.sheriff.gateway.config.model.TlsConfig;
 import de.cuioss.tools.logging.CuiLogger;
-import io.quarkus.vertx.http.HttpServerOptionsCustomizer;
+import io.quarkus.vertx.http.HttpServerConfigCustomizer;
 import io.vertx.core.http.ClientAuth;
-import io.vertx.core.http.HttpServerOptions;
+import io.vertx.core.http.HttpServerConfig;
 import io.vertx.core.net.PemTrustOptions;
+import io.vertx.core.net.ServerSSLOptions;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -47,7 +48,7 @@ import jakarta.inject.Inject;
  * @since 1.0
  */
 @ApplicationScoped
-public class MtlsServerCustomizer implements HttpServerOptionsCustomizer {
+public class MtlsServerCustomizer implements HttpServerConfigCustomizer {
 
     private static final CuiLogger LOGGER = new CuiLogger(MtlsServerCustomizer.class);
 
@@ -65,10 +66,11 @@ public class MtlsServerCustomizer implements HttpServerOptionsCustomizer {
      * Applies the mTLS client-auth requirement to the terminated HTTPS listener when
      * {@code tls.mtls.enabled} is set; a no-op otherwise.
      *
-     * @param options the HTTPS server options Quarkus is about to start the terminated listener with
+     * @param config     the HTTPS server configuration Quarkus is about to start the terminated listener with
+     * @param sslOptions the TLS options of the terminated listener
      */
     @Override
-    public void customizeHttpsServer(HttpServerOptions options) {
+    public void customizeHttpsServer(HttpServerConfig config, ServerSSLOptions sslOptions) {
         TlsConfig tls = gatewayConfig.tls();
         TlsConfig.Mtls mtls = tls == null ? null : tls.mtls();
         if (mtls == null || !mtls.enabled()) {
@@ -79,8 +81,8 @@ public class MtlsServerCustomizer implements HttpServerOptionsCustomizer {
             throw new IllegalStateException(
                     "Refusing to start — tls.mtls.enabled requires a client_ca trust anchor");
         }
-        options.setClientAuth(ClientAuth.REQUIRED);
-        options.setTrustOptions(new PemTrustOptions().addCertPath(clientCa));
+        sslOptions.setClientAuth(ClientAuth.REQUIRED);
+        sslOptions.setTrustOptions(new PemTrustOptions().addCertPath(clientCa));
         LOGGER.debug("mTLS enabled: terminated HTTPS listener requires a client certificate signed by '%s'",
                 clientCa);
     }

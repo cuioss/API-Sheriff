@@ -36,7 +36,7 @@ import org.junit.jupiter.api.Test;
  * <p>
  * <strong>Why this cannot be settled by a shared method call.</strong> The consumers run at
  * different times. {@code ServerTlsDeclarationGate} reads keys by name off the resolved
- * configuration from the {@code HttpServerOptionsCustomizer} hook, before the listener is built; the
+ * configuration from the {@code HttpServerConfigCustomizer} hook, before the listener is built; the
  * two audits receive theirs through {@code @ConfigProperty} injection at {@code StartupEvent}, and
  * that annotation needs a compile-time constant name per parameter. What is shared is the vocabulary
  * in

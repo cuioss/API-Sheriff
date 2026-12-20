@@ -195,7 +195,7 @@ class ShippedApplicationPropertiesTest {
     }
 
     /**
-     * The management interface's header-block bound. No {@code HttpServerOptionsCustomizer} reaches the
+     * The management interface's header-block bound. No {@code HttpServerConfigCustomizer} reaches the
      * management listener, so {@code quarkus.management.limits.max-header-size} is the one way to bound it,
      * and without the key the listener keeps the Quarkus default of 20 KiB. It is held at the main
      * listener's 16 KiB; {@code ManagementListenerTransportTest} proves the key acts on the listener.

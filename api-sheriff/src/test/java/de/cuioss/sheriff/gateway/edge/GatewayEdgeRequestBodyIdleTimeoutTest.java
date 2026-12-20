@@ -286,7 +286,7 @@ class GatewayEdgeRequestBodyIdleTimeoutTest {
         connection.goAwayHandler(goAway -> connectionLost.set(true));
         Future<Answer> answered = answerOf(upload);
 
-        Awaits.connect(upload.setChunked(true).sendHead(), "the head of the upload to be sent");
+        Awaits.connect(upload.setChunked(true).writeHead(), "the head of the upload to be sent");
         Answer answer = Awaits.connect(answered, "the idle upload to be answered");
         Throwable reset = Awaits.connect(streamEnd, "the edge to reset the open upload stream");
         Answer after = sendAfter(http2Client);
@@ -356,7 +356,7 @@ class GatewayEdgeRequestBodyIdleTimeoutTest {
         for (int i = 0; i < idleUploads; i++) {
             HttpClientRequest upload = open(http2Client, "POST", "/" + ROUTE + "/idle-repeat-" + i);
             Future<Answer> answered = answerOf(upload);
-            Awaits.connect(upload.setChunked(true).sendHead(), "the head of idle upload " + i + " to be sent");
+            Awaits.connect(upload.setChunked(true).writeHead(), "the head of idle upload " + i + " to be sent");
             assertEquals(408, Awaits.connect(answered, "idle upload " + i + " to be answered").response().statusCode());
         }
         String body = Generators.letterStrings(8, 16).next();
@@ -393,7 +393,7 @@ class GatewayEdgeRequestBodyIdleTimeoutTest {
         AtomicBoolean connectionLost = watchForLoss(connection);
         Future<Answer> answered = answerOf(upload);
 
-        Awaits.connect(upload.setChunked(true).sendHead(), "the head of the trickling upload to be sent");
+        Awaits.connect(upload.setChunked(true).writeHead(), "the head of the trickling upload to be sent");
         trickle(streamEnd::isDone, () -> upload.write(TRICKLE_CHUNK), upload::end);
         Answer answer = Awaits.connect(answered, "the trickling upload to be answered");
         Throwable reset = Awaits.connect(streamEnd, "the edge to reset the trickling upload stream");
@@ -448,7 +448,7 @@ class GatewayEdgeRequestBodyIdleTimeoutTest {
         Future<Answer> answered = answerOf(upload);
 
         long startNanos = System.nanoTime();
-        Awaits.connect(upload.setChunked(true).sendHead(), "the head of the trickling upload to be sent");
+        Awaits.connect(upload.setChunked(true).writeHead(), "the head of the trickling upload to be sent");
         trickle(streamEnd::isDone, () -> upload.write(TRICKLE_CHUNK), upload::end);
         Answer answer = Awaits.connect(answered, "the relayed answer to the trickling upload to end");
         Throwable reset = Awaits.connect(streamEnd, "the edge to reset the trickling upload stream");
@@ -497,7 +497,8 @@ class GatewayEdgeRequestBodyIdleTimeoutTest {
             upload.exceptionHandler(streamEnd::complete);
             answers.add(answerOf(upload));
             streamEnds.add(streamEnd);
-            Awaits.connect(upload.setChunked(true).sendHead(), "the head of the trickling upload " + path + " to be sent");
+            Awaits.connect(upload.setChunked(true).writeHead(),
+                    "the head of the trickling upload " + path + " to be sent");
             trickle(streamEnd::isDone, () -> upload.write(TRICKLE_CHUNK), upload::end);
         }
         List<Integer> statuses = new ArrayList<>();
@@ -592,7 +593,7 @@ class GatewayEdgeRequestBodyIdleTimeoutTest {
         Future<Answer> answered = answerOf(upload);
 
         long startNanos = System.nanoTime();
-        Awaits.connect(upload.setChunked(true).sendHead(), "the head of the trickling upload to be sent");
+        Awaits.connect(upload.setChunked(true).writeHead(), "the head of the trickling upload to be sent");
         trickle(streamEnd::isDone, () -> upload.write(TRICKLE_CHUNK), upload::end);
         Answer answer = Awaits.connect(answered, "the relayed answer to the trickling upload to end");
         Throwable reset = Awaits.connect(streamEnd, "the edge to reset the trickling upload stream");

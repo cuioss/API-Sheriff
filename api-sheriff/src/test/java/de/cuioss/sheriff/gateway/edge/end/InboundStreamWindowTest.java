@@ -46,9 +46,11 @@ import io.vertx.core.http.HttpClientOptions;
 import io.vertx.core.http.HttpClientRequest;
 import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.HttpServer;
+import io.vertx.core.http.HttpServerConfig;
 import io.vertx.core.http.HttpServerOptions;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.HttpVersion;
+import io.vertx.core.net.NetClient;
 import io.vertx.core.net.NetSocket;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -98,7 +100,10 @@ class InboundStreamWindowTest {
     @BeforeEach
     void setUp() throws Exception {
         vertx = Vertx.vertx();
-        server = Awaits.connect(vertx.createHttpServer().requestHandler(request -> {
+        HttpServerConfig listener = new HttpServerConfig(new HttpServerOptions());
+        listener.getHttp2Config().setConnectionWindowSize(
+                listener.getHttp2Config().getInitialSettings().getInitialWindowSize());
+        server = Awaits.connect(vertx.createHttpServer(listener).requestHandler(request -> {
             request.pause();
             allReceived.add(request);
             received.complete(request);
@@ -119,7 +124,7 @@ class InboundStreamWindowTest {
     void windowOfAPausedRequestShrinksByTheBytesSent() throws Exception {
         HttpClientRequest upload = open(HttpVersion.HTTP_2);
         String part = Generators.letterStrings(256, 1_024).next();
-        Awaits.connect(upload.setChunked(true).sendHead(), "the upload head to be sent");
+        Awaits.connect(upload.setChunked(true).writeHead(), "the upload head to be sent");
         HttpServerRequest request = Awaits.connect(received, "the server to receive the upload");
         InboundStreamWindow window = InboundStreamWindow.of(request).orElseThrow();
         int initial = new HttpServerOptions().getInitialSettings().getInitialWindowSize();
@@ -147,8 +152,8 @@ class InboundStreamWindowTest {
         HttpClientRequest first = open(HttpVersion.HTTP_2);
         HttpClientRequest second = Awaits.connect(client.request(HttpMethod.POST, server.actualPort(),
                 LoopbackHost.ADDRESS, "/second"), "the second request to open on the same connection");
-        Awaits.connect(first.setChunked(true).sendHead(), "the first head to be sent");
-        Awaits.connect(second.setChunked(true).sendHead(), "the second head to be sent");
+        Awaits.connect(first.setChunked(true).writeHead(), "the first head to be sent");
+        Awaits.connect(second.setChunked(true).writeHead(), "the second head to be sent");
         Awaits.until(() -> allReceived.size() == 2, "the server to receive both requests",
                 Awaits.CONNECT_CEILING_SECONDS);
         InboundStreamWindow firstWindow = InboundStreamWindow.of(allReceived.get(0)).orElseThrow();
@@ -171,7 +176,7 @@ class InboundStreamWindowTest {
     @DisplayName("HTTP/2 — the gateway's side of the stream has ended as soon as its response end is handed over")
     void localSideEndsWhenTheResponseEnds() throws Exception {
         HttpClientRequest upload = open(HttpVersion.HTTP_2);
-        Awaits.connect(upload.setChunked(true).sendHead(), "the upload head to be sent");
+        Awaits.connect(upload.setChunked(true).writeHead(), "the upload head to be sent");
         HttpServerRequest request = Awaits.connect(received, "the server to receive the upload");
         InboundStreamWindow window = InboundStreamWindow.of(request).orElseThrow();
         CompletableFuture<Boolean> endedBefore = new CompletableFuture<>();
@@ -195,7 +200,7 @@ class InboundStreamWindowTest {
     void pingIsSentOnTheStreamsConnectionAndCompletesOnTheAcknowledgement() throws Exception {
         HttpClientRequest upload = open(HttpVersion.HTTP_2);
         List<Buffer> pingsReceived = new CopyOnWriteArrayList<>();
-        Awaits.connect(upload.setChunked(true).sendHead(), "the upload head to be sent");
+        Awaits.connect(upload.setChunked(true).writeHead(), "the upload head to be sent");
         upload.connection().pingHandler(pingsReceived::add);
         HttpServerRequest request = Awaits.connect(received, "the server to receive the upload");
         InboundStreamWindow window = InboundStreamWindow.of(request).orElseThrow();
@@ -219,7 +224,7 @@ class InboundStreamWindowTest {
     @DisplayName("HTTP/2 — a PING on a connection that has closed fails its future")
     void pingOnAClosedConnectionFails() throws Exception {
         HttpClientRequest upload = open(HttpVersion.HTTP_2);
-        Awaits.connect(upload.setChunked(true).sendHead(), "the upload head to be sent");
+        Awaits.connect(upload.setChunked(true).writeHead(), "the upload head to be sent");
         HttpServerRequest request = Awaits.connect(received, "the server to receive the upload");
         InboundStreamWindow window = InboundStreamWindow.of(request).orElseThrow();
         CompletableFuture<Void> closed = new CompletableFuture<>();
@@ -244,9 +249,9 @@ class InboundStreamWindowTest {
     @Test
     @DisplayName("the per-connection PING bound is no lower than the concurrent streams the edge admits on a connection")
     void pingBoundCoversEveryStreamTheEdgeAdmits() {
-        HttpServerOptions listener = new HttpServerOptions();
+        HttpServerConfig listener = new HttpServerConfig();
         new EdgeHardeningOptions().customizeHttpServer(listener);
-        long admittedStreams = listener.getInitialSettings().getMaxConcurrentStreams();
+        long admittedStreams = listener.getHttp2Config().getInitialSettings().getMaxConcurrentStreams();
 
         assertTrue(InboundStreamWindow.MAX_OUTSTANDING_PINGS >= admittedStreams,
                 () -> "an acknowledging client may have one PING outstanding per admitted stream, but the bound is "
@@ -429,7 +434,7 @@ class InboundStreamWindowTest {
     @DisplayName("HTTP/1.1 — no stream to attach to")
     void doesNotAttachToAnHttp1Request() throws Exception {
         HttpClientRequest request = open(HttpVersion.HTTP_1_1);
-        Awaits.connect(request.setChunked(true).sendHead(), "the request head to be sent");
+        Awaits.connect(request.setChunked(true).writeHead(), "the request head to be sent");
 
         Optional<InboundStreamWindow> window = InboundStreamWindow.of(Awaits.connect(received,
                 "the server to receive the request"));
@@ -441,7 +446,7 @@ class InboundStreamWindowTest {
     @DisplayName("without a view of the stream, EarlyResponseEnd ends at once and decides the reset after the write")
     void earlyResponseEndWithoutAViewEndsAtOnce() throws Exception {
         HttpClientRequest request = open(HttpVersion.HTTP_1_1);
-        Awaits.connect(request.setChunked(true).sendHead(), "the request head to be sent");
+        Awaits.connect(request.setChunked(true).writeHead(), "the request head to be sent");
         HttpServerRequest serverRequest = Awaits.connect(received, "the server to receive the request");
         AtomicInteger endings = new AtomicInteger();
         CompletableFuture<Boolean> resetAfterWrite = new CompletableFuture<>();
@@ -560,13 +565,16 @@ class InboundStreamWindowTest {
         private static final int FLAG_ACK = 0x1;
         private static final int FLAG_END_HEADERS = 0x4;
 
+        @SuppressWarnings("java:S1068") // kept strongly referenced so the NetClient is not collected while the socket is open
+        private final NetClient netClient;
         private final NetSocket socket;
         private final Queue<byte[]> unacknowledged = new ConcurrentLinkedQueue<>();
         private final AtomicInteger pingsReceived = new AtomicInteger();
         /** Bytes received and not yet parsed into a whole frame; touched on the event loop only. */
         private Buffer pending = Buffer.buffer();
 
-        private PingHoldingClient(NetSocket socket) {
+        private PingHoldingClient(NetClient netClient, NetSocket socket) {
+            this.netClient = netClient;
             this.socket = socket;
             socket.handler(this::received);
             socket.exceptionHandler(cause -> {
@@ -576,9 +584,10 @@ class InboundStreamWindowTest {
 
         /** Connects, sends the preface, and opens stream 1 with a request head that leaves the body open. */
         static PingHoldingClient open(Vertx vertx, int port) throws Exception {
-            NetSocket socket = Awaits.connect(vertx.createNetClient().connect(port, LoopbackHost.ADDRESS),
+            NetClient netClient = vertx.createNetClient();
+            NetSocket socket = Awaits.connect(netClient.connect(port, LoopbackHost.ADDRESS),
                     "the PING-holding client to connect");
-            PingHoldingClient client = new PingHoldingClient(socket);
+            PingHoldingClient client = new PingHoldingClient(netClient, socket);
             Buffer head = Buffer.buffer(PREFACE)
                     .appendBuffer(frame(SETTINGS, 0, 0, new byte[0]))
                     .appendBuffer(frame(HEADERS, FLAG_END_HEADERS, 1, hpack(List.of(

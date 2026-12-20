@@ -55,7 +55,7 @@ import org.junit.jupiter.api.Test;
  * pins "plain HTTP is declared, never inferred".
  * <p>
  * <strong>Why an integration test rather than a {@code @QuarkusTest}.</strong> The gate is an
- * {@code @ApplicationScoped} {@code HttpServerOptionsCustomizer}, so two distinct things have to
+ * {@code @ApplicationScoped} {@code HttpServerConfigCustomizer}, so two distinct things have to
  * survive native-image generation for it to act at all: Arc has to still discover the bean, and
  * {@code VertxHttpRecorder.initializeMainHttpServer} has to still invoke the customizer loop before
  * its own {@code getKeyCertOptions()} guard. Neither is observable from a JVM-mode boot. Nothing

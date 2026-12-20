@@ -902,7 +902,7 @@ public final class TerminalDispatch {
                 // The one reset site for a relay that failed to start, failed after the hand-over, or
                 // lost its client: nothing reads the upstream body any more, so release the exchange
                 // instead of letting it drain or idle.
-                upstream.request().reset();
+                DispatchStage.resetUpstreamRequest(upstream.request());
                 if (endHandedOver.get()) {
                     // The relay had already handed its end to the one end rule — on HTTP/2 still waiting
                     // for request data to stop — so the client left an answer that was relayed whole.
@@ -1016,7 +1016,7 @@ public final class TerminalDispatch {
      * it: its exchange is reset on the event loop, like every other release of an upstream response.
      */
     private static void discardUnread(RoutingContext ctx, HttpClientResponse upstream) {
-        ctx.vertx().runOnContext(v -> upstream.request().reset());
+        ctx.vertx().runOnContext(v -> DispatchStage.resetUpstreamRequest(upstream.request()));
     }
 
     /**

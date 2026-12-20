@@ -17,6 +17,7 @@ package de.cuioss.sheriff.gateway.edge.admission;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
@@ -33,8 +34,10 @@ import io.netty.handler.codec.http2.DefaultHttp2HeadersDecoder;
 import io.netty.handler.codec.http2.Http2Error;
 import io.netty.handler.codec.http2.Http2Exception;
 import io.netty.handler.codec.http2.Http2FrameAdapter;
+import io.vertx.core.http.Http2ServerConfig;
 import io.vertx.core.http.Http2Settings;
-import io.vertx.core.http.HttpServerOptions;
+import io.vertx.core.http.HttpServerConfig;
+import io.vertx.core.net.ServerSSLOptions;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -56,23 +59,30 @@ class EdgeHardeningOptionsTest {
     private static final int IDLE_TIMEOUT_SECONDS = 60;
     private static final long DRAIN_TIMEOUT_MILLIS = 25_000L;
 
+    /** A listener whose HTTP/2 initial settings are the given ones; HTTP/1.x is left at the defaults. */
+    private static HttpServerConfig listenerWithSettings(Http2Settings settings) {
+        HttpServerConfig options = new HttpServerConfig();
+        options.setHttp2Config(new Http2ServerConfig().setInitialSettings(settings));
+        return options;
+    }
+
     @Test
     @DisplayName("clamps the plaintext listener framing to bounded header, line, and chunk sizes")
     void clampsPlaintextListenerFraming() {
         // Arrange
         EdgeHardeningOptions hardening = new EdgeHardeningOptions();
-        HttpServerOptions options = new HttpServerOptions();
+        HttpServerConfig options = new HttpServerConfig();
 
         // Act
         hardening.customizeHttpServer(options);
 
         // Assert — an over-long line, over-large header block, or over-large chunk is rejected by
         // the Vert.x codec before a request is ever admitted to the pipeline.
-        assertEquals(MAX_HEADER_SIZE_BYTES, options.getMaxHeaderSize(),
+        assertEquals(MAX_HEADER_SIZE_BYTES, options.getHttp1Config().getMaxHeaderSize(),
                 "The whole request header block is bounded to 16 KiB");
-        assertEquals(MAX_INITIAL_LINE_LENGTH_BYTES, options.getMaxInitialLineLength(),
+        assertEquals(MAX_INITIAL_LINE_LENGTH_BYTES, options.getHttp1Config().getMaxInitialLineLength(),
                 "The HTTP/1.x request line is bounded to 8 KiB");
-        assertEquals(MAX_CHUNK_SIZE_BYTES, options.getMaxChunkSize(),
+        assertEquals(MAX_CHUNK_SIZE_BYTES, options.getHttp1Config().getMaxChunkSize(),
                 "A single chunked-transfer chunk is bounded to 16 KiB");
     }
 
@@ -92,7 +102,7 @@ class EdgeHardeningOptionsTest {
     void reapsIdleConnection() {
         // Arrange
         EdgeHardeningOptions hardening = new EdgeHardeningOptions();
-        HttpServerOptions options = new HttpServerOptions();
+        HttpServerConfig options = new HttpServerConfig();
 
         // Act
         hardening.customizeHttpServer(options);
@@ -100,10 +110,8 @@ class EdgeHardeningOptionsTest {
         // Assert — a connection carrying no bytes for the window is closed. Any byte restarts the window,
         // so this frees idle connections only; the bound on open connections is the connection cap
         // quarkus.http.limits.max-connections (ShippedApplicationPropertiesTest, MainListenerConnectionCapTest).
-        assertEquals(IDLE_TIMEOUT_SECONDS, options.getIdleTimeout(),
+        assertEquals(Duration.ofSeconds(IDLE_TIMEOUT_SECONDS), options.getTcpConfig().getIdleTimeout(),
                 "A connection idle for 60 seconds is reaped");
-        assertEquals(TimeUnit.SECONDS, options.getIdleTimeoutUnit(),
-                "The idle-timeout unit is seconds");
     }
 
     @Test
@@ -111,22 +119,20 @@ class EdgeHardeningOptionsTest {
     void appliesSameBoundsToHttpsListener() {
         // Arrange
         EdgeHardeningOptions hardening = new EdgeHardeningOptions();
-        HttpServerOptions options = new HttpServerOptions();
+        HttpServerConfig options = new HttpServerConfig();
 
         // Act
-        hardening.customizeHttpsServer(options);
+        hardening.customizeHttpsServer(options, new ServerSSLOptions());
 
         // Assert — the customizer applies to every listener it reaches, TLS included.
-        assertEquals(MAX_HEADER_SIZE_BYTES, options.getMaxHeaderSize(),
+        assertEquals(MAX_HEADER_SIZE_BYTES, options.getHttp1Config().getMaxHeaderSize(),
                 "The TLS listener bounds the header block identically");
-        assertEquals(MAX_INITIAL_LINE_LENGTH_BYTES, options.getMaxInitialLineLength(),
+        assertEquals(MAX_INITIAL_LINE_LENGTH_BYTES, options.getHttp1Config().getMaxInitialLineLength(),
                 "The TLS listener bounds the request line identically");
-        assertEquals(MAX_CHUNK_SIZE_BYTES, options.getMaxChunkSize(),
+        assertEquals(MAX_CHUNK_SIZE_BYTES, options.getHttp1Config().getMaxChunkSize(),
                 "The TLS listener bounds the chunk size identically");
-        assertEquals(IDLE_TIMEOUT_SECONDS, options.getIdleTimeout(),
+        assertEquals(Duration.ofSeconds(IDLE_TIMEOUT_SECONDS), options.getTcpConfig().getIdleTimeout(),
                 "The TLS listener reaps idle connections identically");
-        assertEquals(TimeUnit.SECONDS, options.getIdleTimeoutUnit(),
-                "The TLS listener idle-timeout unit is seconds");
     }
 
     @Test
@@ -134,9 +140,9 @@ class EdgeHardeningOptionsTest {
     void appliesSameBoundsToDomainSocketListener() {
         // Arrange — a listener announcing the unbounded Http2Settings stream default and the transport's
         // 8 KiB header list, so every pinned and derived bound has something to change
-        HttpServerOptions domainSocket = new HttpServerOptions().setInitialSettings(new Http2Settings()
+        HttpServerConfig domainSocket = listenerWithSettings(new Http2Settings()
                 .setMaxConcurrentStreams(Http2Settings.DEFAULT_MAX_CONCURRENT_STREAMS));
-        HttpServerOptions plaintext = new HttpServerOptions().setInitialSettings(new Http2Settings()
+        HttpServerConfig plaintext = listenerWithSettings(new Http2Settings()
                 .setMaxConcurrentStreams(Http2Settings.DEFAULT_MAX_CONCURRENT_STREAMS));
         EdgeHardeningOptions hardening = new EdgeHardeningOptions();
 
@@ -145,34 +151,33 @@ class EdgeHardeningOptionsTest {
         hardening.customizeHttpServer(plaintext);
 
         // Assert — the anchors are the documented values, and each matches the plaintext listener's
-        Http2Settings settings = domainSocket.getInitialSettings();
+        Http2ServerConfig domainHttp2 = domainSocket.getHttp2Config();
+        Http2Settings settings = domainHttp2.getInitialSettings();
         assertAll("the domain-socket listener carries every transport bound",
                 () -> assertEquals(MAX_HEADER_SIZE_BYTES, settings.getMaxHeaderListSize(),
                         "the HTTP/2 header list is pinned at 16 KiB"),
                 () -> assertEquals(100L, settings.getMaxConcurrentStreams(),
                         "the concurrent streams are lowered to the bound of 100"),
-                () -> assertEquals(100 * settings.getInitialWindowSize(), domainSocket.getHttp2ConnectionWindowSize(),
+                () -> assertEquals(100 * settings.getInitialWindowSize(), domainHttp2.getConnectionWindowSize(),
                         "the connection window lets every admitted stream fill its own window"),
-                () -> assertEquals(200, domainSocket.getHttp2RstFloodMaxRstFramePerWindow(),
+                () -> assertEquals(200, domainHttp2.getRstFloodMaxRstFramePerWindow(),
                         "the Rapid-Reset guard is pinned at 200 resets"),
-                () -> assertEquals(30, domainSocket.getHttp2RstFloodWindowDuration(),
-                        "the Rapid-Reset window is pinned at 30"),
-                () -> assertEquals(TimeUnit.SECONDS, domainSocket.getHttp2RstFloodWindowDurationTimeUnit(),
-                        "the Rapid-Reset window is counted in seconds"),
-                () -> assertEquals(MAX_HEADER_SIZE_BYTES, domainSocket.getMaxHeaderSize(),
+                () -> assertEquals(Duration.ofSeconds(30), domainHttp2.getRstFloodWindowDuration(),
+                        "the Rapid-Reset window is pinned at 30 seconds"),
+                () -> assertEquals(MAX_HEADER_SIZE_BYTES, domainSocket.getHttp1Config().getMaxHeaderSize(),
                         "the HTTP/1.x header block is bounded to 16 KiB"),
-                () -> assertEquals(MAX_INITIAL_LINE_LENGTH_BYTES, domainSocket.getMaxInitialLineLength(),
+                () -> assertEquals(MAX_INITIAL_LINE_LENGTH_BYTES,
+                        domainSocket.getHttp1Config().getMaxInitialLineLength(),
                         "the HTTP/1.x request line is bounded to 8 KiB"),
-                () -> assertEquals(MAX_CHUNK_SIZE_BYTES, domainSocket.getMaxChunkSize(),
+                () -> assertEquals(MAX_CHUNK_SIZE_BYTES, domainSocket.getHttp1Config().getMaxChunkSize(),
                         "a chunked-transfer chunk is bounded to 16 KiB"),
-                () -> assertEquals(IDLE_TIMEOUT_SECONDS, domainSocket.getIdleTimeout(),
+                () -> assertEquals(Duration.ofSeconds(IDLE_TIMEOUT_SECONDS),
+                        domainSocket.getTcpConfig().getIdleTimeout(),
                         "a connection idle for 60 seconds is reaped"),
-                () -> assertEquals(TimeUnit.SECONDS, domainSocket.getIdleTimeoutUnit(),
-                        "the idle-timeout unit is seconds"),
-                () -> assertEquals(plaintext.getInitialSettings(), settings,
+                () -> assertEquals(plaintext.getHttp2Config().getInitialSettings(), settings,
                         "the announced HTTP/2 settings equal the plaintext listener's"),
-                () -> assertEquals(plaintext.getHttp2ConnectionWindowSize(),
-                        domainSocket.getHttp2ConnectionWindowSize(),
+                () -> assertEquals(plaintext.getHttp2Config().getConnectionWindowSize(),
+                        domainHttp2.getConnectionWindowSize(),
                         "the connection window equals the plaintext listener's"));
     }
 
@@ -278,7 +283,7 @@ class EdgeHardeningOptionsTest {
     void exposesReservedBodyCeilingDerivedFromHeaderBound() {
         // Arrange
         EdgeHardeningOptions hardening = new EdgeHardeningOptions();
-        HttpServerOptions options = new HttpServerOptions();
+        HttpServerConfig options = new HttpServerConfig();
         hardening.customizeHttpServer(options);
 
         // Act
@@ -286,7 +291,7 @@ class EdgeHardeningOptionsTest {
 
         // Assert — the ceiling is DERIVED from the header-block bound rather than restated as its own
         // literal, so the gateway's single 16 KiB inbound-unit bound cannot drift into two constants.
-        assertEquals(options.getMaxHeaderSize(), reservedBodyMax,
+        assertEquals(options.getHttp1Config().getMaxHeaderSize(), reservedBodyMax,
                 "The reserved-body ceiling is derived from the 16 KiB header-block bound, not a second literal");
         assertTrue(reservedBodyMax > 0L, "The reserved-body ceiling must be a positive bound");
     }
@@ -405,68 +410,73 @@ class EdgeHardeningOptionsTest {
         /** 100 concurrent streams of the default 65,535-byte stream window each. */
         private static final int BOUNDED_CONNECTION_WINDOW_BYTES = 6_553_500;
 
-        private static HttpServerOptions listenerAnnouncing(long maxConcurrentStreams) {
-            return new HttpServerOptions()
-                    .setInitialSettings(new Http2Settings().setMaxConcurrentStreams(maxConcurrentStreams));
+        private static HttpServerConfig listenerAnnouncing(long maxConcurrentStreams) {
+            return listenerWithSettings(new Http2Settings().setMaxConcurrentStreams(maxConcurrentStreams));
         }
 
         /**
          * Listeners announcing a stream limit at or below the bound, each with the limit it must keep:
-         * two explicit values and a listener left at the Vert.x defaults of 100 streams of 65,535 bytes.
+         * two explicit values and the default 65,535-byte stream window.
          */
         static Stream<Arguments> listenersAtOrBelowTheBound() {
             return Stream.of(
                     Arguments.of(Named.of("7 streams", listenerAnnouncing(7L)), 7L),
+                    Arguments.of(Named.of("50 streams", listenerAnnouncing(50L)), 50L),
                     Arguments.of(Named.of("100 streams", listenerAnnouncing(MAX_CONCURRENT_STREAMS)),
-                            MAX_CONCURRENT_STREAMS),
-                    Arguments.of(Named.of("the Vert.x default listener", new HttpServerOptions()),
-                            new HttpServerOptions().getInitialSettings().getMaxConcurrentStreams()));
+                            MAX_CONCURRENT_STREAMS));
         }
 
         @ParameterizedTest(name = "{0} streams")
         @ValueSource(longs = {Http2Settings.DEFAULT_MAX_CONCURRENT_STREAMS, 250L})
         @DisplayName("lowers an unbounded or larger listener to 100 streams and a 6,553,500-byte connection window")
         void lowersAnUnboundedOrLargerValueToTheBound(long maxConcurrentStreams) {
-            HttpServerOptions options = listenerAnnouncing(maxConcurrentStreams);
+            HttpServerConfig options = listenerAnnouncing(maxConcurrentStreams);
 
             new EdgeHardeningOptions().customizeHttpServer(options);
 
             assertAll("a listener announcing " + maxConcurrentStreams + " streams",
-                    () -> assertEquals(MAX_CONCURRENT_STREAMS, options.getInitialSettings().getMaxConcurrentStreams(),
+                    () -> assertEquals(MAX_CONCURRENT_STREAMS,
+                            options.getHttp2Config().getInitialSettings().getMaxConcurrentStreams(),
                             "An unbounded or larger announced value is lowered to 100 concurrent streams"),
-                    () -> assertEquals(BOUNDED_CONNECTION_WINDOW_BYTES, options.getHttp2ConnectionWindowSize(),
+                    () -> assertEquals(BOUNDED_CONNECTION_WINDOW_BYTES,
+                            options.getHttp2Config().getConnectionWindowSize(),
                             "The connection window is derived from the bounded 100 streams x 65,535 bytes"));
         }
 
         @ParameterizedTest(name = "{0}")
         @MethodSource("listenersAtOrBelowTheBound")
         @DisplayName("keeps a listener's stream limit at or below 100, and the connection window follows it")
-        void keepsAValueAtOrBelowTheBound(HttpServerOptions options, long keptStreams) {
+        void keepsAValueAtOrBelowTheBound(HttpServerConfig options, long keptStreams) {
             new EdgeHardeningOptions().customizeHttpServer(options);
 
             assertAll("a listener keeping " + keptStreams + " streams",
-                    () -> assertEquals(keptStreams, options.getInitialSettings().getMaxConcurrentStreams(),
+                    () -> assertEquals(keptStreams,
+                            options.getHttp2Config().getInitialSettings().getMaxConcurrentStreams(),
                             "A value at or below the bound is kept"),
-                    () -> assertEquals(keptStreams * 65_535, options.getHttp2ConnectionWindowSize(),
+                    () -> assertEquals(keptStreams * 65_535,
+                            options.getHttp2Config().getConnectionWindowSize(),
                             "The connection window is the kept stream count x 65,535 bytes"));
         }
 
         @Test
         @DisplayName("bounds the TLS listener's streams and window exactly as the plaintext listener's")
         void boundsTheTlsListenerIdentically() {
-            HttpServerOptions unbounded = listenerAnnouncing(Http2Settings.DEFAULT_MAX_CONCURRENT_STREAMS);
-            HttpServerOptions vertxDefault = new HttpServerOptions();
+            HttpServerConfig unbounded = listenerAnnouncing(Http2Settings.DEFAULT_MAX_CONCURRENT_STREAMS);
+            HttpServerConfig atBound = listenerAnnouncing(MAX_CONCURRENT_STREAMS);
 
-            new EdgeHardeningOptions().customizeHttpsServer(unbounded);
-            new EdgeHardeningOptions().customizeHttpsServer(vertxDefault);
+            new EdgeHardeningOptions().customizeHttpsServer(unbounded, new ServerSSLOptions());
+            new EdgeHardeningOptions().customizeHttpsServer(atBound, new ServerSSLOptions());
 
-            assertAll("an unbounded and a default TLS listener",
-                    () -> assertEquals(MAX_CONCURRENT_STREAMS, unbounded.getInitialSettings().getMaxConcurrentStreams(),
+            assertAll("an unbounded and a 100-stream TLS listener",
+                    () -> assertEquals(MAX_CONCURRENT_STREAMS,
+                            unbounded.getHttp2Config().getInitialSettings().getMaxConcurrentStreams(),
                             "The TLS listener is lowered to 100 concurrent streams identically"),
-                    () -> assertEquals(BOUNDED_CONNECTION_WINDOW_BYTES, unbounded.getHttp2ConnectionWindowSize(),
+                    () -> assertEquals(BOUNDED_CONNECTION_WINDOW_BYTES,
+                            unbounded.getHttp2Config().getConnectionWindowSize(),
                             "The TLS listener sizes its connection window identically"),
-                    () -> assertEquals(BOUNDED_CONNECTION_WINDOW_BYTES, vertxDefault.getHttp2ConnectionWindowSize(),
-                            "A TLS listener left at the Vert.x defaults sizes its window to every stream's window"));
+                    () -> assertEquals(BOUNDED_CONNECTION_WINDOW_BYTES,
+                            atBound.getHttp2Config().getConnectionWindowSize(),
+                            "A TLS listener at the bound sizes its window to every stream's window"));
         }
     }
 
@@ -486,20 +496,20 @@ class EdgeHardeningOptionsTest {
         /** The transport's own default announce, restated so a change to it is noticed here. */
         private static final long TRANSPORT_DEFAULT_HEADER_LIST_SIZE = 8_192L;
 
-        private static HttpServerOptions listenerAnnouncing(long maxHeaderListSize) {
-            return new HttpServerOptions()
-                    .setInitialSettings(new Http2Settings().setMaxHeaderListSize(maxHeaderListSize));
+        private static HttpServerConfig listenerAnnouncing(long maxHeaderListSize) {
+            return listenerWithSettings(new Http2Settings().setMaxHeaderListSize(maxHeaderListSize));
         }
 
         @ParameterizedTest(name = "{0} bytes")
         @ValueSource(longs = {UNBOUNDED_HEADER_LIST_SIZE, 32_768L, MAX_HEADER_SIZE_BYTES + 1L})
         @DisplayName("lowers an unbounded or larger announced header list to the 16 KiB header-block bound")
         void lowersAnUnboundedOrLargerValueToTheBound(long maxHeaderListSize) {
-            HttpServerOptions options = listenerAnnouncing(maxHeaderListSize);
+            HttpServerConfig options = listenerAnnouncing(maxHeaderListSize);
 
             new EdgeHardeningOptions().customizeHttpServer(options);
 
-            assertEquals(MAX_HEADER_SIZE_BYTES, options.getInitialSettings().getMaxHeaderListSize(),
+            assertEquals(MAX_HEADER_SIZE_BYTES,
+                    options.getHttp2Config().getInitialSettings().getMaxHeaderListSize(),
                     "A header list of " + maxHeaderListSize + " bytes is lowered to the 16 KiB bound");
         }
 
@@ -508,46 +518,51 @@ class EdgeHardeningOptionsTest {
                 MAX_HEADER_SIZE_BYTES})
         @DisplayName("announces exactly 16 KiB on a listener announcing that bound or less")
         void pinsAValueAtOrBelowTheBound(long maxHeaderListSize) {
-            HttpServerOptions options = listenerAnnouncing(maxHeaderListSize);
+            HttpServerConfig options = listenerAnnouncing(maxHeaderListSize);
 
             new EdgeHardeningOptions().customizeHttpServer(options);
 
-            assertEquals(MAX_HEADER_SIZE_BYTES, options.getInitialSettings().getMaxHeaderListSize(),
+            assertEquals(MAX_HEADER_SIZE_BYTES,
+                    options.getHttp2Config().getInitialSettings().getMaxHeaderListSize(),
                     "A header list of " + maxHeaderListSize + " bytes is set to the documented 16 KiB bound");
         }
 
         @Test
         @DisplayName("announces 16 KiB, not the 8 KiB transport default, on a listener left at the Vert.x defaults")
         void pinsTheVertxDefaultListener() {
-            HttpServerOptions options = new HttpServerOptions();
+            HttpServerConfig options = new HttpServerConfig();
 
             new EdgeHardeningOptions().customizeHttpServer(options);
 
             assertAll("a listener left at the Vert.x defaults",
                     () -> assertEquals(TRANSPORT_DEFAULT_HEADER_LIST_SIZE,
-                            new HttpServerOptions().getInitialSettings().getMaxHeaderListSize(),
+                            new Http2Settings().getMaxHeaderListSize(),
                             "precondition: the transport default announce is 8 KiB"),
-                    () -> assertEquals(MAX_HEADER_SIZE_BYTES, options.getInitialSettings().getMaxHeaderListSize(),
+                    () -> assertEquals(MAX_HEADER_SIZE_BYTES,
+                            options.getHttp2Config().getInitialSettings().getMaxHeaderListSize(),
                             "The default listener announces the documented 16 KiB bound"));
         }
 
         @Test
         @DisplayName("announces 16 KiB on the TLS listener exactly as on the plaintext listener")
         void pinsTheTlsListenerIdentically() {
-            HttpServerOptions unbounded = listenerAnnouncing(UNBOUNDED_HEADER_LIST_SIZE);
-            HttpServerOptions lower = listenerAnnouncing(4_096L);
-            HttpServerOptions vertxDefault = new HttpServerOptions();
+            HttpServerConfig unbounded = listenerAnnouncing(UNBOUNDED_HEADER_LIST_SIZE);
+            HttpServerConfig lower = listenerAnnouncing(4_096L);
+            HttpServerConfig vertxDefault = new HttpServerConfig();
 
-            new EdgeHardeningOptions().customizeHttpsServer(unbounded);
-            new EdgeHardeningOptions().customizeHttpsServer(lower);
-            new EdgeHardeningOptions().customizeHttpsServer(vertxDefault);
+            new EdgeHardeningOptions().customizeHttpsServer(unbounded, new ServerSSLOptions());
+            new EdgeHardeningOptions().customizeHttpsServer(lower, new ServerSSLOptions());
+            new EdgeHardeningOptions().customizeHttpsServer(vertxDefault, new ServerSSLOptions());
 
             assertAll("an unbounded, a lower and a default TLS listener",
-                    () -> assertEquals(MAX_HEADER_SIZE_BYTES, unbounded.getInitialSettings().getMaxHeaderListSize(),
+                    () -> assertEquals(MAX_HEADER_SIZE_BYTES,
+                            unbounded.getHttp2Config().getInitialSettings().getMaxHeaderListSize(),
                             "The TLS listener lowers an unbounded announce to 16 KiB"),
-                    () -> assertEquals(MAX_HEADER_SIZE_BYTES, lower.getInitialSettings().getMaxHeaderListSize(),
+                    () -> assertEquals(MAX_HEADER_SIZE_BYTES,
+                            lower.getHttp2Config().getInitialSettings().getMaxHeaderListSize(),
                             "The TLS listener raises a lower announce to 16 KiB"),
-                    () -> assertEquals(MAX_HEADER_SIZE_BYTES, vertxDefault.getInitialSettings().getMaxHeaderListSize(),
+                    () -> assertEquals(MAX_HEADER_SIZE_BYTES,
+                            vertxDefault.getHttp2Config().getInitialSettings().getMaxHeaderListSize(),
                             "The TLS listener left at the Vert.x defaults announces 16 KiB"));
         }
     }
@@ -622,9 +637,9 @@ class EdgeHardeningOptionsTest {
          * reader the listener's HTTP/2 codec builds for the settings this customizer announces.
          */
         private void readHeaderBlockOf(int compressedBytes) throws Http2Exception {
-            HttpServerOptions options = new HttpServerOptions();
+            HttpServerConfig options = new HttpServerConfig();
             new EdgeHardeningOptions().customizeHttpServer(options);
-            Http2Settings announced = options.getInitialSettings();
+            Http2Settings announced = options.getHttp2Config().getInitialSettings();
             byte[] block = literalHeaderBlockOf(compressedBytes);
             int firstFragment = announced.getMaxFrameSize();
             assertTrue(block.length > firstFragment, "precondition: the block needs a CONTINUATION frame");
@@ -696,63 +711,61 @@ class EdgeHardeningOptionsTest {
         @Test
         @DisplayName("pins 200 client resets per 30-second window on the plaintext and the TLS listener")
         void pinsTheGuardOnEveryListener() {
-            HttpServerOptions plaintext = new HttpServerOptions();
-            HttpServerOptions tls = new HttpServerOptions();
+            HttpServerConfig plaintext = new HttpServerConfig();
+            HttpServerConfig tls = new HttpServerConfig();
 
             new EdgeHardeningOptions().customizeHttpServer(plaintext);
-            new EdgeHardeningOptions().customizeHttpsServer(tls);
+            new EdgeHardeningOptions().customizeHttpsServer(tls, new ServerSSLOptions());
 
             assertAll("the pinned Rapid-Reset guard",
-                    () -> assertEquals(MAX_RST_FRAMES_PER_WINDOW, plaintext.getHttp2RstFloodMaxRstFramePerWindow(),
+                    () -> assertEquals(MAX_RST_FRAMES_PER_WINDOW,
+                            plaintext.getHttp2Config().getRstFloodMaxRstFramePerWindow(),
                             "The plaintext listener allows at most 200 client resets per window"),
-                    () -> assertEquals(WINDOW_SECONDS, plaintext.getHttp2RstFloodWindowDuration(),
-                            "The plaintext listener counts resets over a 30-unit window"),
-                    () -> assertEquals(TimeUnit.SECONDS, plaintext.getHttp2RstFloodWindowDurationTimeUnit(),
-                            "The plaintext listener's window unit is seconds"),
-                    () -> assertEquals(MAX_RST_FRAMES_PER_WINDOW, tls.getHttp2RstFloodMaxRstFramePerWindow(),
+                    () -> assertEquals(Duration.ofSeconds(WINDOW_SECONDS),
+                            plaintext.getHttp2Config().getRstFloodWindowDuration(),
+                            "The plaintext listener counts resets over a 30-second window"),
+                    () -> assertEquals(MAX_RST_FRAMES_PER_WINDOW,
+                            tls.getHttp2Config().getRstFloodMaxRstFramePerWindow(),
                             "The TLS listener allows at most 200 client resets per window"),
-                    () -> assertEquals(WINDOW_SECONDS, tls.getHttp2RstFloodWindowDuration(),
-                            "The TLS listener counts resets over a 30-unit window"),
-                    () -> assertEquals(TimeUnit.SECONDS, tls.getHttp2RstFloodWindowDurationTimeUnit(),
-                            "The TLS listener's window unit is seconds"));
+                    () -> assertEquals(Duration.ofSeconds(WINDOW_SECONDS),
+                            tls.getHttp2Config().getRstFloodWindowDuration(),
+                            "The TLS listener counts resets over a 30-second window"));
         }
 
         @Test
         @DisplayName("keeps the guard at the transport's own default rather than a raised limit (ADR-0066)")
         void pinsTheTransportDefault() {
-            HttpServerOptions options = new HttpServerOptions();
+            HttpServerConfig options = new HttpServerConfig();
 
             new EdgeHardeningOptions().customizeHttpServer(options);
 
+            Http2ServerConfig transportDefault = new Http2ServerConfig();
             assertAll("the guard equals the transport default",
-                    () -> assertEquals(HttpServerOptions.DEFAULT_HTTP2_RST_FLOOD_MAX_RST_FRAME_PER_WINDOW,
-                            options.getHttp2RstFloodMaxRstFramePerWindow(),
+                    () -> assertEquals(transportDefault.getRstFloodMaxRstFramePerWindow(),
+                            options.getHttp2Config().getRstFloodMaxRstFramePerWindow(),
                             "The reset count is the transport's own default"),
-                    () -> assertEquals(HttpServerOptions.DEFAULT_HTTP2_RST_FLOOD_WINDOW_DURATION,
-                            options.getHttp2RstFloodWindowDuration(),
-                            "The window length is the transport's own default"),
-                    () -> assertEquals(HttpServerOptions.DEFAULT_HTTP2_RST_FLOOD_WINDOW_DURATION_TIME_UNIT,
-                            options.getHttp2RstFloodWindowDurationTimeUnit(),
-                            "The window unit is the transport's own default"));
+                    () -> assertEquals(transportDefault.getRstFloodWindowDuration(),
+                            options.getHttp2Config().getRstFloodWindowDuration(),
+                            "The window length is the transport's own default"));
         }
 
         @Test
         @DisplayName("lowers a listener configured with a raised reset limit and a longer window back to the pin")
         void overridesARaisedListenerConfiguration() {
-            HttpServerOptions raised = new HttpServerOptions()
-                    .setHttp2RstFloodMaxRstFramePerWindow(10_000)
-                    .setHttp2RstFloodWindowDuration(5)
-                    .setHttp2RstFloodWindowDurationTimeUnit(TimeUnit.MINUTES);
+            HttpServerConfig raised = listenerWithSettings(new Http2Settings());
+            raised.getHttp2Config()
+                    .setRstFloodMaxRstFramePerWindow(10_000)
+                    .setRstFloodWindowDuration(Duration.ofMinutes(5));
 
             new EdgeHardeningOptions().customizeHttpServer(raised);
 
             assertAll("a raised listener configuration is pinned back",
-                    () -> assertEquals(MAX_RST_FRAMES_PER_WINDOW, raised.getHttp2RstFloodMaxRstFramePerWindow(),
+                    () -> assertEquals(MAX_RST_FRAMES_PER_WINDOW,
+                            raised.getHttp2Config().getRstFloodMaxRstFramePerWindow(),
                             "A raised reset limit is pinned back to 200"),
-                    () -> assertEquals(WINDOW_SECONDS, raised.getHttp2RstFloodWindowDuration(),
-                            "A changed window length is pinned back to 30"),
-                    () -> assertEquals(TimeUnit.SECONDS, raised.getHttp2RstFloodWindowDurationTimeUnit(),
-                            "A changed window unit is pinned back to seconds"));
+                    () -> assertEquals(Duration.ofSeconds(WINDOW_SECONDS),
+                            raised.getHttp2Config().getRstFloodWindowDuration(),
+                            "A changed window length is pinned back to 30 seconds"));
         }
     }
 
@@ -767,38 +780,37 @@ class EdgeHardeningOptionsTest {
         @Test
         @DisplayName("follows the stream settings the listener actually announces")
         void followsTheListenersOwnStreamSettings() {
-            HttpServerOptions options = new HttpServerOptions()
-                    .setInitialSettings(new Http2Settings().setMaxConcurrentStreams(7).setInitialWindowSize(1_000));
+            HttpServerConfig options = listenerWithSettings(
+                    new Http2Settings().setMaxConcurrentStreams(7).setInitialWindowSize(1_000));
 
             new EdgeHardeningOptions().customizeHttpServer(options);
 
-            assertEquals(7_000, options.getHttp2ConnectionWindowSize(),
+            assertEquals(7_000, options.getHttp2Config().getConnectionWindowSize(),
                     "7 concurrent streams of 1,000 bytes each need a 7,000-byte connection window");
         }
 
         @Test
         @DisplayName("caps the window at 2^31-1 when 100 stream windows would exceed it")
         void capsTheWindowWhenEveryStreamsWindowExceedsTheMaximum() {
-            HttpServerOptions options = new HttpServerOptions()
-                    .setInitialSettings(new Http2Settings()
-                            .setMaxConcurrentStreams(100L)
-                            .setInitialWindowSize(Integer.MAX_VALUE));
+            HttpServerConfig options = listenerWithSettings(new Http2Settings()
+                    .setMaxConcurrentStreams(100L)
+                    .setInitialWindowSize(Integer.MAX_VALUE));
 
             new EdgeHardeningOptions().customizeHttpServer(options);
 
-            assertEquals(Integer.MAX_VALUE, options.getHttp2ConnectionWindowSize(),
+            assertEquals(Integer.MAX_VALUE, options.getHttp2Config().getConnectionWindowSize(),
                     "RFC 9113 section 6.9.1 bounds a flow-control window at 2^31-1");
         }
 
         @Test
         @DisplayName("never sizes the window below one stream window")
         void neverSizesTheWindowBelowOneStreamWindow() {
-            HttpServerOptions options = new HttpServerOptions()
-                    .setInitialSettings(new Http2Settings().setMaxConcurrentStreams(0).setInitialWindowSize(1_000));
+            HttpServerConfig options = listenerWithSettings(
+                    new Http2Settings().setMaxConcurrentStreams(0).setInitialWindowSize(1_000));
 
             new EdgeHardeningOptions().customizeHttpServer(options);
 
-            assertEquals(1_000, options.getHttp2ConnectionWindowSize(),
+            assertEquals(1_000, options.getHttp2Config().getConnectionWindowSize(),
                     "A listener admitting no concurrent stream still keeps one stream window for the connection");
         }
     }

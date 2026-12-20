@@ -69,12 +69,14 @@ import io.vertx.core.MultiMap;
 import io.vertx.core.Promise;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
+import io.vertx.core.http.Http2Settings;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpClientOptions;
 import io.vertx.core.http.HttpClientRequest;
 import io.vertx.core.http.HttpClientResponse;
 import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerOptions;
+import io.vertx.core.http.HttpServerConfig;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.HttpServerResponse;
 import io.vertx.core.http.HttpVersion;
@@ -504,7 +506,7 @@ class GrpcDispatchStageTest {
      * {@value #NEVER_ANSWERS} reads its request stream to its end and is never answered; a call to
      * {@value #STOPS_READING} reads nothing of its request stream for {@value #UPSTREAM_STALL_MILLIS} ms after its
      * head arrived, so a client sending more than the HTTP/2 window meets backpressure, and is never answered; a
-     * call to {@value #SLOW_READER} is read all the time, but only two DATA frames every {@value #SLOW_READ_MILLIS}
+     * call to {@value #SLOW_READER} is read all the time, but only one DATA frame every {@value #SLOW_READ_MILLIS}
      * ms, so a client sending faster meets brief backpressure again and again, and is never answered.
      * Every answered call
      * ends with a {@code grpc-status: 0} trailer. The stub reassembles the request stream into its gRPC messages and
@@ -548,7 +550,7 @@ class GrpcDispatchStageTest {
          */
         private static final long UPSTREAM_STALL_THRESHOLD_MILLIS = 500L;
         /**
-         * How often the {@value #SLOW_READER} upstream reads: it takes two DATA frames — one large message — every
+         * How often the {@value #SLOW_READER} upstream reads: it takes one DATA frame every
          * this many milliseconds, a rate the outpacing client's {@value #OUTPACING_GAP_MILLIS} ms gap exceeds.
          */
         private static final long SLOW_READ_MILLIS = 40L;
@@ -606,8 +608,14 @@ class GrpcDispatchStageTest {
          * the 64 KiB HTTP/2 flow-control window the stub upstream grants and, not reading, never returns.
          */
         private static final int LARGE_MESSAGE_CHARS = 16 * 1024;
-        /** How many large messages the backpressure case sends: twice the stub upstream's window and more. */
-        private static final int LARGE_MESSAGES = 8;
+        /**
+         * How many large messages the backpressure case sends: more than the stub upstream's flow-control window
+         * plus Vert.x 5's 16-message outbound-queue high-water mark, so the forwarding pipe pauses the request
+         * stream before the deadline.
+         */
+        private static final int LARGE_MESSAGES = 24;
+        /** Gap between the backpressure case's messages: short enough to fill the outbound queue before the deadline. */
+        private static final long LARGE_MESSAGE_GAP_MILLIS = 10L;
         /** The request-body cap of every case but the cap case: far above anything a case sends. */
         private static final long ROOMY_CAP_BYTES = 1024L * 1024L;
         /**
@@ -642,12 +650,12 @@ class GrpcDispatchStageTest {
         @BeforeEach
         void setUp() throws Exception {
             vertx = Vertx.vertx();
-            upstreamServer = Awaits.connect(vertx.createHttpServer(new HttpServerOptions())
+            upstreamServer = Awaits.connect(vertx.createHttpServer(singleWindowServerConfig())
                     .requestHandler(this::handleUpstreamCall)
                     .listen(0, LoopbackHost.ADDRESS), "the stub gRPC upstream to start listening");
             Router front = Router.router(vertx);
             front.route().handler(this::relayThroughTheGrpcPath);
-            frontServer = Awaits.connect(vertx.createHttpServer(new HttpServerOptions())
+            frontServer = Awaits.connect(vertx.createHttpServer(singleWindowServerConfig())
                     .requestHandler(front)
                     .listen(0, LoopbackHost.ADDRESS), "the front gRPC server to start listening");
             forcedH2 = vertx.createHttpClient(priorKnowledgeH2());
@@ -661,6 +669,16 @@ class GrpcDispatchStageTest {
             Awaits.teardown(frontServer.close(), "the front gRPC server to close");
             Awaits.teardown(upstreamServer.close(), "the stub gRPC upstream to close");
             Awaits.teardown(vertx.close(), "Vert.x to close");
+        }
+
+        /**
+         * A server announcing the transport's 100-stream, 65,535-byte single-stream window, as Vert.x 4's
+         * defaults did and Quarkus configures for the gateway's HTTP/2 stream window.
+         */
+        private static HttpServerConfig singleWindowServerConfig() {
+            HttpServerConfig config = new HttpServerConfig(new HttpServerOptions());
+            config.getHttp2Config().setInitialSettings(new Http2Settings().setMaxConcurrentStreams(100));
+            return config;
         }
 
         private static HttpClientOptions priorKnowledgeH2() {
@@ -707,7 +725,7 @@ class GrpcDispatchStageTest {
         /**
          * Starts the stub's periodic task for a call: a call to {@value #TICKING} sends a frame every
          * {@value #TICK_MILLIS} ms; a call to {@value #SLOW_READER} is read continuously but slowly — paused, and
-         * two DATA frames fetched every {@value #SLOW_READ_MILLIS} ms, so HTTP/2 flow-control credit flows back
+         * one DATA frame fetched every {@value #SLOW_READ_MILLIS} ms, so HTTP/2 flow-control credit flows back
          * all the time, only slower than an outpacing client spends it.
          *
          * @return the periodic timer's id, or {@code -1} for a call that has none
@@ -718,7 +736,7 @@ class GrpcDispatchStageTest {
             }
             if (SLOW_READER.equals(request.path())) {
                 request.pause();
-                return vertx.setPeriodic(SLOW_READ_MILLIS, fired -> request.fetch(2));
+                return vertx.setPeriodic(SLOW_READ_MILLIS, fired -> request.fetch(1));
             }
             return -1L;
         }
@@ -1148,7 +1166,7 @@ class GrpcDispatchStageTest {
                 CompletableFuture<HttpClientResponse> answered = CompletableFuture.supplyAsync(
                         () -> stage.dispatch(route, HttpMethod.POST, STOPS_READING, Map.of(), large, -1L));
                 for (int message = 1; message < LARGE_MESSAGES; message++) {
-                    Awaits.connect(pause(STEADY_GAP_MILLIS), "the gap before the next message");
+                    Awaits.connect(pause(LARGE_MESSAGE_GAP_MILLIS), "the gap before the next message");
                     large.push(largePayload);
                 }
                 heldBack.add(large.heldBack());
@@ -1194,7 +1212,7 @@ class GrpcDispatchStageTest {
         /**
          * The flow-control attack the stall threshold exists for: a client that sends large messages faster than a
          * healthy upstream reads them, and never ends its request stream. The {@value #SLOW_READER} upstream reads
-         * all the time, two DATA frames every {@value #SLOW_READ_MILLIS} ms; the client sends a large message every
+         * all the time, one DATA frame every {@value #SLOW_READ_MILLIS} ms; the client sends a large message every
          * {@value #OUTPACING_GAP_MILLIS} ms. HTTP/2 flow control therefore keeps pausing the request stream — it is
          * paused whenever the deadline passes — but each pause lasts only until the upstream's next reads return
          * window, far below the {@value #UPSTREAM_STALL_THRESHOLD_MILLIS} ms stall threshold. The call is the

@@ -31,8 +31,8 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 /**
  * Asserts the {@link GatewayJson} corpora against the bean the running application injects, so the
- * byte-level contract holds for the mapper Quarkus configures — with every module and customizer the
- * platform registers on it — and not only for a mapper a unit test builds itself.
+ * byte-level contract holds for the platform mapper bean — configured by the application's producer,
+ * not only for a mapper a unit test builds itself.
  * <p>
  * The corpora are those of {@code GatewayJsonTest}; they are referenced, not copied, so the two
  * tests cannot drift apart.

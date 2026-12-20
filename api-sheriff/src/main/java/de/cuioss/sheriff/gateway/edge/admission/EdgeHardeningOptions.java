@@ -15,19 +15,22 @@
  */
 package de.cuioss.sheriff.gateway.edge.admission;
 
-import java.util.concurrent.TimeUnit;
+import java.time.Duration;
 
 import de.cuioss.sheriff.gateway.config.model.EdgeHardeningConfig;
-import io.quarkus.vertx.http.HttpServerOptionsCustomizer;
+import io.quarkus.vertx.http.HttpServerConfigCustomizer;
+import io.vertx.core.http.Http1ServerConfig;
+import io.vertx.core.http.Http2ServerConfig;
 import io.vertx.core.http.Http2Settings;
-import io.vertx.core.http.HttpServerOptions;
+import io.vertx.core.http.HttpServerConfig;
+import io.vertx.core.net.ServerSSLOptions;
 
 /**
  * Edge hardening for the public data-plane HTTP server. It is BOTH the carrier of the
- * gateway's inbound-transport bounds AND the {@link HttpServerOptionsCustomizer} SPI bean that
+ * gateway's inbound-transport bounds AND the {@link HttpServerConfigCustomizer} SPI bean that
  * applies them to the listeners that customizer reaches: the main plain-HTTP listener, the main
  * HTTPS listener and the main domain-socket listener, through the three callbacks Quarkus invokes for
- * them. The management interface is built without consulting any {@link HttpServerOptionsCustomizer},
+ * them. The management interface is built without consulting any {@link HttpServerConfigCustomizer},
  * so none of the bounds below reaches it. It is bounded through the
  * {@code quarkus.management.limits.*} family in the shipped {@code application.properties} instead, as
  * far as Quarkus applies that family there: its HTTP/1.x header block at the same 16 KiB, its request
@@ -143,7 +146,7 @@ import io.vertx.core.http.HttpServerOptions;
  * @author API Sheriff Team
  * @since 1.0
  */
-public class EdgeHardeningOptions implements HttpServerOptionsCustomizer {
+public class EdgeHardeningOptions implements HttpServerConfigCustomizer {
 
     /**
      * Maximum size of the whole HTTP/1.x request header block in bytes, 16 KiB. The HTTP/2 header list
@@ -306,35 +309,43 @@ public class EdgeHardeningOptions implements HttpServerOptionsCustomizer {
     }
 
     @Override
-    public void customizeHttpServer(HttpServerOptions options) {
+    public void customizeHttpServer(HttpServerConfig options) {
         apply(options);
     }
 
     @Override
-    public void customizeHttpsServer(HttpServerOptions options) {
+    public void customizeHttpsServer(HttpServerConfig options, ServerSSLOptions sslOptions) {
         apply(options);
     }
 
     @Override
-    public void customizeDomainSocketServer(HttpServerOptions options) {
+    public void customizeDomainSocketServer(HttpServerConfig options) {
         apply(options);
     }
 
-    private static void apply(HttpServerOptions options) {
-        Http2Settings settings = options.getInitialSettings();
+    private static void apply(HttpServerConfig options) {
+        Http1ServerConfig http1 = options.getHttp1Config();
+        if (http1 == null) {
+            http1 = new Http1ServerConfig();
+            options.setHttp1Config(http1);
+        }
+        http1.setMaxHeaderSize(MAX_HEADER_SIZE_BYTES)
+                .setMaxInitialLineLength(MAX_INITIAL_LINE_LENGTH_BYTES)
+                .setMaxChunkSize(MAX_CHUNK_SIZE_BYTES);
+        Http2ServerConfig http2 = options.getHttp2Config();
+        if (http2 == null) {
+            http2 = new Http2ServerConfig();
+            options.setHttp2Config(http2);
+        }
+        Http2Settings settings = http2.getInitialSettings();
         boundConcurrentStreams(settings);
         // Set unconditionally: a lower announce, the transport default of 8 KiB included, is raised too.
         settings.setMaxHeaderListSize(MAX_HEADER_LIST_SIZE_BYTES);
-        options.setMaxHeaderSize(MAX_HEADER_SIZE_BYTES)
-                .setMaxInitialLineLength(MAX_INITIAL_LINE_LENGTH_BYTES)
-                .setMaxChunkSize(MAX_CHUNK_SIZE_BYTES)
-                .setIdleTimeout(IDLE_TIMEOUT_SECONDS)
-                .setIdleTimeoutUnit(TimeUnit.SECONDS)
-                .setInitialSettings(settings)
-                .setHttp2ConnectionWindowSize(connectionWindowSize(settings))
-                .setHttp2RstFloodMaxRstFramePerWindow(RST_FLOOD_MAX_RST_FRAMES_PER_WINDOW)
-                .setHttp2RstFloodWindowDuration(RST_FLOOD_WINDOW_SECONDS)
-                .setHttp2RstFloodWindowDurationTimeUnit(TimeUnit.SECONDS);
+        http2.setInitialSettings(settings)
+                .setConnectionWindowSize(connectionWindowSize(settings))
+                .setRstFloodMaxRstFramePerWindow(RST_FLOOD_MAX_RST_FRAMES_PER_WINDOW)
+                .setRstFloodWindowDuration(Duration.ofSeconds(RST_FLOOD_WINDOW_SECONDS));
+        options.setIdleTimeout(Duration.ofSeconds(IDLE_TIMEOUT_SECONDS));
     }
 
     /**

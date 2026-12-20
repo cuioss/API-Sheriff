@@ -102,6 +102,7 @@ import io.quarkus.runtime.ShutdownEvent;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.HttpClient;
+import io.vertx.core.http.HttpClientAgent;
 import io.vertx.core.http.HttpClientOptions;
 import io.vertx.core.http.HttpClientRequest;
 import io.vertx.core.http.HttpClientResponse;
@@ -2236,7 +2237,7 @@ class GatewayEdgeRouteTest {
         }
 
         @Override
-        public HttpClient createHttpClient(HttpClientOptions options, PoolOptions poolOptions) {
+        public HttpClientAgent createHttpClient(HttpClientOptions options, PoolOptions poolOptions) {
             httpClientOptions.add(options);
             return delegate.createHttpClient(options, poolOptions);
         }

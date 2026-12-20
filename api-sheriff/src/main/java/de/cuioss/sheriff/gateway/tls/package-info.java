@@ -31,7 +31,7 @@
  * <h2>Which classes are CDI beans</h2>
  *
  * A class of this package is an {@code @ApplicationScoped} bean where the container has to find it or
- * call it: to look it up as an {@code HttpServerOptionsCustomizer} before it builds the listeners, to
+ * call it: to look it up as an {@code HttpServerConfigCustomizer} before it builds the listeners, to
  * deliver the startup or the shutdown event to it, or to inject the TLS registry into it. The
  * annotations on the classes are the record of which ones those are.
  * <p>
