@@ -491,7 +491,7 @@ seams bind the policy:
 | Listener | Seam | Why it is the only one available
 
 | Terminated main HTTPS listener
-| `TlsServerCustomizer`, an `HttpServerOptionsCustomizer` mapping `tls.min_version`,
+| `TlsServerCustomizer`, an `HttpServerConfigCustomizer` mapping `tls.min_version`,
   `tls.cipher_suites` and `tls.alpn` onto the protocol set, cipher allowlist and ALPN protocols.
   `MtlsServerCustomizer` is its sibling for `tls.mtls`.
 | Quarkus runs customizer beans in `doServerStart` *after* `createSslOptions`, so the customizer is
@@ -504,7 +504,7 @@ seams bind the policy:
   onto `quarkus.management.tls-configuration-name`. The same source also projects the `access_log`
   switch and fixed pattern
   (link:../adr/0088-The_per-request_access_log_is_off_by_default_and_writes_one_fixed_gateway-owned_pattern.adoc[ADR-0088]).
-| `VertxHttpRecorder.initializeManagementInterface` never enumerates `HttpServerOptionsCustomizer`
+| `VertxHttpRecorder.initializeManagementInterface` never enumerates `HttpServerConfigCustomizer`
   beans, so a config source is the seam *by elimination*.
 |===
 

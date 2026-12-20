@@ -66,12 +66,13 @@ import io.vertx.core.http.HttpClientRequest;
 import io.vertx.core.http.HttpClientResponse;
 import io.vertx.core.http.HttpConnection;
 import io.vertx.core.http.HttpServer;
+import io.vertx.core.http.HttpServerConfig;
 import io.vertx.core.http.HttpServerOptions;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.HttpVersion;
 import io.vertx.core.http.PoolOptions;
 import io.vertx.core.http.StreamResetException;
-import io.vertx.core.impl.logging.LoggerFactory;
+import io.vertx.core.internal.logging.LoggerFactory;
 import io.vertx.core.net.NetClient;
 import io.vertx.core.net.NetServer;
 import io.vertx.core.net.NetSocket;
@@ -496,7 +497,7 @@ class GatewayEdgeEarlyResponseResetTest {
     @DisplayName("uploads still sending when answered early: each answered whole, then reset by the gateway; no GOAWAY")
     void uploadsStillSendingWhenAnsweredStayOnOneConnection() throws Exception {
         assertUploadsStillSendingWhenAnsweredStayOnOneConnection(
-                new HttpServerOptions().setHttp2RstFloodMaxRstFramePerWindow(RESET_LIMIT), upstreamPoolSize());
+                withRstFloodLimit(singleWindowServerConfig(), RESET_LIMIT), upstreamPoolSize());
     }
 
     /**
@@ -511,7 +512,7 @@ class GatewayEdgeEarlyResponseResetTest {
     @DisplayName("uploads still sending when answered early, under the edge's own options: the same end, no GOAWAY")
     void uploadsStillSendingWhenAnsweredStayOnOneConnectionUnderTheEdgesOptions() throws Exception {
         assertUploadsStillSendingWhenAnsweredStayOnOneConnection(
-                edgeServerOptions().setHttp2RstFloodMaxRstFramePerWindow(RESET_LIMIT), SENDING_BATCH);
+                withRstFloodLimit(edgeServerOptions(), RESET_LIMIT), SENDING_BATCH);
     }
 
     /**
@@ -539,7 +540,7 @@ class GatewayEdgeEarlyResponseResetTest {
     @DisplayName("uploads trickling across link latency when answered early: each answered whole; no GOAWAY; the connection is kept")
     void uploadsTricklingAcrossLinkLatencyStayOnOneConnection() throws Exception {
         int port = startEdge(new EdgeHardeningOptions(),
-                edgeServerOptions().setHttp2RstFloodMaxRstFramePerWindow(RESET_LIMIT));
+                withRstFloodLimit(edgeServerOptions(), RESET_LIMIT));
         int relayPort = startLatencyRelay(port);
         HttpClient http2Client = client(HttpVersion.HTTP_2);
         List<HttpConnection> connections = new CopyOnWriteArrayList<>();
@@ -766,7 +767,7 @@ class GatewayEdgeEarlyResponseResetTest {
         for (int i = 0; i < poolSize; i++) {
             HttpClientRequest request = open(http2Client, port, "POST", "/up/holding-" + i);
             request.setChunked(true);
-            Awaits.connect(request.sendHead(), "the head of the upload holding upstream connection " + i);
+            Awaits.connect(request.writeHead(), "the head of the upload holding upstream connection " + i);
             holding.add(request);
         }
         HttpConnection connection = holding.getFirst().connection();
@@ -813,7 +814,7 @@ class GatewayEdgeEarlyResponseResetTest {
      * has been answered and its stream has ended. A batch that fits the upstream pool is meant to find
      * every upload a connection; a larger batch waits for connections by design.
      */
-    private void assertUploadsStillSendingWhenAnsweredStayOnOneConnection(HttpServerOptions serverOptions,
+    private void assertUploadsStillSendingWhenAnsweredStayOnOneConnection(HttpServerConfig serverOptions,
             int batchSize) throws Exception {
         int port = startEdge(new EdgeHardeningOptions(), serverOptions);
         HttpClient http2Client = client(HttpVersion.HTTP_2);
@@ -946,7 +947,7 @@ class GatewayEdgeEarlyResponseResetTest {
         HttpClient http2Client = client(HttpVersion.HTTP_2);
         HttpClientRequest admitted = open(http2Client, port, "POST", "/up/admitted");
         admitted.setChunked(true);
-        Awaits.connect(admitted.sendHead(), "the head of the upload holding the one admission permit");
+        Awaits.connect(admitted.writeHead(), "the head of the upload holding the one admission permit");
         HttpConnection connection = admitted.connection();
         List<Long> goAwayCodes = new CopyOnWriteArrayList<>();
         AtomicBoolean connectionClosed = new AtomicBoolean();
@@ -1009,7 +1010,7 @@ class GatewayEdgeEarlyResponseResetTest {
         for (int i = 0; i < poolSize; i++) {
             HttpClientRequest request = open(http2Client, port, "POST", "/up/pooled-" + i);
             request.setChunked(true);
-            Awaits.connect(request.sendHead(), "the head of the upload holding upstream connection " + i);
+            Awaits.connect(request.writeHead(), "the head of the upload holding upstream connection " + i);
             holding.add(request);
         }
         HttpConnection connection = holding.getFirst().connection();
@@ -1121,7 +1122,7 @@ class GatewayEdgeEarlyResponseResetTest {
      * @return the port the edge listens on
      */
     private int startEdge(EdgeHardeningOptions hardening) throws Exception {
-        return startEdge(hardening, new HttpServerOptions());
+        return startEdge(hardening, singleWindowServerConfig());
     }
 
     /**
@@ -1130,7 +1131,7 @@ class GatewayEdgeEarlyResponseResetTest {
      *
      * @return the port the edge listens on
      */
-    private int startEdge(EdgeHardeningOptions hardening, HttpServerOptions serverOptions) throws Exception {
+    private int startEdge(EdgeHardeningOptions hardening, HttpServerConfig serverOptions) throws Exception {
         Set<HttpMethod> getAndPost = Set.of(HttpMethod.GET, HttpMethod.POST);
         GatewayConfig gatewayConfig = ConfigFixtures.gateway()
                 .securityHeaders(SecurityHeadersConfig.builder()
@@ -1163,9 +1164,32 @@ class GatewayEdgeEarlyResponseResetTest {
      * Front-server options carrying the edge's transport bounds, applied through
      * {@link EdgeHardeningOptions#customizeHttpServer} the way Quarkus applies its customizers.
      */
-    private static HttpServerOptions edgeServerOptions() {
-        HttpServerOptions options = new HttpServerOptions();
+    private static HttpServerConfig edgeServerOptions() {
+        HttpServerConfig options = new HttpServerConfig(new HttpServerOptions());
+        options.getHttp2Config().setInitialSettings(new Http2Settings());
         new EdgeHardeningOptions().customizeHttpServer(options);
+        return options;
+    }
+
+    /**
+     * A front server announcing the transport's 100-stream, 65,535-byte single-stream window, the
+     * defaults these cases were calibrated for under Vert.x 4: the held-back bodies use up the
+     * connection's own window, and retries see the same flow-control behavior.
+     */
+    private static HttpServerConfig singleWindowServerConfig() {
+        HttpServerConfig options = new HttpServerConfig(new HttpServerOptions());
+        options.getHttp2Config()
+                .setInitialSettings(new Http2Settings().setMaxConcurrentStreams(100))
+                .setConnectionWindowSize(Http2Settings.DEFAULT_INITIAL_WINDOW_SIZE);
+        return options;
+    }
+
+    /**
+     * Pins the front server's HTTP/2 reset-guard limit to {@code limit} for this test, where the
+     * configured value is far above the default so the test can trip the guard quickly.
+     */
+    private static HttpServerConfig withRstFloodLimit(HttpServerConfig options, int limit) {
+        options.getHttp2Config().setRstFloodMaxRstFramePerWindow(limit);
         return options;
     }
 

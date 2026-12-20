@@ -48,6 +48,7 @@ import io.vertx.core.http.HttpClientRequest;
 import io.vertx.core.http.HttpClientResponse;
 import io.vertx.core.http.HttpConnection;
 import io.vertx.core.http.HttpServer;
+import io.vertx.core.http.HttpServerConfig;
 import io.vertx.core.http.HttpServerOptions;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.HttpVersion;
@@ -174,7 +175,7 @@ class GatewayEdgeHttp2AbuseTest {
                 .build();
         Router router = Router.router(vertx);
         edge.registerRoutes(router);
-        HttpServerOptions frontOptions = new HttpServerOptions();
+        HttpServerConfig frontOptions = new HttpServerConfig();
         new EdgeHardeningOptions().customizeHttpServer(frontOptions);
         frontServer = Awaits.connect(vertx.createHttpServer(frontOptions).requestHandler(router)
                 .listen(0, LoopbackHost.ADDRESS), "the edge front server to start listening");

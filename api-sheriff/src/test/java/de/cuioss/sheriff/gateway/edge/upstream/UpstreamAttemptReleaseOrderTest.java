@@ -21,8 +21,6 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import de.cuioss.sheriff.gateway.testsupport.Awaits;
@@ -41,6 +39,7 @@ import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.PoolOptions;
 import io.vertx.core.http.RequestOptions;
+import io.vertx.core.internal.VertxInternal;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -179,11 +178,9 @@ class UpstreamAttemptReleaseOrderTest {
         return Awaits.connect(status, "a request to the stub upstream to be answered");
     }
 
-    /** A new event-loop context: Vert.x creates one per thread that asks outside any context. */
-    private Context newContext() throws Exception {
-        try (ExecutorService thread = Executors.newVirtualThreadPerTaskExecutor()) {
-            return Awaits.connect(thread.submit(vertx::getOrCreateContext), "a new Vert.x context");
-        }
+    /** A new event-loop context, drawn from the Vert.x event-loop group independent of the caller's thread. */
+    private Context newContext() {
+        return ((VertxInternal) vertx).createEventLoopContext();
     }
 
     /** A new context whose event loop is not the one {@code other} runs on. */

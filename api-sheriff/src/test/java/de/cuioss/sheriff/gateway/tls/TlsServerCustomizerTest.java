@@ -22,8 +22,8 @@ import java.util.Set;
 
 import de.cuioss.sheriff.gateway.config.model.GatewayConfig;
 import de.cuioss.sheriff.gateway.config.model.TlsConfig;
-import io.vertx.core.http.HttpServerOptions;
-import io.vertx.core.http.HttpVersion;
+import io.vertx.core.http.HttpServerConfig;
+import io.vertx.core.net.ServerSSLOptions;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -32,7 +32,7 @@ import org.junit.jupiter.api.Test;
  * Unit tests for {@link TlsServerCustomizer}'s {@code gateway.yaml} → listener-option mapping: the
  * declared TLS floor expands to an enabled protocol set, the declared cipher suites become the
  * listener allowlist, and the declared ALPN protocols switch ALPN on. Each assertion runs against a
- * real {@link HttpServerOptions} instance — the same object Quarkus hands the customizer — so the
+ * real {@link ServerSSLOptions} instance — the same object Quarkus hands the customizer — so the
  * test proves the neutral key actually mutates the listener rather than that a flag was read.
  * <p>
  * Absent keys must remain no-ops, because an omitted {@code tls} block has to preserve today's
@@ -68,10 +68,10 @@ class TlsServerCustomizerTest {
         @Test
         @DisplayName("a 1.2 floor enables TLSv1.2 and TLSv1.3")
         void floor12EnablesBothModernProtocols() {
-            HttpServerOptions options = new HttpServerOptions();
+            ServerSSLOptions options = new ServerSSLOptions();
 
             customizerFor(TlsConfig.builder().minVersion("1.2").build())
-                    .customizeHttpsServer(options);
+                    .customizeHttpsServer(new HttpServerConfig(), options);
 
             assertEquals(Set.of(TLS_V1_2, TLS_V1_3), options.getEnabledSecureTransportProtocols(),
                     "a 1.2 floor must admit TLSv1.2 and TLSv1.3");
@@ -80,10 +80,10 @@ class TlsServerCustomizerTest {
         @Test
         @DisplayName("a 1.3 floor enables TLSv1.3 only")
         void floor13EnablesOnlyTls13() {
-            HttpServerOptions options = new HttpServerOptions();
+            ServerSSLOptions options = new ServerSSLOptions();
 
             customizerFor(TlsConfig.builder().minVersion("1.3").build())
-                    .customizeHttpsServer(options);
+                    .customizeHttpsServer(new HttpServerConfig(), options);
 
             assertEquals(Set.of(TLS_V1_3), options.getEnabledSecureTransportProtocols(),
                     "a 1.3 floor must exclude TLSv1.2");
@@ -92,10 +92,10 @@ class TlsServerCustomizerTest {
         @Test
         @DisplayName("an absent min_version leaves the platform default protocol set untouched")
         void absentMinVersionIsNoOp() {
-            HttpServerOptions untouched = new HttpServerOptions();
-            HttpServerOptions options = new HttpServerOptions();
+            ServerSSLOptions untouched = new ServerSSLOptions();
+            ServerSSLOptions options = new ServerSSLOptions();
 
-            customizerFor(TlsConfig.builder().build()).customizeHttpsServer(options);
+            customizerFor(TlsConfig.builder().build()).customizeHttpsServer(new HttpServerConfig(), options);
 
             assertEquals(untouched.getEnabledSecureTransportProtocols(),
                     options.getEnabledSecureTransportProtocols(),
@@ -107,9 +107,10 @@ class TlsServerCustomizerTest {
         void unsupportedMinVersionFailsBoot() {
             TlsServerCustomizer customizer = customizerFor(
                     TlsConfig.builder().minVersion("1.1").build());
-            HttpServerOptions options = new HttpServerOptions();
+            ServerSSLOptions options = new ServerSSLOptions();
 
-            assertThrows(IllegalStateException.class, () -> customizer.customizeHttpsServer(options),
+            assertThrows(IllegalStateException.class,
+                    () -> customizer.customizeHttpsServer(new HttpServerConfig(), options),
                     "an unrecognized TLS floor must not silently start a listener with default protocols");
         }
     }
@@ -149,10 +150,10 @@ class TlsServerCustomizerTest {
 
         private void assertEscapedRefusal(TlsConfig tls, String escapedClause) {
             TlsServerCustomizer customizer = customizerFor(tls);
-            HttpServerOptions options = new HttpServerOptions();
+            ServerSSLOptions options = new ServerSSLOptions();
 
             IllegalStateException refused = assertThrows(IllegalStateException.class,
-                    () -> customizer.customizeHttpsServer(options));
+                    () -> customizer.customizeHttpsServer(new HttpServerConfig(), options));
 
             assertAll("the escaped refusal",
                     () -> assertTrue(refused.getMessage().contains(escapedClause), refused.getMessage()),
@@ -169,11 +170,11 @@ class TlsServerCustomizerTest {
         void declaredSuitesBecomeAllowlist() {
             // Arrange — the floor is declared alongside the suites because these two are TLS 1.3-only:
             // under the default 1.2/1.3 protocol set they would (correctly) fail the reachability guard.
-            HttpServerOptions options = new HttpServerOptions();
+            ServerSSLOptions options = new ServerSSLOptions();
 
             customizerFor(TlsConfig.builder().minVersion("1.3")
                     .cipherSuites(List.of(SUITE_AES_256, SUITE_CHACHA20)).build())
-                    .customizeHttpsServer(options);
+                    .customizeHttpsServer(new HttpServerConfig(), options);
 
             assertEquals(Set.of(SUITE_AES_256, SUITE_CHACHA20), options.getEnabledCipherSuites(),
                     "each declared cipher suite must be enabled on the listener");
@@ -184,12 +185,12 @@ class TlsServerCustomizerTest {
         void duplicateDeclaredSuiteIsTolerated() {
             // Arrange — a repeated YAML entry is an operator typo with no security consequence; it
             // must not abort the boot the way a Set.of(...) copy of the list would.
-            HttpServerOptions options = new HttpServerOptions();
+            ServerSSLOptions options = new ServerSSLOptions();
 
             // Act
             customizerFor(TlsConfig.builder().minVersion("1.3")
                     .cipherSuites(List.of(SUITE_AES_256, SUITE_AES_256, SUITE_CHACHA20)).build())
-                    .customizeHttpsServer(options);
+                    .customizeHttpsServer(new HttpServerConfig(), options);
 
             // Assert
             assertEquals(Set.of(SUITE_AES_256, SUITE_CHACHA20), options.getEnabledCipherSuites(),
@@ -199,9 +200,9 @@ class TlsServerCustomizerTest {
         @Test
         @DisplayName("an absent cipher_suites list leaves the default suite selection untouched")
         void absentCipherSuitesIsNoOp() {
-            HttpServerOptions options = new HttpServerOptions();
+            ServerSSLOptions options = new ServerSSLOptions();
 
-            customizerFor(TlsConfig.builder().build()).customizeHttpsServer(options);
+            customizerFor(TlsConfig.builder().build()).customizeHttpsServer(new HttpServerConfig(), options);
 
             assertTrue(options.getEnabledCipherSuites().isEmpty(),
                     "an omitted allowlist must not restrict the platform default suite selection");
@@ -214,11 +215,11 @@ class TlsServerCustomizerTest {
             // defect surfaces only as an SSLHandshakeException on every client connection.
             TlsServerCustomizer customizer = customizerFor(
                     TlsConfig.builder().cipherSuites(List.of("TLS_TOTALLY_BOGUS_SUITE")).build());
-            HttpServerOptions options = new HttpServerOptions();
+            ServerSSLOptions options = new ServerSSLOptions();
 
             // Act
             IllegalStateException failure = assertThrows(IllegalStateException.class,
-                    () -> customizer.customizeHttpsServer(options),
+                    () -> customizer.customizeHttpsServer(new HttpServerConfig(), options),
                     "an unsupported suite must not bind a listener that fails every handshake");
 
             // Assert
@@ -233,11 +234,11 @@ class TlsServerCustomizerTest {
             // would silently narrow the declared policy instead of announcing itself.
             TlsServerCustomizer customizer = customizerFor(TlsConfig.builder()
                     .cipherSuites(List.of(SUITE_AES_256, "TLS_AES_256_GCM_SHA385")).build());
-            HttpServerOptions options = new HttpServerOptions();
+            ServerSSLOptions options = new ServerSSLOptions();
 
             // Act
             IllegalStateException failure = assertThrows(IllegalStateException.class,
-                    () -> customizer.customizeHttpsServer(options),
+                    () -> customizer.customizeHttpsServer(new HttpServerConfig(), options),
                     "a single mistyped entry must abort rather than silently narrow the allowlist");
 
             // Assert — the near-miss must be diagnosable, so the closest supported suite is named.
@@ -251,11 +252,11 @@ class TlsServerCustomizerTest {
             // Arrange — the shape a 1.2 floor requires: TLS 1.3 suites for TLSv1.3 and the ECDHE_RSA
             // pair for TLSv1.2. Neither check may reject a policy that is coherent on both protocols.
             List<String> spanning = List.of(SUITE_AES_256, SUITE_ECDHE_RSA_AES_256);
-            HttpServerOptions options = new HttpServerOptions();
+            ServerSSLOptions options = new ServerSSLOptions();
 
             // Act
             customizerFor(TlsConfig.builder().minVersion("1.2")
-                    .cipherSuites(spanning).build()).customizeHttpsServer(options);
+                    .cipherSuites(spanning).build()).customizeHttpsServer(new HttpServerConfig(), options);
 
             // Assert
             assertEquals(Set.copyOf(spanning), options.getEnabledCipherSuites(),
@@ -281,11 +282,11 @@ class TlsServerCustomizerTest {
             TlsServerCustomizer customizer = customizerFor(TlsConfig.builder()
                     .minVersion("1.2")
                     .cipherSuites(List.of(SUITE_AES_256, SUITE_CHACHA20)).build());
-            HttpServerOptions options = new HttpServerOptions();
+            ServerSSLOptions options = new ServerSSLOptions();
 
             // Act
             IllegalStateException failure = assertThrows(IllegalStateException.class,
-                    () -> customizer.customizeHttpsServer(options),
+                    () -> customizer.customizeHttpsServer(new HttpServerConfig(), options),
                     "an allowlist no enabled protocol can negotiate must not bind a listener");
 
             // Assert — the message has to name the stranded protocol and both knobs that resolve it.
@@ -305,11 +306,11 @@ class TlsServerCustomizerTest {
             // TLSv1.3). That is still the set the listener binds with, so it is the set to check.
             TlsServerCustomizer customizer = customizerFor(
                     TlsConfig.builder().cipherSuites(List.of(SUITE_AES_256)).build());
-            HttpServerOptions options = new HttpServerOptions();
+            ServerSSLOptions options = new ServerSSLOptions();
 
             // Act
             IllegalStateException failure = assertThrows(IllegalStateException.class,
-                    () -> customizer.customizeHttpsServer(options),
+                    () -> customizer.customizeHttpsServer(new HttpServerConfig(), options),
                     "an omitted floor must not exempt the allowlist from the reachability check");
 
             // Assert
@@ -322,12 +323,12 @@ class TlsServerCustomizerTest {
         void tls13OnlyAllowlistUnderA13FloorIsAccepted() {
             // Arrange — the same allowlist that strands TLSv1.2 above is correct here, because the
             // floor removes TLSv1.2 from the enabled set entirely. The guard must not over-reject.
-            HttpServerOptions options = new HttpServerOptions();
+            ServerSSLOptions options = new ServerSSLOptions();
 
             // Act
             customizerFor(TlsConfig.builder().minVersion("1.3")
                     .cipherSuites(List.of(SUITE_AES_256, SUITE_CHACHA20)).build())
-                    .customizeHttpsServer(options);
+                    .customizeHttpsServer(new HttpServerConfig(), options);
 
             // Assert
             assertAll("coherent 1.3-only policy",
@@ -344,11 +345,11 @@ class TlsServerCustomizerTest {
             TlsServerCustomizer customizer = customizerFor(TlsConfig.builder()
                     .minVersion("1.2")
                     .cipherSuites(List.of(SUITE_ECDHE_RSA_AES_256, SUITE_ECDHE_RSA_AES_128)).build());
-            HttpServerOptions options = new HttpServerOptions();
+            ServerSSLOptions options = new ServerSSLOptions();
 
             // Act
             IllegalStateException failure = assertThrows(IllegalStateException.class,
-                    () -> customizer.customizeHttpsServer(options),
+                    () -> customizer.customizeHttpsServer(new HttpServerConfig(), options),
                     "an allowlist that strands the upper protocol must abort just as loudly");
 
             // Assert
@@ -364,23 +365,24 @@ class TlsServerCustomizerTest {
         @Test
         @DisplayName("declared protocols enable ALPN and are advertised in order")
         void declaredProtocolsEnableAlpn() {
-            HttpServerOptions options = new HttpServerOptions();
+            ServerSSLOptions options = new ServerSSLOptions();
 
             customizerFor(TlsConfig.builder().alpn(List.of("h2", "http/1.1")).build())
-                    .customizeHttpsServer(options);
+                    .customizeHttpsServer(new HttpServerConfig(), options);
 
             assertAll("ALPN mapping",
                     () -> assertTrue(options.isUseAlpn(), "declaring ALPN protocols must switch ALPN on"),
-                    () -> assertEquals(List.of(HttpVersion.HTTP_2, HttpVersion.HTTP_1_1),
-                            options.getAlpnVersions(), "the advertised order must follow the declaration"));
+                    () -> assertEquals(List.of("h2", "http/1.1"),
+                            options.getApplicationLayerProtocols(),
+                            "the advertised order must follow the declaration"));
         }
 
         @Test
         @DisplayName("an absent alpn list leaves ALPN as Quarkus configured it")
         void absentAlpnIsNoOp() {
-            HttpServerOptions options = new HttpServerOptions();
+            ServerSSLOptions options = new ServerSSLOptions();
 
-            customizerFor(TlsConfig.builder().build()).customizeHttpsServer(options);
+            customizerFor(TlsConfig.builder().build()).customizeHttpsServer(new HttpServerConfig(), options);
 
             assertFalse(options.isUseAlpn(), "an omitted ALPN list must not switch ALPN on");
         }
@@ -390,9 +392,10 @@ class TlsServerCustomizerTest {
         void unsupportedAlpnProtocolFailsBoot() {
             TlsServerCustomizer customizer = customizerFor(
                     TlsConfig.builder().alpn(List.of("h3")).build());
-            HttpServerOptions options = new HttpServerOptions();
+            ServerSSLOptions options = new ServerSSLOptions();
 
-            assertThrows(IllegalStateException.class, () -> customizer.customizeHttpsServer(options),
+            assertThrows(IllegalStateException.class,
+                    () -> customizer.customizeHttpsServer(new HttpServerConfig(), options),
                     "an unrecognized ALPN identifier must not be silently dropped from the advertised set");
         }
     }
@@ -400,11 +403,11 @@ class TlsServerCustomizerTest {
     @Test
     @DisplayName("an absent tls block leaves every listener option at its default")
     void absentTlsBlockIsNoOp() {
-        HttpServerOptions untouched = new HttpServerOptions();
-        HttpServerOptions options = new HttpServerOptions();
+        ServerSSLOptions untouched = new ServerSSLOptions();
+        ServerSSLOptions options = new ServerSSLOptions();
         GatewayConfig gateway = GatewayConfig.builder().version(1).build();
 
-        new TlsServerCustomizer(gateway).customizeHttpsServer(options);
+        new TlsServerCustomizer(gateway).customizeHttpsServer(new HttpServerConfig(), options);
 
         assertAll("untouched defaults",
                 () -> assertEquals(untouched.getEnabledSecureTransportProtocols(),
@@ -416,12 +419,12 @@ class TlsServerCustomizerTest {
     @Test
     @DisplayName("client-auth stays untouched — it is owned by MtlsServerCustomizer")
     void clientAuthIsNotTouched() {
-        HttpServerOptions untouched = new HttpServerOptions();
-        HttpServerOptions options = new HttpServerOptions();
+        ServerSSLOptions untouched = new ServerSSLOptions();
+        ServerSSLOptions options = new ServerSSLOptions();
 
         customizerFor(TlsConfig.builder().minVersion("1.3")
                 .cipherSuites(List.of(SUITE_AES_256)).alpn(List.of("h2")).build())
-                .customizeHttpsServer(options);
+                .customizeHttpsServer(new HttpServerConfig(), options);
 
         assertEquals(untouched.getClientAuth(), options.getClientAuth(),
                 "the TLS-policy customizer must not compete with MtlsServerCustomizer over client-auth");

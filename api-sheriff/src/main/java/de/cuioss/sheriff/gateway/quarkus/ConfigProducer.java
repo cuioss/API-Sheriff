@@ -225,7 +225,7 @@ public class ConfigProducer {
      * comes from the single boot-time assembly this producer guards — one configuration entry point,
      * not two. {@code ApplicationScoped} is exact: {@link EdgeHardeningOptions} is a non-final class,
      * so ArC can build the client proxy a normal scope requires, and the bean also carries
-     * {@code HttpServerOptionsCustomizer} in its bean types so the transport-customizer SPI still
+     * {@code HttpServerConfigCustomizer} in its bean types so the transport-customizer SPI still
      * discovers it.
      *
      * @return the immutable {@link EdgeHardeningOptions} for this deployment

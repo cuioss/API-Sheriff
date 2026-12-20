@@ -146,9 +146,13 @@ final class InboundStreamWindow {
      *         transport can be read for
      */
     static Optional<InboundStreamWindow> of(HttpServerRequest request) {
-        int streamId = request.streamId();
+        long requestStreamId = request.streamId();
+        if (requestStreamId <= 0 || requestStreamId > Integer.MAX_VALUE) {
+            return Optional.empty();
+        }
+        int streamId = (int) requestStreamId;
         HttpConnection connection = request.connection();
-        if (streamId <= 0 || !(connection instanceof ConnectionBase transport)) {
+        if (!(connection instanceof ConnectionBase transport)) {
             return Optional.empty();
         }
         ChannelHandlerContext channel = transport.channelHandlerContext();

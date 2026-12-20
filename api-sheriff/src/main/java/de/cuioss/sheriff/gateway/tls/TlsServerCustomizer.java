@@ -35,9 +35,10 @@ import de.cuioss.sheriff.gateway.config.model.GatewayConfig;
 import de.cuioss.sheriff.gateway.config.model.TlsConfig;
 import de.cuioss.sheriff.gateway.config.validation.rule.RuleSupport;
 import de.cuioss.tools.logging.CuiLogger;
-import io.quarkus.vertx.http.HttpServerOptionsCustomizer;
-import io.vertx.core.http.HttpServerOptions;
+import io.quarkus.vertx.http.HttpServerConfigCustomizer;
+import io.vertx.core.http.HttpServerConfig;
 import io.vertx.core.http.HttpVersion;
+import io.vertx.core.net.ServerSSLOptions;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -84,7 +85,7 @@ import jakarta.inject.Inject;
  * @since 1.0
  */
 @ApplicationScoped
-public class TlsServerCustomizer implements HttpServerOptionsCustomizer {
+public class TlsServerCustomizer implements HttpServerConfigCustomizer {
 
     private static final CuiLogger LOGGER = new CuiLogger(TlsServerCustomizer.class);
 
@@ -105,24 +106,25 @@ public class TlsServerCustomizer implements HttpServerOptionsCustomizer {
      * Applies the declared TLS floor, cipher allowlist and ALPN protocol list to the terminated
      * HTTPS listener; each mapping is skipped when its {@code gateway.yaml} key is absent.
      *
-     * @param options the HTTPS server options Quarkus is about to start the terminated listener with
+     * @param config     the HTTPS server configuration Quarkus is about to start the terminated listener with
+     * @param sslOptions the TLS options of the terminated listener
      */
     @Override
-    public void customizeHttpsServer(HttpServerOptions options) {
-        TlsConfig config = gatewayConfig.tls();
-        if (config == null) {
+    public void customizeHttpsServer(HttpServerConfig config, ServerSSLOptions sslOptions) {
+        TlsConfig tls = gatewayConfig.tls();
+        if (tls == null) {
             return;
         }
-        applyMinVersion(config, options);
-        applyCipherSuites(config, options);
-        applyAlpn(config, options);
+        applyMinVersion(tls, sslOptions);
+        applyCipherSuites(tls, sslOptions);
+        applyAlpn(tls, sslOptions);
     }
 
     /**
      * Maps the declared floor onto the enabled protocol set: a {@code 1.2} floor enables TLSv1.2 and
      * TLSv1.3, a {@code 1.3} floor enables TLSv1.3 only.
      */
-    private static void applyMinVersion(TlsConfig config, HttpServerOptions options) {
+    private static void applyMinVersion(TlsConfig config, ServerSSLOptions options) {
         String minVersion = config.minVersion();
         if (minVersion == null) {
             return;
@@ -149,7 +151,7 @@ public class TlsServerCustomizer implements HttpServerOptionsCustomizer {
      * on {@code options} by the time the reachability check reads it; when {@code min_version} was
      * absent that set is the Vert.x/JSSE default, which is exactly the set the listener will use.
      */
-    private static void applyCipherSuites(TlsConfig config, HttpServerOptions options) {
+    private static void applyCipherSuites(TlsConfig config, ServerSSLOptions options) {
         List<String> cipherSuites = config.cipherSuites();
         if (cipherSuites.isEmpty()) {
             return;
@@ -181,7 +183,7 @@ public class TlsServerCustomizer implements HttpServerOptionsCustomizer {
      * configured correctly. The protocols this customizer itself enables (TLSv1.2, TLSv1.3) always
      * derive, so the guard is never skipped for a {@code min_version}-driven set.
      */
-    private static void assertEveryEnabledProtocolNegotiates(List<String> declared, HttpServerOptions options) {
+    private static void assertEveryEnabledProtocolNegotiates(List<String> declared, ServerSSLOptions options) {
         Set<String> declaredSuites = Set.copyOf(declared);
         for (String protocol : options.getEnabledSecureTransportProtocols()) {
             Set<String> negotiable = negotiableCipherSuites(protocol);
@@ -296,17 +298,17 @@ public class TlsServerCustomizer implements HttpServerOptionsCustomizer {
      * Enables ALPN and advertises the declared protocols; an empty list leaves ALPN as Quarkus
      * configured it.
      */
-    private static void applyAlpn(TlsConfig config, HttpServerOptions options) {
+    private static void applyAlpn(TlsConfig config, ServerSSLOptions options) {
         List<String> alpn = config.alpn();
         if (alpn.isEmpty()) {
             return;
         }
-        List<HttpVersion> alpnVersions = new ArrayList<>(alpn.size());
+        List<String> protocols = new ArrayList<>(alpn.size());
         for (String protocol : alpn) {
-            alpnVersions.add(toHttpVersion(protocol));
+            protocols.add(toHttpVersion(protocol).alpnName());
         }
         options.setUseAlpn(true);
-        options.setAlpnVersions(alpnVersions);
+        options.setApplicationLayerProtocols(protocols);
         LOGGER.debug("Terminated HTTPS listener ALPN protocols: %s", alpn);
     }
 

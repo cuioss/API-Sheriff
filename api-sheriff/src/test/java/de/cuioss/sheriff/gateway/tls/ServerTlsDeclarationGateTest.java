@@ -27,7 +27,7 @@ import de.cuioss.sheriff.gateway.config.model.GatewayConfig;
 import de.cuioss.sheriff.gateway.config.model.TlsConfig;
 import io.smallrye.config.EnvConfigSource;
 import io.smallrye.config.SmallRyeConfigBuilder;
-import io.vertx.core.http.HttpServerOptions;
+import io.vertx.core.http.HttpServerConfig;
 import org.eclipse.microprofile.config.Config;
 import org.eclipse.microprofile.config.spi.ConfigSource;
 import org.jspecify.annotations.Nullable;
@@ -130,7 +130,7 @@ class ServerTlsDeclarationGateTest {
     @DisplayName("The refusal travels through the customizer hook the recorder actually calls")
     void refusalTravelsThroughTheCustomizerHook() {
         ServerTlsDeclarationGate gate = gateOver(Map.of(), SHIPPED_DEFAULT);
-        HttpServerOptions options = new HttpServerOptions();
+        HttpServerConfig options = new HttpServerConfig();
 
         assertThrows(IllegalStateException.class,
                 () -> gate.customizeHttpServer(options),

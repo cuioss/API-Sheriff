@@ -22,8 +22,9 @@ import java.util.List;
 import de.cuioss.sheriff.gateway.config.model.GatewayConfig;
 import de.cuioss.sheriff.gateway.config.model.TlsConfig;
 import io.vertx.core.http.ClientAuth;
-import io.vertx.core.http.HttpServerOptions;
+import io.vertx.core.http.HttpServerConfig;
 import io.vertx.core.net.PemTrustOptions;
+import io.vertx.core.net.ServerSSLOptions;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -39,7 +40,7 @@ import org.junit.jupiter.api.Test;
  * <p>
  * The sibling claim that no raw {@code quarkus.http.ssl.client-auth} default is shipped is NOT
  * asserted here: its mechanism lives in the property files, which a unit test against a bare
- * {@link HttpServerOptions} cannot reach. {@code SingleSourceTlsContractTest} owns that guarantee by
+ * {@link ServerSSLOptions} cannot reach. {@code SingleSourceTlsContractTest} owns that guarantee by
  * scanning the {@code quarkus.http.ssl} namespace, so an assertion here could only re-state the
  * Vert.x library default.
  */
@@ -53,10 +54,10 @@ class MtlsServerCustomizerTest {
     void enabledRequiresClientAuthWithTrustAnchor() {
         // Arrange
         MtlsServerCustomizer customizer = customizerFor(mtls(true, CLIENT_CA_PATH));
-        HttpServerOptions options = new HttpServerOptions();
+        ServerSSLOptions options = new ServerSSLOptions();
 
         // Act
-        customizer.customizeHttpsServer(options);
+        customizer.customizeHttpsServer(new HttpServerConfig(), options);
 
         // Assert
         assertEquals(ClientAuth.REQUIRED, options.getClientAuth(), "enabled mTLS requires a client certificate");
@@ -74,10 +75,10 @@ class MtlsServerCustomizerTest {
     void disabledLeavesClientAuthOff() {
         // Arrange
         MtlsServerCustomizer customizer = customizerFor(mtls(false, CLIENT_CA_PATH));
-        HttpServerOptions options = new HttpServerOptions();
+        ServerSSLOptions options = new ServerSSLOptions();
 
         // Act
-        customizer.customizeHttpsServer(options);
+        customizer.customizeHttpsServer(new HttpServerConfig(), options);
 
         // Assert
         assertEquals(ClientAuth.NONE, options.getClientAuth(), "disabled mTLS never requires a client certificate");
@@ -91,10 +92,10 @@ class MtlsServerCustomizerTest {
         GatewayConfig gateway = GatewayConfig.builder().version(1)
                 .tls(TlsConfig.builder().build()).build();
         MtlsServerCustomizer customizer = new MtlsServerCustomizer(gateway);
-        HttpServerOptions options = new HttpServerOptions();
+        ServerSSLOptions options = new ServerSSLOptions();
 
         // Act
-        customizer.customizeHttpsServer(options);
+        customizer.customizeHttpsServer(new HttpServerConfig(), options);
 
         // Assert
         assertEquals(ClientAuth.NONE, options.getClientAuth());
@@ -106,10 +107,11 @@ class MtlsServerCustomizerTest {
     void enabledWithoutClientCaFailsBoot() {
         // Arrange
         MtlsServerCustomizer customizer = customizerFor(mtls(true, null));
-        HttpServerOptions options = new HttpServerOptions();
+        ServerSSLOptions options = new ServerSSLOptions();
 
         // Act + Assert
-        assertThrows(IllegalStateException.class, () -> customizer.customizeHttpsServer(options),
+        assertThrows(IllegalStateException.class,
+                () -> customizer.customizeHttpsServer(new HttpServerConfig(), options),
                 "enabled mTLS without a client_ca trust anchor must not start a require-client-auth listener");
     }
 

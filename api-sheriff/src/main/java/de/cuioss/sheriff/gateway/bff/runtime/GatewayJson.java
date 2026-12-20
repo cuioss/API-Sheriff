@@ -50,7 +50,7 @@ import org.jspecify.annotations.Nullable;
 /**
  * Renders the small JSON bodies the gateway authors itself — the user-info view, the step-up
  * {@code 401} problem, the client JWKS document and the RFC 9457 problem body of the edge — through
- * the Jackson 2 serializer the platform already ships (ADR-0062).
+ * the Jackson 2 serializer the platform supplies (ADR-0062).
  * <p>
  * Every one of those bodies is an insertion-ordered {@link Map} whose leaves are {@link String},
  * {@link Number}, {@link Boolean}, {@link Collection}, nested {@link Map} or {@code null}, so the

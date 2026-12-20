@@ -52,10 +52,10 @@ import org.jspecify.annotations.Nullable;
  * <strong>This audit is the authoritative report where declared and resolved disagree.</strong>
  * {@link ServerTlsDeclarationGate} refuses a boot whose <em>declared</em> configuration would leave
  * this listener with nothing to terminate with and no plain-HTTP opt-in; it must act from the
- * {@code HttpServerOptionsCustomizer} hook, before the listener is built, so it can only read
+ * {@code HttpServerConfigCustomizer} hook, before the listener is built, so it can only read
  * declared keys. This audit runs at {@code StartupEvent} and is keyed on <em>resolved</em> key
  * material. The two can disagree — a declared path that resolves to no usable key, or an
- * {@code HttpServerOptionsCustomizer} that supplies material the configuration never declared — and
+ * {@code HttpServerConfigCustomizer} that supplies material the configuration never declared — and
  * where they do, what this audit reports is what the listener is actually doing.
  * <p>
  * <strong>It reads every key-bearing certificate spelling, and only those.</strong> The

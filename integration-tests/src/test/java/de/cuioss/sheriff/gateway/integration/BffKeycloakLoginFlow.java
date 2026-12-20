@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
@@ -699,8 +700,8 @@ final class BffKeycloakLoginFlow {
     static RestAssuredConfig clientDeadlines(int connectSeconds, int responseSeconds) {
         RestAssuredConfig base = RestAssured.config();
         return base.httpClient(base.getHttpClientConfig()
-                .setParam("http.connection.timeout", connectSeconds * 1000)
-                .setParam("http.socket.timeout", responseSeconds * 1000));
+                .connectTimeout(Duration.ofSeconds(connectSeconds))
+                .readTimeout(Duration.ofSeconds(responseSeconds)));
     }
 
     /**

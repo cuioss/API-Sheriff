@@ -834,7 +834,7 @@ class GatewayEdgeFramingCorpusTest {
     void bodylessMethodEndingWithAnEmptyFrameIsServed(String method) throws Exception {
         HttpClientRequest request = open(client(HttpVersion.HTTP_2), frontPort, method, "/echo/empty-end");
         request.setChunked(true);
-        Awaits.connect(request.sendHead(), "the request head to be sent");
+        Awaits.connect(request.writeHead(), "the request head to be sent");
 
         Answer answer = Awaits.connect(request.end().compose(sent -> answerOf(request)), "the request to be answered");
         awaitUpstreamSettled();
@@ -971,7 +971,7 @@ class GatewayEdgeFramingCorpusTest {
             response.endHandler(end -> responseEnded.complete(null));
         });
         request.setChunked(true);
-        Awaits.connect(request.sendHead(), "the request head to be sent");
+        Awaits.connect(request.writeHead(), "the request head to be sent");
         HttpClientResponse response = Awaits.connect(head, "the response head to arrive");
 
         Awaits.connect(request.write(Generators.letterStrings(1, 4).next()), "the body byte to be sent");

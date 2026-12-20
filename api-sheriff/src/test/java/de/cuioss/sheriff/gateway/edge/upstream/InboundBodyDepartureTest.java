@@ -61,7 +61,9 @@ import io.vertx.core.Promise;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.HttpClient;
+import io.vertx.core.Future;
 import io.vertx.core.http.HttpClientRequest;
+import io.vertx.core.http.HttpVersion;
 import io.vertx.core.http.HttpClientResponse;
 import io.vertx.core.http.RequestOptions;
 import io.vertx.core.streams.ReadStream;
@@ -835,9 +837,11 @@ class InboundBodyDepartureTest {
             return HttpClientRequest.class.cast(Proxy.newProxyInstance(HttpClientRequest.class.getClassLoader(),
                     new Class<?>[]{HttpClientRequest.class}, (proxy, method, args) -> switch (method.getName()) {
                         case "exceptionHandler" -> proxy;
+                        case "version" -> HttpVersion.HTTP_2;
+                        case "response" -> Future.failedFuture("not answered");
                         case "reset" -> {
                             resets.incrementAndGet();
-                            yield Boolean.TRUE;
+                            yield Future.succeededFuture();
                         }
                         case "toString" -> "an unsent upstream request";
                         case "hashCode" -> System.identityHashCode(proxy);
@@ -877,9 +881,11 @@ class InboundBodyDepartureTest {
                     new Class<?>[]{HttpClientRequest.class}, (proxy, method, args) -> switch (method.getName()) {
                         case "exceptionHandler" -> proxy;
                         case "send" -> holdBody(args);
+                        case "version" -> HttpVersion.HTTP_2;
+                        case "response" -> Future.failedFuture("not answered");
                         case "reset" -> {
                             resets.incrementAndGet();
-                            yield Boolean.TRUE;
+                            yield Future.succeededFuture();
                         }
                         case "toString" -> "a held upstream request";
                         case "hashCode" -> System.identityHashCode(proxy);

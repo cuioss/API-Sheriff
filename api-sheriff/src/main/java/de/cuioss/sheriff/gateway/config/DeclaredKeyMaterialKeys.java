@@ -26,7 +26,7 @@ import lombok.experimental.UtilityClass;
  * <h2>Why the shared artifact is the key NAMES rather than a shared call</h2>
  *
  * The consumers run at different times and can only ask their question through different APIs.
- * {@code ServerTlsDeclarationGate} runs from the {@code HttpServerOptionsCustomizer} hook, before
+ * {@code ServerTlsDeclarationGate} runs from the {@code HttpServerConfigCustomizer} hook, before
  * the listener is built and therefore before any listener state exists to inspect, and reads keys
  * by name off the resolved {@link org.eclipse.microprofile.config.Config}. The two startup audits
  * ({@code TerminatedListenerTlsAudit}, {@code ManagementPlainHttpAudit}) run at

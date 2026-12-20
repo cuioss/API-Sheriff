@@ -56,6 +56,7 @@ import io.vertx.core.http.ConnectionPoolTooBusyException;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpClientRequest;
 import io.vertx.core.http.HttpClientResponse;
+import io.vertx.core.http.HttpVersion;
 import io.vertx.core.http.RequestOptions;
 import io.vertx.core.http.StreamResetException;
 import io.vertx.core.streams.ReadStream;
@@ -1489,7 +1490,7 @@ public final class DispatchStage {
             boolean built = false;
             try {
                 body = new ByteCappedBodyStream(inbound, maxBodyBytes, declaredLength,
-                        request::reset, forwarded -> {
+                        () -> resetUpstreamRequest(request), forwarded -> {
                             inFlight.forwarded(System.nanoTime());
                             bytesSent.addAndGet(forwarded);
                         }, idleClock, deadline, messageClock, upstreamStallMillis);
@@ -1865,6 +1866,26 @@ public final class DispatchStage {
         synchronized @Nullable GatewayException handOver() {
             handedOver = true;
             return refusal;
+        }
+    }
+
+    /**
+     * Resets an upstream request that was handed to the transport. On Vert.x 5 an HTTP/1.x
+     * {@link HttpClientRequest#reset()} no longer closes the connection once the upstream response
+     * has arrived, even while the request body is still open — the stream is then no longer in the
+     * connection's in-flight set and the reset only reports the stream reset. Because HTTP/1.x
+     * cannot cancel one exchange without closing its connection, the connection is closed here as
+     * well, abortively under {@code SO_LINGER 0} (see {@code EgressClients}); an HTTP/2 request
+     * still resets its own stream and leaves the shared connection open. A request whose response
+     * has not arrived keeps Vert.x's own reset: an unsent request leaves its pooled connection
+     * reusable for the next dispatch.
+     */
+    public static void resetUpstreamRequest(HttpClientRequest request) {
+        boolean responseArrived = request.response().succeeded();
+        request.reset();
+        HttpVersion version = request.version();
+        if (responseArrived && (version == HttpVersion.HTTP_1_0 || version == HttpVersion.HTTP_1_1)) {
+            request.connection().close();
         }
     }
 

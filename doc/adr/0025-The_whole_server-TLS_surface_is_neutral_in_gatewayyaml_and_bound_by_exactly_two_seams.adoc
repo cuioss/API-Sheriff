@@ -9,7 +9,7 @@
 // Progressive-disclosure metadata block (see manage-adr SKILL.md → "ADR Template
 // Structure"). Read by `manage-adr.py scan` so a caller can assess an ADR's
 // relevance without reading the full file. List fields are comma-separated.
-// summary: Every server-TLS knob is classified as policy, deployment-bound, or build-time; policy is named neutrally in gateway.yaml and reaches the runtime through HttpServerOptionsCustomizer beans for the terminated listener and one single-ordinal, policy-keys-only ConfigSource for the management interface — while ports, certificate and trust material stay deployment-supplied and build-time knobs leave the runtime surface entirely. Plain HTTP is declared, never inferred: a customizer on the first seam refuses a boot whose declared configuration leaves the main listener with neither key material nor an explicit quarkus.http.insecure-requests=enabled, and refuses that opt-in when it contradicts declared key material, tls.mtls or tls.passthrough_sni.
+// summary: Every server-TLS knob is classified as policy, deployment-bound, or build-time; policy is named neutrally in gateway.yaml and reaches the runtime through HttpServerConfigCustomizer beans for the terminated listener and one single-ordinal, policy-keys-only ConfigSource for the management interface — while ports, certificate and trust material stay deployment-supplied and build-time knobs leave the runtime surface entirely. Plain HTTP is declared, never inferred: a customizer on the first seam refuses a boot whose declared configuration leaves the main listener with neither key material nor an explicit quarkus.http.insecure-requests=enabled, and refuses that opt-in when it contradicts declared key material, tls.mtls or tls.passthrough_sni.
 // tags: configuration-surface, tls, management-interface, layering, portability, config-source-ordinal, secure-by-default, framework-seam, build-time-config, fail-closed-config
 // affects: api-sheriff
 // supersedes:
@@ -38,7 +38,7 @@ link:0011-gatewayyaml_exposes_JWKS_trust_and_egress_as_neutral_names_bound_by_th
 Three structural facts sharpen the choice:
 
 * *A neutral name that binds nothing is worse than a raw framework key.* The runtime consults its TLS-registry configuration only when the server certificate also comes through that registry. A gateway that supplies its certificate through the HTTP-SSL keys never passes that guard, so a declared floor and allowlist reach no listener. A declared TLS floor reads as enforcement to every reviewer and auditor, and a security gateway must not claim it falsely. Any policy surface must be bound, and the binding asserted.
-* *The two listeners share no seam.* The runtime enumerates `HttpServerOptionsCustomizer` beans for the terminated listener after it has built the SSL options, so a customizer can observe and overwrite the result. The management interface initialises on a path that never enumerates those beans.
+* *The two listeners share no seam.* The runtime enumerates `HttpServerConfigCustomizer` beans for the terminated listener after it has built the SSL options, so a customizer can observe and overwrite the result. The management interface initialises on a path that never enumerates those beans.
 * *The management interface has exactly one port.* The runtime's management configuration declares no separate SSL port and no insecure-requests mode. A management TLS decision therefore covers health and metrics together.
 
 *The decision:* every server-TLS knob belongs to exactly one of three classes, and its class determines where it lives. Policy lives in the gateway configuration under neutral names and reaches the runtime through exactly two seams. Ports and material stay deployment-supplied. Build-time knobs leave the runtime surface entirely.
@@ -68,7 +68,7 @@ This extends ADR-0011 to the whole server-TLS surface. ADR-0011 stays in force, 
 | Listener | Seam | Why it is the only one available
 
 | Terminated listener
-| `HttpServerOptionsCustomizer` beans. `TlsServerCustomizer` maps the `tls` block onto the enabled protocol set, the cipher allowlist and the ALPN protocols, and `MtlsServerCustomizer` owns client-auth.
+| `HttpServerConfigCustomizer` beans. `TlsServerCustomizer` maps the `tls` block onto the enabled protocol set, the cipher allowlist and the ALPN protocols, and `MtlsServerCustomizer` owns client-auth.
 | The runtime enumerates customizer beans after building the SSL options, so a customizer is the last writer. The TLS-registry keys do not work on this gateway, because the registry is consulted only when the certificate also comes from it.
 
 | Management interface

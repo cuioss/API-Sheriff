@@ -331,7 +331,7 @@ public final class ResponseStage {
         idleBound.expiry().onSuccess(expired -> {
             // Set before the reset, so the failure the reset causes below is read as this expiry.
             idleExpired.set(true);
-            upstream.request().reset();
+            DispatchStage.resetUpstreamRequest(upstream.request());
         });
         new WatchedStream(upstream, idleBound::recordActivity).pipe().endOnComplete(false).to(client)
                 .onComplete(piped -> {

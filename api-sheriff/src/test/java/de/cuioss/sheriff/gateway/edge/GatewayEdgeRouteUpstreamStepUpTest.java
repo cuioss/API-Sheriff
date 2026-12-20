@@ -476,7 +476,7 @@ class GatewayEdgeRouteUpstreamStepUpTest {
             // Chunked only lifts the client's own check that a written body declares its length: HTTP/2 frames
             // the body in DATA frames and carries no Transfer-Encoding, so the GET still declares no body.
             Future<HttpClientResponse> response = request.setChunked(true).response();
-            Awaits.connect(request.sendHead(), "the GET's head, its stream left open");
+            Awaits.connect(request.writeHead(), "the GET's head, its stream left open");
             Awaits.until(() -> upstreamRequests.get() == 2, "the replay to reach the upstream",
                     Awaits.CONNECT_CEILING_SECONDS);
 

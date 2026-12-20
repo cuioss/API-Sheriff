@@ -37,7 +37,7 @@ import org.yaml.snakeyaml.Yaml;
  * <p>
  * Both blocks share one property: the Quarkus machinery they govern is built from configuration
  * alone, before or outside the CDI container, so a bean cannot reach it. The management interface is
- * built without enumerating any {@code HttpServerOptionsCustomizer}, and the access-log handler is
+ * built without enumerating any {@code HttpServerConfigCustomizer}, and the access-log handler is
  * built by the HTTP recorder from {@code quarkus.http.access-log.*} as the router is assembled. The only
  * remaining lever on either is the configuration the recorder reads. Hence this source.
  * <p>
