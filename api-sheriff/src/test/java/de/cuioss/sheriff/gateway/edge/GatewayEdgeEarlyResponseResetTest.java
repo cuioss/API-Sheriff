@@ -497,7 +497,7 @@ class GatewayEdgeEarlyResponseResetTest {
     @DisplayName("uploads still sending when answered early: each answered whole, then reset by the gateway; no GOAWAY")
     void uploadsStillSendingWhenAnsweredStayOnOneConnection() throws Exception {
         assertUploadsStillSendingWhenAnsweredStayOnOneConnection(
-                withRstFloodLimit(new HttpServerConfig(new HttpServerOptions()), RESET_LIMIT), upstreamPoolSize());
+                withRstFloodLimit(singleWindowServerConfig(), RESET_LIMIT), upstreamPoolSize());
     }
 
     /**
@@ -1122,7 +1122,7 @@ class GatewayEdgeEarlyResponseResetTest {
      * @return the port the edge listens on
      */
     private int startEdge(EdgeHardeningOptions hardening) throws Exception {
-        return startEdge(hardening, new HttpServerConfig(new HttpServerOptions()));
+        return startEdge(hardening, singleWindowServerConfig());
     }
 
     /**
@@ -1166,7 +1166,21 @@ class GatewayEdgeEarlyResponseResetTest {
      */
     private static HttpServerConfig edgeServerOptions() {
         HttpServerConfig options = new HttpServerConfig(new HttpServerOptions());
+        options.getHttp2Config().setInitialSettings(new Http2Settings());
         new EdgeHardeningOptions().customizeHttpServer(options);
+        return options;
+    }
+
+    /**
+     * A front server announcing the transport's 100-stream, 65,535-byte single-stream window, the
+     * defaults these cases were calibrated for under Vert.x 4: the held-back bodies use up the
+     * connection's own window, and retries see the same flow-control behavior.
+     */
+    private static HttpServerConfig singleWindowServerConfig() {
+        HttpServerConfig options = new HttpServerConfig(new HttpServerOptions());
+        options.getHttp2Config()
+                .setInitialSettings(new Http2Settings().setMaxConcurrentStreams(100))
+                .setConnectionWindowSize(Http2Settings.DEFAULT_INITIAL_WINDOW_SIZE);
         return options;
     }
 

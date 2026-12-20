@@ -337,7 +337,7 @@ services:
   # Exposes unary echo, server-streaming echo, and a deliberately-failing method
   # (non-OK grpc-status) so GrpcProxyIT can assert echo, streaming, and trailer/status
   # relay through the gateway. Reached by the gateway on the internal network as
-  # grpc-echo:9000 (separate gRPC server); no host port is published. The image only
+  # grpc-echo:9000 (gRPC on its HTTP server); no host port is published. The image only
   # copies the fast-jar the host reactor built into ./target/quarkus-app (the
   # grpc-echo-build execution of the integration-tests and jfr Maven profiles), so the
   # build context is this directory and the image build fails when that directory is

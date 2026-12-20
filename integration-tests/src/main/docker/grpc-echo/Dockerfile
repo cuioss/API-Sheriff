@@ -35,9 +35,9 @@ EXPOSE 9000
 # Drop privileges: run the echo service as a non-root numeric UID (no /etc/passwd entry needed).
 USER 10001:10001
 
+# Quarkus 4 serves gRPC on the HTTP listener itself (the separate gRPC server was removed),
+# so the echo port is the HTTP port.
 ENTRYPOINT ["java", \
-    "-Dquarkus.grpc.server.use-separate-server=true", \
-    "-Dquarkus.grpc.server.host=0.0.0.0", \
-    "-Dquarkus.grpc.server.port=9000", \
     "-Dquarkus.http.host=0.0.0.0", \
+    "-Dquarkus.http.port=9000", \
     "-jar", "quarkus-run.jar"]
