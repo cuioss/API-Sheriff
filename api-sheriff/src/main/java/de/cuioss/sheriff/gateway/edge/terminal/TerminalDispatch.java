@@ -883,7 +883,12 @@ public final class TerminalDispatch {
             // A quiet upstream gives the relay no write that could fail, so the client leaving is
             // observed on its own: a response that closes before it ended fails the outcome at once.
             ctx.addEndHandler(ended -> {
-                if (ended.failed()) {
+                // Under Vert.x 5 an HTTP/2 stream closed by its normal response end may report the
+                // close handler before the end handler, as a failed end of a response that has already
+                // been ended. The answer is whole then — the relay outcome settles from the relay's
+                // own future — and failing it here would reset an upstream exchange that completed and
+                // close its pooled connection under the next request.
+                if (ended.failed() && !ctx.response().ended()) {
                     outcome.tryFail(ended.cause());
                 }
             });
@@ -901,8 +906,13 @@ public final class TerminalDispatch {
             outcome.future().onFailure(failure -> {
                 // The one reset site for a relay that failed to start, failed after the hand-over, or
                 // lost its client: nothing reads the upstream body any more, so release the exchange
-                // instead of letting it drain or idle.
-                DispatchStage.resetUpstreamRequest(upstream.request());
+                // instead of letting it drain or idle. A response that has already ended completed its
+                // exchange — the upstream body was read whole before the end, or the early-answer end
+                // rule already reset the request — and resetting it would close a pooled connection the
+                // next request may hold.
+                if (!ctx.response().ended()) {
+                    DispatchStage.resetUpstreamRequest(upstream.request());
+                }
                 if (endHandedOver.get()) {
                     // The relay had already handed its end to the one end rule — on HTTP/2 still waiting
                     // for request data to stop — so the client left an answer that was relayed whole.

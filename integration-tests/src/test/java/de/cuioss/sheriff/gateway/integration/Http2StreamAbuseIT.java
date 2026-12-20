@@ -497,6 +497,8 @@ class Http2StreamAbuseIT extends BaseIntegrationTest {
 
         private final NetSocket socket;
         private final int port;
+        /** The ALPN protocol negotiated during the TLS handshake, read before the connection can close. */
+        private final String negotiatedProtocol;
         /** Bytes received and not yet parsed into a whole frame; touched on the event loop only. */
         private Buffer pending = Buffer.buffer();
         private final Set<Integer> answeredStreams = ConcurrentHashMap.newKeySet();
@@ -530,6 +532,7 @@ class Http2StreamAbuseIT extends BaseIntegrationTest {
         private RawTlsHttp2Connection(NetSocket socket, int port) {
             this.socket = socket;
             this.port = port;
+            this.negotiatedProtocol = socket.applicationLayerProtocol();
             socket.handler(this::received);
             socket.closeHandler(end -> closed.complete(null));
             // A reset after the gateway ended the connection is an expected outcome; the close handler
@@ -636,7 +639,7 @@ class Http2StreamAbuseIT extends BaseIntegrationTest {
 
         /** The ALPN protocol the TLS handshake negotiated. */
         String negotiatedProtocol() {
-            return socket.applicationLayerProtocol();
+            return negotiatedProtocol;
         }
 
         /** Whether a response {@code HEADERS} frame arrived for {@code streamId}. */
