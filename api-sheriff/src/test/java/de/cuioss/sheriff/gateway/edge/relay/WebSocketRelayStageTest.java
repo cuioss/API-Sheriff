@@ -51,6 +51,7 @@ import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import javax.crypto.spec.SecretKeySpec;
 
+
 import de.cuioss.sheriff.gateway.ApiSheriffLogMessages;
 import de.cuioss.sheriff.gateway.bff.cookie.CookieSessionBinding;
 import de.cuioss.sheriff.gateway.bff.cookie.SealedSessionCookieCodec;
@@ -2046,7 +2047,7 @@ class WebSocketRelayStageTest {
             Process process = new ProcessBuilder(binary.get(), "-nP", "-iTCP:" + port, "-sTCP:LISTEN")
                     .redirectErrorStream(true)
                     .start();
-            if (!process.waitFor(LSOF_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+            if (!process.waitFor(Duration.ofSeconds(LSOF_TIMEOUT_SECONDS))) {
                 process.destroyForcibly();
                 return "lsof unavailable (no answer within " + LSOF_TIMEOUT_SECONDS + "s)";
             }

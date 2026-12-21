@@ -29,6 +29,7 @@ import java.util.OptionalInt;
 import java.util.Set;
 import java.util.regex.Pattern;
 
+
 import de.cuioss.sheriff.gateway.config.validation.rule.RuleSupport;
 import io.quarkus.qute.Engine;
 import io.quarkus.qute.Expression;

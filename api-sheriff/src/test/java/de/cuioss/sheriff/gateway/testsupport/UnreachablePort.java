@@ -23,8 +23,8 @@ import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.BitSet;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
@@ -200,7 +200,7 @@ public final class UnreachablePort {
             output = new String(stdout.readAllBytes(), StandardCharsets.US_ASCII).strip();
         }
         try {
-            if (!sysctl.waitFor(SYSCTL_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+            if (!sysctl.waitFor(Duration.ofSeconds(SYSCTL_TIMEOUT_SECONDS))) {
                 sysctl.destroyForcibly();
                 throw new IOException(BSD_SYSCTL + " " + BSD_RANGE_FIRST + " did not finish");
             }

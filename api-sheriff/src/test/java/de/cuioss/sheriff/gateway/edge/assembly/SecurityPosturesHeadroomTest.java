@@ -18,6 +18,7 @@ package de.cuioss.sheriff.gateway.edge.assembly;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
+
 import de.cuioss.sheriff.gateway.bff.pending.BindingCookieCodec;
 import de.cuioss.sheriff.gateway.bff.pending.PendingAuthorizationRecord;
 import org.junit.jupiter.api.DisplayName;

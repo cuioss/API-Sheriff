@@ -12,6 +12,7 @@
 
 image:https://github.com/cuioss/API-Sheriff/actions/workflows/maven.yml/badge.svg?branch=main[Java CI with Maven,link=https://github.com/cuioss/API-Sheriff/actions/workflows/maven.yml]
 image:https://github.com/cuioss/API-Sheriff/actions/workflows/integration-tests.yml/badge.svg[Integration Tests,link=https://github.com/cuioss/API-Sheriff/actions/workflows/integration-tests.yml]
+image:https://img.shields.io/badge/Java-25-ed8b00[Java 25,link=https://openjdk.org/projects/jdk/25/]
 
 image:https://img.shields.io/github/last-commit/cuioss/API-Sheriff/main[Last Build,link=https://github.com/cuioss/API-Sheriff/commits/main]
 image:http://img.shields.io/:license-apache-blue.svg[License,link=http://www.apache.org/licenses/LICENSE-2.0.html]

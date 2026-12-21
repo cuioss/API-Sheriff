@@ -19,6 +19,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
@@ -27,6 +28,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+
 
 import de.cuioss.tools.logging.CuiLogger;
 
@@ -384,7 +386,7 @@ public final class SocketSnapshot {
             // allowed.
             long remainingNanos = Math.min(
                     TimeUnit.SECONDS.toNanos(COMMAND_TIMEOUT_SECONDS), deadline - System.nanoTime());
-            if (remainingNanos <= 0 || !process.waitFor(remainingNanos, TimeUnit.NANOSECONDS)) {
+            if (remainingNanos <= 0 || !process.waitFor(Duration.ofNanos(remainingNanos))) {
                 process.destroyForcibly();
                 return "%s unavailable (no answer within %sms of the shared capture budget)"
                         .formatted(label, TimeUnit.NANOSECONDS.toMillis(Math.max(0, remainingNanos)));
