@@ -30,7 +30,8 @@ Pause and ask the user only for a real problem:
 - a decision that is the user's: a new dependency, a version or release setting the spec does not approve, dismissing a
   Sonar finding, the in-code suppression `CLAUDE.md`, _Sonar / Quality Gate_ allows included;
 - a required review you cannot obtain;
-- a failure you cannot fix.
+- a failure you cannot fix;
+- an active release hold (_Gates_ 6).
 
 ## Tooling
 
@@ -110,7 +111,8 @@ Every script call is `python3 .plan/execute-script.py <notation> …`, from the 
    and still rewrite files, hundreds of them unrelated to the branch: run `git status --porcelain`, attribute the
    dirty tree, revert the churn and keep the rewrite only for files the branch authored (`CLAUDE.md`, _Pre-Commit
    Process_; `doc/development/build-gate-discipline.adoc`). Fix every OpenRewrite marker as `CLAUDE.md`, _OpenRewrite
-   Markers_ says; a marker is never committed. Commit, then build with `"verify"`. Both green at the head. A compiler
+   Markers_ says; a marker is never committed. Run the gate again until it leaves the tree as it is, then build with
+   `"verify"`, and commit only that tree: both green on what you commit (`CLAUDE.md`, _Pre-Commit Process_). A compiler
    warning fails the build (`-Werror`): migrate off the construct, never `@SuppressWarnings` it.
 2. Have one fresh agent, with `plan-marshall:persona-code-reviewer` loaded, check the diff against every "Done when".
    It reports and does not edit. Fix what holds.
@@ -156,13 +158,19 @@ Every script call is `python3 .plan/execute-script.py <notation> …`, from the 
      - A file you touch later, a test file for the coverage included, brings its own findings into the pull request.
 6. If `origin/main` moved in a path outside `.plan/orchestrator/`, or the pull request reports a conflict, merge it
    into the branch and pass gates 1 and 3 to 5 again. A move confined to the orchestrator ledger needs no merge: it
-   brings no source, and the merge queue builds the merge. Then `ci pr merge-queue --pr-number <N>` and
+   brings no source, and the merge queue builds the merge. Before you enqueue, check the release hold: nothing may
+   merge to `main` from a release cut until its run completes, because the release force-pushes to `main`, and on
+   Path A the hold opens at the enqueue of the release pull request (`.claude/skills/release/SKILL.md`, ADR-0035;
+   nothing enforces it). If a Release run is queued or in progress (`gh run list --workflow release`), or a pull
+   request that changes the version in `.github/project.yml` is in the merge queue, do not enqueue: stop and tell the
+   user. Then `ci pr merge-queue --pr-number <N>` and
    `ci pr wait-for-queue-settle --pr-number <N> --timeout 540`, until it settles `merged`. Confirm with `ci pr view`
    that the state reads `merged` with a merge commit. If the queue drops it, find out why, fix it, pass the gates
    again and enqueue again.
 7. A pull request that touches `.github/project.yml` starts the Release workflow on merge: read its run afterwards
-   (`gh run list --workflow release`, `gh run view`), confirm the `release / guard` job succeeded and no tag exists, and
-   record it. Never change `release.current-version` or `release.next-version`.
+   (`gh run list --workflow release`, `gh run view`), confirm the `release / guard` job succeeded, record its
+   decision, and confirm the run created no tag (`git ls-remote --tags origin` before and after). Never change
+   `release.current-version` or `release.next-version`.
 
 ## After the merge
 
@@ -192,7 +200,7 @@ steps=setup:done,implement:done,build-gate:done,self-review:<clear|budget-exhaus
 unresolved_review_threads=<from review-gate>
 review_body_findings_total=<your own count>
 review_body_findings_handled=<your own count>
-sonar_open_new_issues=<measured count|unknown>
+sonar_open_new_issues=<the open count of the Gate 5 read at the final head>
 ```
 
 3. Validate it: `plan-marshall:plan-orchestrator:orchestrator inbox landing-check --slug <slug> --message <name>`.
