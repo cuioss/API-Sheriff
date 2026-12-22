@@ -42,8 +42,9 @@ worktree from one call to the next.
 - CI and pull requests: `plan-marshall:tools-integration-ci:ci`, not the `gh` commands `CLAUDE.md` shows (same merge
   queue). Bodies: `ci pr prepare-body` (`--for create|edit`) / `prepare-comment` (`--for reply|thread-reply`) with
   `--plan-id NO_PLAN --slot <body_slot>`, write the file it returns, then the consuming verb with the same flags. The
-  consuming verb removes the file. An update of the body starts from the body `ci pr view` returns, not from a copy you
-  kept: a reviewer may have appended a section of its own (CodeRabbit's summary), which an older copy deletes.
+  consuming verb removes the file. An update of the body starts from the body `ci pr view` returns right before you
+  prepare it, not from a copy you kept: a reviewer may have appended a section of its own (CodeRabbit's summary), which
+  an older copy deletes.
 - The one read `ci` cannot do is a workflow run that is not a pull-request check (the Release run): read it with
   `gh run list` and `gh run view`, read-only.
 - Builds: only as under _Builds_, never `./mvnw`. Never `install`: a compile check uses `compile`, so `~/.m2` receives
@@ -107,10 +108,11 @@ worktree from one call to the next.
 - Meet every "Done when" as written. Do not merge, narrow or reword one.
 - Confirm or refute every HYPOTHESIS by reading code, and record `file:line`. A premise of the spec that is false is
   corrected in your work and named in the landing; it is not a reason to stop.
-- Evidence is something you ran and read. Where a fix needs a test, see the test fail without it first: write the
-  test and run it before the fix. When the fix is there already and you disable it for that run, note in the progress
-  file which files are in that state before the build starts, and remove the note when they are restored: after a
-  compaction nothing else says that the sources are not the ones to commit.
+- Evidence is something you ran and read. Where a fix needs a test, see the test fail without it first: write the test
+  and run it before the fix. When the fix is there already and you disable it for that run, note in the progress file
+  which files you are about to put in that state before you change them, and remove the note when they are restored:
+  after a compaction or a restart nothing else says that the sources are not the ones to commit. A restart that finds
+  the note restores those files before anything is committed.
 - Evidence holds for the pull request body and for every reply too: check a commit id against `git log` and a statement
   about behaviour against the code before you post it, one about a tool outside the repository against a run of that
   tool, and bring the body up to date after every push.
@@ -137,10 +139,10 @@ worktree from one call to the next.
    (`ci checks wait --timeout 540`; an answer of `deadline_exceeded` with `last_status: pending` is no failure, the
    checks take longer than one wait: call it again). A required reviewer may start on its own when the pull request
    opens: post its trigger comment (`ci pr reply`) only when neither `ci pr reviews` nor its status comment shows a
-   review by the time the checks are done. A trigger on top of a review that had already started was answered with the
-   rate limit. Make the first Sonar read of gate 5 as soon as the checks are done and fix what it lists, without waiting
-   for the review: the first analysis has listed findings on a head whose local builds were clean, and a review of a
-   head that then changes is spent.
+   review by the time the checks are done and the fixes of the first Sonar read (below) are pushed. A trigger on top of
+   a review that had already started was answered with the rate limit. Make the first Sonar read of gate 5 as soon as
+   the checks are done and fix what it lists before you trigger a reviewer: the first analysis has listed findings on a
+   head whose local builds were clean, and a review of a head that then changes is spent.
 4. Reviews: read `ci pr comments` and `ci pr reviews` after every push. Fix or answer, then resolve, every comment
    (`ci pr thread-reply` before `ci pr resolve-thread`). **Read every review body yourself**: `review-gate` counts
    inline threads and some findings, not every kind; it has reported 0 for review bodies that held findings. Answer each
