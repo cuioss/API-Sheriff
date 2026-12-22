@@ -180,7 +180,7 @@ declares `version.quarkus` (3.39.3 as of `cui-quarkus-parent` 1.7.4) and drives 
 `quarkus-maven-plugin` version and the `io.quarkus:quarkus-bom` import from that one property.
 Properties **do** inherit through a real `<parent>`; what cannot supply them is an *imported* BOM.
 `pom.xml` restates the `quarkus-bom` import deliberately — first, so it wins the smallrye-config
-convergence over `java-ee-10-bom` and `token-sheriff-bom` — using the same inherited property, so
+convergence over `token-sheriff-bom` — using the same inherited property, so
 the plugin and the platform still cannot drift apart.
 
 > **Why this paragraph is worth its length.** The earlier text asserted the opposite — *"the parent

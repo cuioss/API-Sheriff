@@ -72,7 +72,7 @@
             <!-- version.quarkus is INHERITED from de.cuioss:cui-quarkus-parent - never declared
                  locally. That parent imports this same BOM, but an inherited import is outranked by
                  every child-declared one, so it is restated HERE, FIRST, deliberately: it must win
-                 the smallrye-config convergence over java-ee-10-bom and token-sheriff-bom below
+                 the smallrye-config convergence over token-sheriff-bom below
                  (see the token-sheriff-bom comment). Dropping it and relying on the inherited
                  import silently inverts that precedence - verified as a hard build failure.
                  Restating costs nothing: same coordinate, same inherited property, so the plugin
@@ -86,14 +86,14 @@
             </dependency>
             <dependency>
                 <groupId>de.cuioss</groupId>
-                <artifactId>java-ee-orthogonal</artifactId>
+                <artifactId>jakarta-ee-orthogonal</artifactId>
                 <version>${version.cui.parent}</version>
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
             <dependency>
                 <groupId>de.cuioss</groupId>
-                <artifactId>java-ee-10-bom</artifactId>
+                <artifactId>jakarta-ee-bom</artifactId>
                 <version>${version.cui.parent}</version>
                 <type>pom</type>
                 <scope>import</scope>

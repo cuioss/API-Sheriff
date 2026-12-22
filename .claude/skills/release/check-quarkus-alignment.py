@@ -3,12 +3,11 @@
 
 Why this exists
 ---------------
-``java-ee-10-bom`` pins ``io.smallrye.config:*``, and ``quarkus-bom`` inherits
-``java-ee-10-bom`` as its *parent*, so those pins beat the ``io.quarkus:quarkus-bom``
-it imports. The version therefore has to equal the smallrye-config release Quarkus
-itself was built against. A *newer* one is not safe: Quarkus' deployment classes are
-compiled against one specific release, so even an internally coherent newer stack
-fails augmentation with
+``token-sheriff-bom`` brings its own ``io.smallrye.config:*`` versions along, and they
+beat the ones of ``io.quarkus:quarkus-bom`` as soon as it is imported first. The version
+therefore has to equal the smallrye-config release Quarkus itself was built against.
+A *newer* one is not safe: Quarkus' deployment classes are compiled against one
+specific release, so even an internally coherent newer stack fails augmentation with
 
     failed to access io.smallrye.config.ConfigMappingLoader$ConfigMappingImplementation
     from io.quarkus.deployment.configuration.ConfigMappingUtils
