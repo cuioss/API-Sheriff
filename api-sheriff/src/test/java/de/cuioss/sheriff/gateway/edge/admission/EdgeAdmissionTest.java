@@ -49,10 +49,14 @@ import org.junit.jupiter.api.Test;
  * <p>
  * Both threads of a round are released from a spin barrier, so both are already running when the
  * round starts. A latch wakes its waiters one at a time, and on a loaded runner the drain's single
- * flag write then won every round, which left the control with nothing admitted. The race also keeps
- * running rounds until enough of them admitted, up to a cap, instead of a fixed number of rounds, and
- * fails when the cap is reached first. A round whose threads were not both running when it was
- * released counts as unsettled.
+ * flag write then won every round, which left the control with nothing admitted. The spin barrier alone
+ * is not enough either: the drain needs a single write to win, the admission has to take a permit and
+ * count itself first, and how often that still succeeds depends on the machine. The admission therefore
+ * gets a head start that adjusts itself: one spin longer after a refused round, one shorter after an
+ * admitted one. That keeps the rounds at the point where the outcome tips, which is also where an
+ * admission that read the flag too early would slip past the drain. The race keeps running rounds until
+ * enough of them admitted, up to a cap, instead of a fixed number of rounds, and fails when the cap is
+ * reached first. A round whose threads were not both running when it was released counts as unsettled.
  * <p>
  * The held-answer sub-budget is pinned in {@link HeldAnswerSubBudget}: a hold swaps the general permit
  * for a held one, a full sub-budget changes nothing, and every permit and the in-flight count go back
@@ -134,14 +138,18 @@ class EdgeAdmissionTest {
     void admissionRacingTheDrainIsNeverAdmittedAfterTheDrainReturned() throws Exception {
         int admittedRounds = 0;
         int rounds = 0;
+        int headStart = 0;
         List<Integer> admittedAfterTheDrain = new ArrayList<>();
         List<Integer> unsettled = new ArrayList<>();
 
         for (int round = 0; round < MAX_RACE_ROUNDS && admittedRounds < ADMITTED_ROUNDS_WANTED; round++) {
             rounds++;
-            RaceOutcome outcome = race();
+            RaceOutcome outcome = race(headStart);
             if (outcome.admitted()) {
                 admittedRounds++;
+                headStart = Math.max(0, headStart - 1);
+            } else {
+                headStart++;
             }
             if (outcome.admittedAfterTheDrainReturned()) {
                 admittedAfterTheDrain.add(round);
@@ -428,8 +436,10 @@ class EdgeAdmissionTest {
      * One round: a fresh admission, a drain and an admission released together from a spin barrier.
      * The admitting thread reads whether the drain had returned right after its admission succeeded,
      * and only then releases the request, so a drain still waiting for it cannot have returned yet.
+     *
+     * @param headStart how many spins the drain waits after the release, so the admission can win
      */
-    private static RaceOutcome race() throws InterruptedException {
+    private static RaceOutcome race(int headStart) throws InterruptedException {
         EdgeAdmission racing = new EdgeAdmission(HARDENING);
         AtomicInteger running = new AtomicInteger();
         AtomicBoolean go = new AtomicBoolean();
@@ -439,6 +449,9 @@ class EdgeAdmissionTest {
 
         Thread drain = Thread.ofPlatform().daemon().start(() -> {
             awaitRelease(running, go);
+            for (int spin = 0; spin < headStart; spin++) {
+                Thread.onSpinWait();
+            }
             racing.drain();
             drainReturned.set(true);
         });
