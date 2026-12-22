@@ -178,6 +178,7 @@ itself.
 - JUnit 5 exclusively, AAA pattern (Arrange-Act-Assert)
 - Minimum 80% coverage
 - CUI Test Generator for test data (`@GeneratorsSource` preferred)
+- A test that reads the records of the test log handler (`TestLoggerFactory.getTestHandler().getRecords()`) while another thread may still log, such as a thread of a mock server or a scheduler, reads a copy (`List.copyOf`): the list of `cui-test-juli-logger` 2.1.4 is a `Collections.synchronizedList`, which guards a copy and not an iteration. `SheriffDebugCapture` does so.
 - **Forbidden**: Mockito, PowerMock, Hamcrest
 - **A configuration key that parses is not a configuration key that acts.** Ask: *if the key were deleted entirely, would any test go red?* If not, the control it names is not test-proven — that is all a green suite settles, so trace the key to its production reader before concluding anything about whether it is in effect — see `doc/development/declared-limit-assertion-coverage.adoc`
 
