@@ -115,6 +115,7 @@ itself.
 - JUnit 5 only, arranged as Arrange-Act-Assert
 - Minimum 80% coverage
 - CUI Test Generator for test data, `@GeneratorsSource` preferred
+- A test that reads the records of the test log handler (`TestLoggerFactory.getTestHandler().getRecords()`) while another thread may still log, such as a thread of a mock server or a scheduler, reads a copy (`List.copyOf`): the list of `cui-test-juli-logger` 2.1.4 is a `Collections.synchronizedList`, which guards a copy and not an iteration. `SheriffDebugCapture` does so.
 - Forbidden: Mockito, PowerMock, Hamcrest
 
 ### Javadoc
