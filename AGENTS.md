@@ -159,7 +159,9 @@ Parent POM is `de.cuioss:cui-quarkus-parent`, version pinned in the root `pom.xm
 
 This section governs ad-hoc changes. Work executed through plan-marshall is governed by
 `.plan/marshal.json` and the per-plan execution manifest instead, including merge behaviour,
-review triage and branch cleanup.
+review triage and branch cleanup. A `/land-spec` run (`.claude/skills/land-spec/SKILL.md`), which
+the user starts to implement one staged orchestrator spec, counts as such work: it merges through
+the merge queue without asking once its gates hold.
 
 `main` is branch-protected in every cuioss repository — a direct push is never allowed. Batch
 related changes into one pull request; open a second only when one would exceed 150 changed

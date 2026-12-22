@@ -219,7 +219,7 @@ See `doc/development/sonar-quality-gate.adoc` for the complete compliance policy
 
 ## Git Workflow
 
-**Scope**: the manual workflow below applies to ad-hoc (non-plan-marshall) changes only. Work executed through plan-marshall (`/plan-marshall` plans) is governed by the plan-marshall configuration (`.plan/marshal.json` and the per-plan execution manifest) — including merge behavior (`final_merge_without_asking`, merge queue), review-comment triage, and branch cleanup — and merges without a manual approval prompt when so configured.
+**Scope**: the manual workflow below applies to ad-hoc (non-plan-marshall) changes only. Work executed through plan-marshall (`/plan-marshall` plans) is governed by the plan-marshall configuration (`.plan/marshal.json` and the per-plan execution manifest) — including merge behavior (`final_merge_without_asking`, merge queue), review-comment triage, and branch cleanup — and merges without a manual approval prompt when so configured. A `/land-spec` run (`.claude/skills/land-spec/SKILL.md`), which the user starts with the spec path to implement one staged orchestrator spec, is plan-marshall work in this sense: it merges through the merge queue without a manual approval prompt once its gates hold, not under the ad-hoc approval of step 7.
 
 **Minimize the number of PRs.** Batch related changes into a single PR rather than splitting them; only open a second PR when a single one would exceed 150 changed files.
 
