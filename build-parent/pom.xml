@@ -238,7 +238,7 @@
 
     <!-- ==== (2b) The Quarkus platform ================================================== -->
     <!-- Deliberately NOT imported here. api-sheriff-parent imports io.quarkus:quarkus-bom FIRST
-         in its <dependencyManagement> - ahead of java-ee-10-bom and token-sheriff-bom, which is the
+         in its <dependencyManagement> - ahead of jakarta-ee-bom and token-sheriff-bom, which is the
          order the smallrye-config convergence depends on - and a consumer inherits that list,
          order included. A second import at this level would only ever duplicate that entry: it
          names the same coordinate at the same inherited ${version.quarkus}, and it would take
