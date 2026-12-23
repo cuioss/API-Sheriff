@@ -101,7 +101,8 @@ worktree from one call to the next.
   default is 300 s), for a measured one the plan has made longer, as a new module does, and for any command while other
   builds load the machine, as a second session does: the bound comes from a measured duration, which a loaded machine
   exceeds. Run it once more with an explicit higher `--timeout`; the end of the log says whether a test had failed by
-  then. Never blindly retry a `killed` one.
+  then: a failed test is a failure to fix before the retry, never one a green retry passes over. Never blindly retry a
+  `killed` one.
 - Read `status`, `errors` and `log_file` of every result. The answer of `build_server wait` holds no test count: it
   is at the end of the log `log_file` names.
 
