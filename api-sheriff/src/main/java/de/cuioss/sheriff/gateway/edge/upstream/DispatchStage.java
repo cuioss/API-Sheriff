@@ -2576,8 +2576,10 @@ public final class DispatchStage {
      * The forward then finds the request ended and refuses the chunk. Every abort is claimed before its reset, so
      * that refusal always finds the claim: the chunk is dropped, not forwarded, and nothing is thrown into the
      * inbound stream. The chunk keeps the count and the forwarded-bytes record it was given when it cleared the
-     * bounds, and the abort reason and the settlement stay those the abort left. A forward refused while no abort
-     * was claimed still fails the delivery.
+     * bounds, and the abort reason and the settlement stay those the abort left. The same holds for a chunk
+     * overtaken by an upstream that drops the request: the forwarding pipe lets go of the body, which settles it,
+     * before it ends the request. A forward refused while no abort was claimed and the body had not settled still
+     * fails the delivery.
      * <p>
      * Thread-safe: chunks arrive on the inbound connection's event loop, the consumer pauses and
      * resumes from either loop, and the timers fire on the loop they were scheduled from. The last
@@ -2973,13 +2975,15 @@ public final class DispatchStage {
                 try {
                     dataHandler.handle(chunk);
                 } catch (IllegalStateException requestEnded) {
-                    if (abortReason.get() == null) {
+                    if (abortReason.get() == null && !settled.get()) {
                         throw requestEnded;
                     }
                     // An abort claimed on another loop since the check above — the request-body deadline fires on
                     // the upstream request's own context — reset the upstream request before this chunk reached
                     // it. Every abort is claimed before its reset, so the claim is visible here; the chunk is dropped.
-                    LOGGER.debug("A chunk reached an upstream request an abort had already reset and was dropped: %s",
+                    // Or the upstream dropped the request since the check above: the forwarding pipe then lets go of
+                    // this body, which settles it, before it ends the request — so the settling is visible here.
+                    LOGGER.debug("A chunk reached an upstream request that had already ended and was dropped: %s",
                             requestEnded.getMessage());
                 }
             }

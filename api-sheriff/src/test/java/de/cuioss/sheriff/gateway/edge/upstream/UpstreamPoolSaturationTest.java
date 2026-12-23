@@ -838,12 +838,18 @@ class UpstreamPoolSaturationTest {
             Awaits.teardown(vertx.close(), "Vert.x to close");
         }
 
-        /** Runs {@code action} on the inbound side's event loop and waits until it has run. */
+        /** Runs {@code action} on the inbound side's event loop and waits until it has run; what it throws fails the case. */
         private void onLoop(Runnable action) throws Exception {
             Promise<Void> ran = Promise.promise();
             loop.runOnContext(_ -> {
-                action.run();
-                ran.complete();
+                // Whatever the step throws has to reach the case, which would otherwise wait for it in vain.
+                // cui-rewrite:disable InvalidExceptionUsageRecipe
+                try {
+                    action.run();
+                    ran.complete();
+                } catch (RuntimeException thrown) {
+                    ran.fail(thrown);
+                }
             });
             Awaits.connect(ran.future(), "the inbound side's event loop to run the step");
         }
