@@ -23,8 +23,9 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 
 
@@ -39,20 +40,13 @@ import org.junit.jupiter.api.Test;
  * admitted any more, a refused request leaves nothing behind for a later drain to wait for, and a
  * drain waits for every request admitted before it.
  * <p>
- * The race case is the regression pin for the order of the accesses in {@link EdgeAdmission#tryAdmit()}:
- * the admission publishes its claim before it reads the draining flag, and the drain sets the flag
- * before it reads the in-flight count. With that order an admission that succeeds is always one the
- * drain waits for, so it is never admitted after the drain has returned. With the flag read first,
- * an admission can pass the check, the drain can read zero in flight and return, and the admission
- * then completes after the drain has finished. The race also requires at least one admitted round: a
- * race in which no round admits observes nothing about that order and must not pass.
- * <p>
- * Both threads of a round are released from a spin barrier, so both are already running when the
- * round starts. A latch wakes its waiters one at a time, and on a loaded runner the drain's single
- * flag write then won every round, which left the control with nothing admitted. The race also keeps
- * running rounds until enough of them admitted, up to a cap, instead of a fixed number of rounds, and
- * fails when the cap is reached first. A round whose threads were not both running when it was
- * released counts as unsettled.
+ * The order of the accesses in {@link EdgeAdmission#tryAdmit()} is pinned without a race: the admission
+ * publishes its claim before it reads the draining flag. With the flag read first, an admission can pass
+ * the check, the drain can read zero in flight and return, and the admission then completes after the
+ * drain has finished. The case runs a complete drain at the moment the admission takes its permit, which
+ * is between the two steps of that wrong order, so it fails every time instead of once in many rounds.
+ * It does not cover a flag read between taking the permit and counting the request, nor the order inside
+ * {@link EdgeAdmission#drain()}.
  * <p>
  * The held-answer sub-budget is pinned in {@link HeldAnswerSubBudget}: a hold swaps the general permit
  * for a held one, a full sub-budget changes nothing, and every permit and the in-flight count go back
@@ -75,12 +69,6 @@ class EdgeAdmissionTest {
     private static final Duration HELD = Duration.ofMillis(300);
 
     private static final int REFUSED_ATTEMPTS = 1_000;
-
-    /** The race runs until this many rounds admitted; an admitted round costs the drain at most one 50 ms poll. */
-    private static final int ADMITTED_ROUNDS_WANTED = 50;
-
-    /** The cap on the race's rounds. A round that admits nothing costs microseconds. */
-    private static final int MAX_RACE_ROUNDS = 5_000;
 
     private final EdgeAdmission admission = new EdgeAdmission(HARDENING);
 
@@ -130,37 +118,27 @@ class EdgeAdmissionTest {
     }
 
     @Test
-    @DisplayName("an admission racing the drain is never admitted after the drain has returned")
-    void admissionRacingTheDrainIsNeverAdmittedAfterTheDrainReturned() throws Exception {
-        int admittedRounds = 0;
-        int rounds = 0;
-        List<Integer> admittedAfterTheDrain = new ArrayList<>();
-        List<Integer> unsettled = new ArrayList<>();
+    @DisplayName("an admission is refused when the drain completes while it takes its permit")
+    void admissionIsRefusedWhenTheDrainCompletesWhileItTakesItsPermit() {
+        AtomicReference<EdgeAdmission> drained = new AtomicReference<>();
+        Semaphore permits = new Semaphore(HARDENING.admissionCap()) {
+            @Override
+            public boolean tryAcquire() {
+                drained.get().drain();
+                return super.tryAcquire();
+            }
+        };
+        drained.set(new EdgeAdmission(HARDENING, permits));
 
-        for (int round = 0; round < MAX_RACE_ROUNDS && admittedRounds < ADMITTED_ROUNDS_WANTED; round++) {
-            rounds++;
-            RaceOutcome outcome = race();
-            if (outcome.admitted()) {
-                admittedRounds++;
-            }
-            if (outcome.admittedAfterTheDrainReturned()) {
-                admittedAfterTheDrain.add(round);
-            }
-            if (!outcome.settled()) {
-                unsettled.add(round);
-            }
-        }
+        boolean admitted = assertTimeoutPreemptively(PROMPT, () -> drained.get().tryAdmit(),
+                "the drain has nothing in flight to wait for");
 
-        int admitted = admittedRounds;
-        assertAll("%d rounds of tryAdmit() against drain(), %d of them admitted".formatted(rounds, admitted),
-                () -> assertTrue(admitted >= ADMITTED_ROUNDS_WANTED,
-                        "control: %d rounds must admit within %d, or the race did not sample the case it pins"
-                                .formatted(ADMITTED_ROUNDS_WANTED, MAX_RACE_ROUNDS)),
-                () -> assertEquals(List.of(), admittedAfterTheDrain,
-                        "an admission that succeeds must be one the drain waits for"),
-                () -> assertEquals(List.of(), unsettled,
-                        "every round's threads must both run before its release, "
-                                + "and finish once the admitted request is released"));
+        assertAll("an admission overtaken by a complete drain",
+                () -> assertFalse(admitted, "a request must not be admitted once the drain has returned"),
+                () -> assertEquals(HARDENING.admissionCap(), permits.availablePermits(),
+                        "the refusal hands its permit back"),
+                () -> assertTimeoutPreemptively(PROMPT, () -> drained.get().drain(),
+                        "the refusal left no in-flight count to wait for"));
     }
 
     /**
@@ -425,65 +403,6 @@ class EdgeAdmissionTest {
     }
 
     /**
-     * One round: a fresh admission, a drain and an admission released together from a spin barrier.
-     * The admitting thread reads whether the drain had returned right after its admission succeeded,
-     * and only then releases the request, so a drain still waiting for it cannot have returned yet.
-     */
-    private static RaceOutcome race() throws InterruptedException {
-        EdgeAdmission racing = new EdgeAdmission(HARDENING);
-        AtomicInteger running = new AtomicInteger();
-        AtomicBoolean go = new AtomicBoolean();
-        AtomicBoolean drainReturned = new AtomicBoolean();
-        AtomicBoolean admitted = new AtomicBoolean();
-        AtomicBoolean admittedAfterTheDrainReturned = new AtomicBoolean();
-
-        Thread drain = Thread.ofPlatform().daemon().start(() -> {
-            awaitRelease(running, go);
-            racing.drain();
-            drainReturned.set(true);
-        });
-        Thread admit = Thread.ofPlatform().daemon().start(() -> {
-            awaitRelease(running, go);
-            if (racing.tryAdmit()) {
-                admitted.set(true);
-                admittedAfterTheDrainReturned.set(drainReturned.get());
-                racing.releaseAdmission(routingContext(), new AtomicBoolean());
-            }
-        });
-        boolean bothRunning = release(running, go);
-        boolean admitSettled = admit.join(PROMPT);
-        boolean drainSettled = drain.join(PROMPT);
-
-        return new RaceOutcome(admitted.get(), admittedAfterTheDrainReturned.get(),
-                bothRunning && admitSettled && drainSettled);
-    }
-
-    /** Announces the thread as running, then spins until the round is released. */
-    private static void awaitRelease(AtomicInteger running, AtomicBoolean go) {
-        running.incrementAndGet();
-        while (!go.get()) {
-            Thread.onSpinWait();
-        }
-    }
-
-    /**
-     * Releases the round once both threads are running, or after {@link #PROMPT} when one never
-     * starts, so no thread spins forever.
-     *
-     * @return whether both threads were running at the release; a round released without them did
-     *         not race and is reported unsettled
-     */
-    private static boolean release(AtomicInteger running, AtomicBoolean go) {
-        long deadline = System.nanoTime() + PROMPT.toNanos();
-        while (running.get() < 2 && System.nanoTime() < deadline) {
-            Thread.onSpinWait();
-        }
-        boolean bothRunning = running.get() == 2;
-        go.set(true);
-        return bothRunning;
-    }
-
-    /**
      * A {@link RoutingContext} backed by a map for {@code get} and {@code put}, the only calls the
      * admission makes on it; every other call fails the test.
      */
@@ -498,16 +417,5 @@ class EdgeAdmissionTest {
                     }
                     default -> throw new AssertionError("the admission release must not call " + method.getName());
                 });
-    }
-
-    /**
-     * What one race round observed.
-     *
-     * @param admitted                      whether the racing admission succeeded
-     * @param admittedAfterTheDrainReturned whether it succeeded after the drain had already returned
-     * @param settled                       whether both threads were running at the release and finished
-     *                                      within {@link #PROMPT}
-     */
-    private record RaceOutcome(boolean admitted, boolean admittedAfterTheDrainReturned, boolean settled) {
     }
 }
