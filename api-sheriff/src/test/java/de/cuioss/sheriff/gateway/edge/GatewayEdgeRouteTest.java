@@ -483,8 +483,8 @@ class GatewayEdgeRouteTest {
             Router router = Router.router(vertx);
             router.route().handler(ctx -> upstreamClient
                     .request(HttpMethod.GET, upstream.actualPort(), LoopbackHost.ADDRESS, "/")
-                    .compose(HttpClientRequest::send)
-                    .compose(response -> response.end().map(response))
+                    .compose(request -> request.send()
+                            .compose(response -> response.end().map(response)))
                     .onSuccess(ended -> TerminalDispatch.relayOnEventLoop(ctx, List.of(), ended, end -> new ResponseStage(
                             GatewayCookies.of(ConfigFixtures.gateway().build()))
                             .relay(ended, ctx.response(), false, null, CookiesConfig.NONE, false, Map.of(), Map.of(),
@@ -496,9 +496,9 @@ class GatewayEdgeRouteTest {
             try {
                 String answer = Awaits.connect(client
                                 .request(HttpMethod.GET, front.actualPort(), LoopbackHost.ADDRESS, "/")
-                                .compose(HttpClientRequest::send)
-                                .compose(response -> response.body()
-                                        .map(body -> response.statusCode() + " [" + body + "]")),
+                                .compose(request -> request.send()
+                                        .compose(response -> response.body()
+                                                .map(body -> response.statusCode() + " [" + body + "]"))),
                         "the answer to a relay that could not start");
 
                 assertEquals("502 []", answer,
@@ -543,9 +543,9 @@ class GatewayEdgeRouteTest {
             try {
                 String answer = Awaits.connect(client
                                 .request(HttpMethod.GET, front.actualPort(), LoopbackHost.ADDRESS, "/")
-                                .compose(HttpClientRequest::send)
-                                .compose(response -> response.body()
-                                        .map(body -> response.statusCode() + " [" + body + "]")),
+                                .compose(request -> request.send()
+                                        .compose(response -> response.body()
+                                                .map(body -> response.statusCode() + " [" + body + "]"))),
                         "the answer to a relay whose end threw before it was written");
 
                 assertEquals("502 []", answer, "an end that was never written leaves the failure to be answered");
@@ -616,9 +616,9 @@ class GatewayEdgeRouteTest {
                 // Act
                 String answer = Awaits.connect(client
                                 .request(HttpMethod.GET, front.actualPort(), LoopbackHost.ADDRESS, "/")
-                                .compose(HttpClientRequest::send)
-                                .compose(response -> response.body()
-                                        .map(body -> response.statusCode() + " [" + body + "]")),
+                                .compose(request -> request.send()
+                                        .compose(response -> response.body()
+                                                .map(body -> response.statusCode() + " [" + body + "]"))),
                         "the answer to a relay that could not start");
                 Awaits.connect(upstreamConnectionClosed,
                         "the gateway's upstream client to see the connection of the unrelayed response closed");
@@ -628,9 +628,9 @@ class GatewayEdgeRouteTest {
                 String next = Awaits.connect(upstreamClient
                                 .request(HttpMethod.GET, upstream.actualPort(), LoopbackHost.ADDRESS,
                                         ANSWERING_PATH)
-                                .compose(HttpClientRequest::send)
-                                .compose(response -> response.body()
-                                        .map(body -> response.statusCode() + " " + describeBody(body))),
+                                .compose(request -> request.send()
+                                        .compose(response -> response.body()
+                                                .map(body -> response.statusCode() + " " + describeBody(body)))),
                         "the next request on the single pooled upstream connection to be answered");
 
                 // Assert
@@ -2130,13 +2130,13 @@ class GatewayEdgeRouteTest {
                 options.putHeader(header.getKey(), header.getValue());
             }
             return Awaits.connect(client.request(options)
-                            .compose(HttpClientRequest::send)
-                            .compose(response -> response.body().map(body -> new Rejection(response.statusCode(),
-                                    response.headers().entries().stream()
-                                            .map(entry -> entry.getKey().toLowerCase(Locale.ROOT) + ": "
-                                                    + entry.getValue())
-                                            .sorted().toList(),
-                                    body == null ? "" : body.toString()))),
+                            .compose(request -> request.send()
+                                    .compose(response -> response.body().map(body -> new Rejection(response.statusCode(),
+                                            response.headers().entries().stream()
+                                                    .map(entry -> entry.getKey().toLowerCase(Locale.ROOT) + ": "
+                                                            + entry.getValue())
+                                                    .sorted().toList(),
+                                            body == null ? "" : body.toString())))),
                     "the edge response to " + method + " " + uri);
         }
     }

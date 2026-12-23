@@ -408,11 +408,11 @@ class GrpcDispatchStageTest {
             MultiMap trailers = Awaits.connect(client
                     .request(io.vertx.core.http.HttpMethod.POST, frontPort, LoopbackHost.ADDRESS,
                             "/svc.Service/Method")
-                    .compose(req -> req.send())
-                    .compose(resp -> resp.body().map(buffer -> {
-                        body.set(buffer);
-                        return resp.trailers();
-                    })), "the relayed gRPC response and its trailers");
+                    .compose(request -> request.send()
+                            .compose(resp -> resp.body().map(buffer -> {
+                                body.set(buffer);
+                                return resp.trailers();
+                            }))), "the relayed gRPC response and its trailers");
 
             // Assert — the opaque frame is streamed through and the gRPC status trailers reach the client
             assertEquals("opaque-grpc-frame", body.get().toString(),
@@ -432,11 +432,11 @@ class GrpcDispatchStageTest {
             MultiMap trailers = Awaits.connect(client
                     .request(io.vertx.core.http.HttpMethod.POST, frontPort, LoopbackHost.ADDRESS,
                             "/svc.Service/Method")
-                    .compose(req -> req.send())
-                    .compose(resp -> resp.body().map(buffer -> {
-                        headers.set(resp.headers());
-                        return resp.trailers();
-                    })), "the relayed gRPC response headers and trailers");
+                    .compose(request -> request.send()
+                            .compose(resp -> resp.body().map(buffer -> {
+                                headers.set(resp.headers());
+                                return resp.trailers();
+                            }))), "the relayed gRPC response headers and trailers");
 
             assertEquals(List.of(ORIGIN_FRAME_OPTIONS), headers.get().getAll(FRAME_OPTIONS),
                     "the origin X-Frame-Options is kept and the default-mode gateway value is not added");
