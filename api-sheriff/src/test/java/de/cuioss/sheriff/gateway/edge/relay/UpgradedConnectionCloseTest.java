@@ -52,6 +52,7 @@ import io.vertx.ext.web.Router;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
@@ -64,6 +65,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
  */
 @EnableGeneratorController
 @DisplayName("UpgradedConnectionClose — an upgraded connection gives its connection slot back")
+@Tag("isolated-fork")
 class UpgradedConnectionCloseTest {
 
     @RegisterExtension
