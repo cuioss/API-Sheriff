@@ -97,9 +97,11 @@ worktree from one call to the next.
 - `running` or `queued` with a `job_id` is the normal answer for a build longer than 300 s, not a failure: the call is
   a bounded wait. Re-attach with `plan-marshall:build-server-client:build_server wait --job-id <id> --bound 540`, again
   until the status is terminal. Never background a routed build and never start it a second time.
-- A terminal `timeout` means the build ran past its bound. That happens for a command the project has not measured
-  (the default is 300 s), and for a measured one the plan has made longer, as a new module does: run it once more
-  with an explicit higher `--timeout`. Never blindly retry a `killed` one.
+- A terminal `timeout` means the build ran past its bound. That happens for a command the project has not measured (the
+  default is 300 s), for a measured one the plan has made longer, as a new module does, and for any command while other
+  builds load the machine, as a second session does: the bound comes from a measured duration, which a loaded machine
+  exceeds. Run it once more with an explicit higher `--timeout`; the end of the log says whether a test had failed by
+  then. Never blindly retry a `killed` one.
 - Read `status`, `errors` and `log_file` of every result. The answer of `build_server wait` holds no test count: it
   is at the end of the log `log_file` names.
 
@@ -128,21 +130,26 @@ worktree from one call to the next.
    still rewrite files, hundreds of them unrelated to the branch: run `git status --porcelain`, attribute the dirty
    tree, revert the churn and keep the rewrite only for files the branch authored (`CLAUDE.md`, _Pre-Commit Process_;
    `doc/development/build-gate-discipline.adoc`). Fix every OpenRewrite marker as `CLAUDE.md`, _OpenRewrite Markers_
-   says; a marker is never committed. Run the gate again until it leaves the tree as it is, then build with `"verify"`,
-   and commit only that tree: both green on what you commit (`CLAUDE.md`, _Pre-Commit Process_). A compiler warning
-   fails the build (`-Werror`): migrate off the construct, never `@SuppressWarnings` it. Before every run of this gate,
+   says; a marker is never committed. Run the gate again until it leaves the tree as it is. When that last green run
+   rewrote nothing and you commit the tree it left, it stands for the full verify of `CLAUDE.md`, _Pre-Commit Process_
+   2: the profile adds the license headers, OpenRewrite and a Javadoc check to `verify` and skips no test, so it
+   compiled and tested that tree. When the tree you commit is not the one it left, as after a reverted churn, build it
+   with `"verify"`: the run compiled and tested another tree. Both green on what you commit. A compiler warning fails
+   the build (`-Werror`): migrate off the construct, never `@SuppressWarnings` it. Before every run of this gate,
    `git fetch origin main` and merge it when it moved as gate 6 says, so that one run of the builds covers your change
    and the merge.
-2. Have one fresh agent, with `plan-marshall:persona-code-reviewer` loaded, check the diff against every "Done when".
-   It reports and does not edit. Fix what holds.
+2. Have one fresh agent, with `plan-marshall:persona-code-reviewer` loaded, check the diff against every "Done when" and
+   against the Sonar rules gate 5 lists as shown by no local build. It reports and does not edit. Fix what holds.
 3. Open the pull request (`ci pr create`). The body lists each "Done when" with its evidence. Wait for the checks
    (`ci checks wait --timeout 540`; an answer of `deadline_exceeded` with `last_status: pending` is no failure, the
-   checks take longer than one wait: call it again). A required reviewer may start on its own when the pull request
-   opens: post its trigger comment (`ci pr reply`) only when neither `ci pr reviews` nor its status comment shows a
-   review by the time the checks are done and the fixes of the first Sonar read (below) are pushed. A trigger on top of
-   a review that had already started was answered with the rate limit. Make the first Sonar read of gate 5 as soon as
-   the checks are done and fix what it lists before you trigger a reviewer: the first analysis has listed findings on a
-   head whose local builds were clean, and a review of a head that then changes is spent.
+   checks take longer than one wait: call it again). A check that failed for a reason outside the change, as a download
+   from Maven Central did on an HTTP 429, is run again once (`ci checks rerun --run-id <id>`) and named in the landing;
+   a second failure has a cause to find. A required reviewer may start on its own when the pull request opens: post its
+   trigger comment (`ci pr reply`) only when neither `ci pr reviews` nor its status comment shows a review by the time
+   the checks are done and the fixes of the first Sonar read (below) are pushed. A trigger on top of a review that had
+   already started was answered with the rate limit. Make the first Sonar read of gate 5 as soon as the checks are done
+   and fix what it lists before you trigger a reviewer: the first analysis has listed findings on a head whose local
+   builds were clean, and a review of a head that then changes is spent.
 4. Reviews: read `ci pr comments` and `ci pr reviews` after every push. Fix or answer, then resolve, every comment
    (`ci pr thread-reply` before `ci pr resolve-thread`). **Read every review body yourself**: `review-gate` counts
    inline threads and some findings, not every kind; it has reported 0 for review bodies that held findings. Answer each
@@ -158,10 +165,11 @@ worktree from one call to the next.
    - `ci pr wait-for-comments` (never `sleep`) returns as soon as a reviewer changes anything, its status comment
      included: whether a review arrived is read from the times of the reviewer's own entries in `ci pr reviews`. Your
      replies in a thread are listed there too, as reviews of the account that posted them.
-   - Rate limit: wait as long as the reviewer's message says, or 90 minutes when it names no time, then trigger again.
-     `wait-for-comments` lists the reviewer under `rate_limited_bots`: the wait is `eta_seconds` from `written_at`, the
-     last edit of its status comment and not its creation, and `stale: true` says that it has passed. Never merge
-     without the required review; after three tries, ask the user.
+   - Rate limit: wait as long as the reviewer's message says, or 90 minutes when it names no time. `wait-for-comments`
+     lists the reviewer under `rate_limited_bots`: the wait is `eta_seconds` from `written_at`, the last edit of its
+     status comment and not its creation, and `stale: true` says that it has passed. Trigger again only once it reports
+     `stale: true`: a trigger two minutes before the end of the wait was refused again. Never merge without the required
+     review; after three tries, ask the user.
    - A required reviewer that refuses the size: split the pull request (Setup 1). An optional one that refuses it
      (Sourcery, by changed lines) is named in the landing and is no reason to split.
 5. At the final head, with all checks green:
@@ -197,6 +205,7 @@ worktree from one call to the next.
          comes from outside the module through a function typed `@Nullable`.
        - `java:S8491`, a Javadoc comment with no declaration below it, which a method inserted between a comment and
          its method leaves.
+       - `java:S1192`, a string literal repeated in one file: give it a constant.
 6. If `origin/main` moved in a path outside `.plan/orchestrator/`, or the pull request reports a conflict, merge it
    into the branch and pass gates 1 and 3 to 5 again. A move confined to the orchestrator ledger needs no merge: it
    brings no source, and the merge queue builds the merge. Before you enqueue, check the release hold: nothing may
@@ -235,7 +244,7 @@ deliverables_done=<fully met>
 total_tokens=unknown
 harness=claude
 model=<your exact model id; every model used, comma-separated>
-effort=<the effort named in the call>
+effort=<the effort named in the call; not-named when it names none>
 plugin_version=<from resolve>
 steps=setup:done,implement:done,build-gate:done,self-review:<clear|budget-exhausted>,pr:done,reviews:done,merge:done
 unresolved_review_threads=<from review-gate>
