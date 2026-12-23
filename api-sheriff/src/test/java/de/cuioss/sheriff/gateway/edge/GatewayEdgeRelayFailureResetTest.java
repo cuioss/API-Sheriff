@@ -147,6 +147,8 @@ class GatewayEdgeRelayFailureResetTest {
     private static final long TRICKLE_INTERVAL_MILLIS = 10L;
     /** The start of the {@code DEBUG} record the terminal dispatch writes for every relay it answers as failed. */
     private static final String RELAY_FAILED = "Response relay failed";
+    /** The start of the {@code DEBUG} record written when a client leaves while the end of its answer waits. */
+    private static final String LEFT_DURING_THE_WAIT = "Client left while the end of its relayed response waited";
 
     private Vertx vertx;
     private ExecutorService virtualThreadExecutor;
@@ -196,6 +198,11 @@ class GatewayEdgeRelayFailureResetTest {
         HttpServerResponse response = request.response();
         boolean quiet = request.path().startsWith(QUIET);
         if (!quiet && !request.path().startsWith(ENDLESS)) {
+            if (request.path().startsWith(EARLY)) {
+                // The gateway resets this unfinished request only once it holds back the end of the relayed answer.
+                request.connection().closeHandler(closed ->
+                        upstreamReset(request.path()).complete(System.nanoTime()));
+            }
             response.end(ANSWER);
             return;
         }
@@ -281,6 +288,7 @@ class GatewayEdgeRelayFailureResetTest {
                 () -> assertEquals(200, after.response().statusCode(), "the request that follows is served"),
                 () -> assertSame(early.connection(), after.response().request().connection(),
                         "the request that follows shares the connection, so the reset was handled before it"),
+                () -> LogAsserts.assertLogMessagePresentContaining(TestLogLevel.DEBUG, LEFT_DURING_THE_WAIT),
                 () -> LogAsserts.assertNoLogMessagePresent(TestLogLevel.DEBUG, RELAY_FAILED));
     }
 
@@ -303,9 +311,11 @@ class GatewayEdgeRelayFailureResetTest {
     /**
      * Opens an HTTP/2 upload to {@code /up{path}}, sends its head with a first body byte — which carries the
      * upstream request head, so the stub answers {@value #ANSWER} at once — and then one byte every
-     * {@value #TRICKLE_INTERVAL_MILLIS} ms, never ending the body. Once the whole answer has been read the
-     * trickle stops; with {@code resetOnceRelayed} the stream is reset right then, otherwise the end of the
-     * answer is awaited.
+     * {@value #TRICKLE_INTERVAL_MILLIS} ms, never ending the body. Without {@code resetOnceRelayed} the trickle
+     * stops once the whole answer has been read, and the end of the answer is awaited. With it the stream is
+     * reset once the gateway holds back the end of the answer, which the stub sees as the reset of the upstream
+     * request. Reading the whole answer is not enough: its bytes reach the client before the gateway has seen the
+     * upstream response end, and a client that leaves in between does leave a relay that failed.
      */
     private EarlyAnswer uploadAnsweredEarly(HttpClient client, String path, boolean resetOnceRelayed) throws Exception {
         HttpClientRequest upload = Awaits.connect(client.request(HttpMethod.POST, frontServer.actualPort(),
@@ -322,9 +332,8 @@ class GatewayEdgeRelayFailureResetTest {
             response.handler(chunk -> {
                 body.appendBuffer(chunk);
                 if (body.length() >= ANSWER.length() && !relayed.isDone()) {
-                    trickling.set(false);
-                    if (resetOnceRelayed) {
-                        upload.reset();
+                    if (!resetOnceRelayed) {
+                        trickling.set(false);
                     }
                     relayed.complete(body.toString());
                 }
@@ -341,7 +350,14 @@ class GatewayEdgeRelayFailureResetTest {
             }
         });
         String body = Awaits.connect(relayed, "the whole early answer to " + path + " to be relayed");
-        if (!resetOnceRelayed) {
+        if (resetOnceRelayed) {
+            // Run by the event loop that sees the upstream request reset, not by this thread: a pause here would
+            // let the wait end first.
+            Awaits.connect(upstreamReset(path).thenRun(() -> {
+                upload.reset();
+                trickling.set(false);
+            }), "the gateway to hold back the end of the answer to " + path);
+        } else {
             Awaits.connect(endReached, "the early answer to " + path + " to end");
         }
         return new EarlyAnswer(Awaits.connect(status, "the status of " + path), body, endReached.isDone(),
