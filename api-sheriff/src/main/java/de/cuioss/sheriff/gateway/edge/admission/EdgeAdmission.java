@@ -135,8 +135,19 @@ public final class EdgeAdmission {
      *                  share of the held-answer sub-budget and the drain window are sized from
      */
     public EdgeAdmission(EdgeHardeningOptions hardening) {
+        this(hardening, new Semaphore(Objects.requireNonNull(hardening, "hardening").admissionCap()));
+    }
+
+    /**
+     * Takes the general permit pool from the caller, so that a test can act at the exact moment
+     * {@link #tryAdmit()} takes a permit.
+     *
+     * @param hardening the bounds, as for the public constructor
+     * @param admission the general permit pool, holding {@link EdgeHardeningOptions#admissionCap()} permits
+     */
+    EdgeAdmission(EdgeHardeningOptions hardening, Semaphore admission) {
         this.hardening = Objects.requireNonNull(hardening, "hardening");
-        this.admission = new Semaphore(hardening.admissionCap());
+        this.admission = Objects.requireNonNull(admission, "admission");
         this.webSocketRelayAdmission = new Semaphore(hardening.webSocketRelayCap());
         this.heldAnswerAdmission = new Semaphore(hardening.heldAnswerCap());
         this.heldAnswerSourceShare = hardening.heldAnswerSourceShare();
