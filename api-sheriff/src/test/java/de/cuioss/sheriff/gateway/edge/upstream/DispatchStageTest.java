@@ -5053,6 +5053,28 @@ class DispatchStageTest {
         }
 
         @Test
+        @DisplayName("a chunk overtaken by the pipe letting go of the body, its upstream request having failed, is dropped, without an exception")
+        void chunkOvertakenByTheUpstreamDropIsDropped() {
+            Buffer chunk = Buffer.buffer(Generators.letterStrings(2, 6).next());
+            // What the forwarding pipe does on the upstream request's context when that request fails: it clears its
+            // handlers, the end handler among them, and then ends the request.
+            inTheForwardWindow = () -> {
+                capped.endHandler(null);
+                upstream.reset();
+            };
+
+            assertDoesNotThrow(() -> source.emit(chunk),
+                    "a chunk that reaches an upstream request that failed is dropped, not thrown back into the"
+                            + " inbound stream");
+
+            assertAll("a chunk whose forward comes after the upstream dropped the request",
+                    () -> assertEquals(List.of(), upstream.written(), "the chunk never reached the failed request"),
+                    () -> assertNull(capped.clientAbort(), "the drop is no abort of the client's"),
+                    () -> assertNull(failure.get(), "no failure is propagated for it"),
+                    () -> assertEquals(1, settlements.get(), "the body settled once, when the pipe let go of it"));
+        }
+
+        @Test
         @DisplayName("control — a chunk delivered before the deadline's reset is forwarded and recorded once")
         void chunkBeforeTheResetIsForwardedAndRecordedOnce() {
             Buffer chunk = Buffer.buffer(Generators.letterStrings(2, 6).next());
@@ -5071,14 +5093,14 @@ class DispatchStageTest {
         }
 
         @Test
-        @DisplayName("control — a forward refused while no abort was claimed still fails the delivery")
+        @DisplayName("control — a forward refused while no abort was claimed and the body not let go of still fails the delivery")
         void forwardRefusedWithoutAnAbortStillFails() {
             Buffer chunk = Buffer.buffer(Generators.letterStrings(2, 6).next());
             // The upstream request has ended, but not through an abort of this stream.
             upstream.reset();
 
             IllegalStateException refused = assertThrows(IllegalStateException.class, () -> source.emit(chunk),
-                    "only a forward that an abort of this stream overtook is dropped");
+                    "only a forward that an abort or the release of this stream overtook is dropped");
 
             assertAll("a forward refused with no abort claimed",
                     () -> assertEquals(UpstreamRequestStandIn.ALREADY_COMPLETE, refused.getMessage()),
