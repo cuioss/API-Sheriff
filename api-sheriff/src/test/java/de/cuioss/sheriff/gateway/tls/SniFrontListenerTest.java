@@ -1990,17 +1990,21 @@ class SniFrontListenerTest {
     }
 
     /**
-     * Connects a client leg to the front. The close handler is registered while the connect completes,
-     * on the socket's own event loop, so a close the front issues at accept can never slip past it.
+     * Connects a client leg to the front. The dial starts on the event loop that also completes it, so the
+     * close handler is registered before that loop can process a close the front issues at accept. Dialled
+     * from the test thread, the connect and the close could both be over before the handler was added, and
+     * the test then waited for a close that had already happened.
      */
     private ClientLeg connectClient(SniFrontListener front) throws Exception {
         CompletableFuture<Long> closedNanos = new CompletableFuture<>();
         long[] connectedNanos = new long[1];
-        NetSocket socket = Awaits.connect(dialClient.connect(front.actualPort(), HOST).map(connected -> {
+        Promise<NetSocket> dialled = Promise.promise();
+        vertx.runOnContext(ignored -> dialClient.connect(front.actualPort(), HOST).map(connected -> {
             connectedNanos[0] = System.nanoTime();
             connected.closeHandler(closed -> closedNanos.complete(System.nanoTime()));
             return connected;
-        }), "the client leg to connect to the SNI front");
+        }).onComplete(dialled));
+        NetSocket socket = Awaits.connect(dialled.future(), "the client leg to connect to the SNI front");
         return new ClientLeg(socket, connectedNanos[0], closedNanos);
     }
 
