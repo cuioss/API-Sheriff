@@ -162,8 +162,9 @@ public final class UniformNotFound {
      * {@code allowed_paths}, a missing, malformed, oversized or unknown-key bearer token, the session
      * branch's CSRF refusal, the declared-length fast-reject, a route-scoped filter violation, a
      * cookie-forwarding same-origin refusal and a missing token on a {@code protocol: grpc} route — and
-     * asserts that every probe is answered as the unrouted {@code 404} and that none of them recorded an
-     * overrun on {@code sheriff_uniform_not_found_overruns_total}. Of the closed set, only
+     * asserts that every probe is answered as the unrouted {@code 404} and that no path recorded an
+     * overrun on {@code sheriff_uniform_not_found_overruns_total} in both of two measurements. Of the
+     * closed set, only
      * {@link EventType#PARAMETER_LIMIT_EXCEEDED}, inert here, and
      * {@link EventType#PRE_TRUST_INTERNAL_FAILURE}, an unexpected failure with no known input that raises
      * it, are not part of that measurement. A fixed constant of the gateway, like the
