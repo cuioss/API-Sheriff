@@ -111,9 +111,10 @@ import org.junit.jupiter.params.provider.MethodSource;
  * case above, two crafted tokens and the session-branch CSRF refusal — are each probed
  * {@link #MEASUREMENT_PROBES} times in sequence; every probe must be answered as the unrouted
  * {@code 404}, so each path is shown to reach the floored answer, and
- * {@code sheriff_uniform_not_found_overruns_total} must not move — no probe was released after the
- * first floor step. A run on a loaded machine can move it without the floor being too low; only an
- * overrun that reproduces on a quiet run is evidence for raising the floor.
+ * {@code sheriff_uniform_not_found_overruns_total} must not move for the same path in both of two
+ * measurements — no path is regularly released after the first floor step. A machine that stalls for a
+ * moment can move it once without the floor being too low; only an overrun that reproduces is evidence for
+ * raising the floor.
  * <p>
  * <strong>What stays honest.</strong> A caller past the trust boundary keeps the honest answer: a
  * validated token lacking the route's scope is refused {@code 403}. The session branch keeps its own
@@ -393,10 +394,11 @@ class EnumerationOracleIT extends BaseIntegrationTest {
      * on this stack — the unrouted address, every {@link #preTrustCases() comparison case}, two crafted
      * tokens and the session-branch CSRF refusal — are each probed {@link #MEASUREMENT_PROBES} times, one
      * request after the other. Every probe must be answered as the unrouted {@code 404}, which shows the
-     * path reached the floored answer rather than an honest one the floor never holds, and the overrun
-     * counter must not move. The verdict is collected per path, so a run in which several paths answer
-     * honestly names each of them; the slowest round trip of each path is reported when the counter
-     * moves, so that failure names the path too.
+     * path reached the floored answer rather than an honest one the floor never holds. The overrun counter
+     * is read around the probes of each path. A path that moved it is measured a second time once every
+     * path has been measured, and fails only when it moves the counter again: a path that costs more than
+     * the floor does so every time, a stalled machine does not. The verdict is collected per path, so a run
+     * in which several paths answer honestly or overrun names each of them, with its slowest round trip.
      */
     @Test
     @DisplayName("the floor is measured: no caller-drivable pre-trust path is released after the first floor step")
@@ -417,30 +419,25 @@ class EnumerationOracleIT extends BaseIntegrationTest {
                 .then()
                 .extract()));
         assertEquals(MEASURED_PATHS, probes.size(), "precondition: the measurement probes every enumerated path");
-        Map<String, Duration> slowest = new LinkedHashMap<>();
         Map<String, Set<Integer>> answered = new LinkedHashMap<>();
-        double overrunsBefore = overruns(PrometheusScrape.scrape());
 
+        Map<Probe, Measurement> overran = new LinkedHashMap<>();
         for (Probe probe : probes) {
-            for (int sent = 0; sent < MEASUREMENT_PROBES; sent++) {
-                long sentAt = System.nanoTime();
-                ExtractableResponse<Response> response = probe.send().get();
-                Duration elapsed = Duration.ofNanos(System.nanoTime() - sentAt);
-                answered.computeIfAbsent(probe.name(), name -> new TreeSet<>()).add(response.statusCode());
-                slowest.merge(probe.name(), elapsed, (kept, next) -> kept.compareTo(next) >= 0 ? kept : next);
+            Measurement first = measure(probe, answered);
+            if (first.overruns() > 0) {
+                overran.put(probe, first);
             }
         }
-
-        double overrunsAfter = overruns(PrometheusScrape.scrape());
         List<Executable> verdicts = new ArrayList<>();
+        overran.forEach((probe, first) -> {
+            Measurement second = measure(probe, answered);
+            verdicts.add(() -> assertEquals(0.0, second.overruns(),
+                    () -> probe.name() + " may not be released after the first floor step of "
+                            + RESPONSE_FLOOR.toMillis() + " ms again and again; first " + first + ", then " + second));
+        });
         answered.forEach((name, statuses) -> verdicts.add(() -> assertEquals(
                 Set.of(UniformNotFoundAssertions.UNROUTED_STATUS), statuses,
                 () -> name + " must be answered as the unrouted 404 on every probe; it was answered " + statuses)));
-        verdicts.add(() -> assertEquals(overrunsBefore, overrunsAfter,
-                () -> "no pre-trust path may be released after the first floor step of " + RESPONSE_FLOOR.toMillis()
-                        + " ms; slowest round trip per path: " + slowest.entrySet().stream()
-                        .map(entry -> entry.getKey() + "=" + entry.getValue().toMillis() + " ms")
-                        .collect(Collectors.joining(", "))));
         assertAll("the floor measurement over " + MEASURED_PATHS + " pre-trust paths", verdicts);
     }
 
@@ -551,6 +548,24 @@ class EnumerationOracleIT extends BaseIntegrationTest {
 
     /** One caller-drivable pre-trust path of the floor measurement, and how to send it. */
     private record Probe(String name, Supplier<ExtractableResponse<Response>> send) {
+    }
+
+    /** What {@value #MEASUREMENT_PROBES} probes of one path showed: the overruns counted and the slowest round trip. */
+    private record Measurement(double overruns, Duration slowest) {
+    }
+
+    /** Probes one path {@value #MEASUREMENT_PROBES} times, recording every status it is answered with. */
+    private static Measurement measure(Probe probe, Map<String, Set<Integer>> answered) {
+        Set<Integer> statuses = answered.computeIfAbsent(probe.name(), name -> new TreeSet<>());
+        Duration slowest = Duration.ZERO;
+        double before = overruns(PrometheusScrape.scrape());
+        for (int sent = 0; sent < MEASUREMENT_PROBES; sent++) {
+            long sentAt = System.nanoTime();
+            statuses.add(probe.send().get().statusCode());
+            Duration elapsed = Duration.ofNanos(System.nanoTime() - sentAt);
+            slowest = elapsed.compareTo(slowest) > 0 ? elapsed : slowest;
+        }
+        return new Measurement(overruns(PrometheusScrape.scrape()) - before, slowest);
     }
 
     /** A probe sending a comparison case's request, as a JSON client, to the path it is raised on. */

@@ -189,8 +189,9 @@ well-formed token naming an unknown key id, the session branch's CSRF refusal, t
 fast-reject, a route-scoped filter violation, a cookie-forwarding same-origin refusal and a missing
 token on a `protocol: grpc` route. It asserts two things and no more: every probe returns status
 `404` -- an honest answer, which the floor never holds, would carry its own status -- and
-`sheriff_uniform_not_found_overruns_total` did not move during the measurement, so each of those
-paths is answered inside the first step. It does not compare the rest of the answer; the identity of
+no path moved `sheriff_uniform_not_found_overruns_total` in both of two measurements, so each of those
+paths is answered inside the first step. The second measurement is made only for a path that moved the
+meter in the first: a machine that stalls once is no evidence against the floor. It does not compare the rest of the answer; the identity of
 the answers is the subject of the oracle tests, not of this measurement. The token at the header-size
 bound keeps the realm's key id, so its probe includes the signature check of a token as large as the
 `Authorization` carve-out admits. The

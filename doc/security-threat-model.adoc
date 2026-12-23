@@ -2873,7 +2873,8 @@ time, alike for every held answer, and one source tripped under `delay` is held 
 sub-budget. The floor is measured: `EnumerationOracleIT` probes twelve pre-trust paths a caller can drive
 on the integration stack -- the bearer-token paths, the declared-length fast-reject, a route-scoped
 filter violation, a cookie-forwarding same-origin refusal and a `protocol: grpc` route among them --
-asserts that every probe is answered as the unrouted `404` and that the overrun meter did not move
+asserts that every probe is answered as the unrouted `404` and that no path moves the overrun meter in both
+of two measurements
 (link:adr/0073-Untrusted_callers_get_the_unrouted_404_for_every_rejection_raised_before_the_trust_boundary.adoc[ADR-0073]
 lists them). The true
 event is still reported -- the event counter, the WARN and INFO lines and
