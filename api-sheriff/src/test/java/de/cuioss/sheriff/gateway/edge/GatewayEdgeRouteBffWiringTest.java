@@ -1470,9 +1470,9 @@ public class GatewayEdgeRouteBffWiringTest {
                     .setServer(SocketAddress.inetSocketAddress(front.actualPort(), LoopbackHost.ADDRESS))
                     .setHost(host).setPort(front.actualPort())
                     .setMethod(method).setURI(uri);
-            return Awaits.connect(client.request(options).compose(HttpClientRequest::send)
+            return Awaits.connect(client.request(options).compose(request -> request.send()
                             .compose(response -> response.body().map(body ->
-                                    new EdgeAnswer(response.statusCode(), response.headers(), body.toString()))),
+                                    new EdgeAnswer(response.statusCode(), response.headers(), body.toString())))),
                     "the edge response to " + method + " " + uri + " on host " + host);
         }
 
@@ -1648,9 +1648,9 @@ public class GatewayEdgeRouteBffWiringTest {
                     .setServer(SocketAddress.inetSocketAddress(front.actualPort(), LoopbackHost.ADDRESS))
                     .setHost(FOREIGN_HOST).setPort(front.actualPort())
                     .setMethod(io.vertx.core.http.HttpMethod.GET).setURI(uri);
-            return Awaits.connect(client.request(options).compose(HttpClientRequest::send)
+            return Awaits.connect(client.request(options).compose(request -> request.send()
                             .compose(response -> response.body().map(body ->
-                                    classify(uri, response.statusCode(), body.toString()))),
+                                    classify(uri, response.statusCode(), body.toString())))),
                     "the edge response to GET " + uri);
         }
 

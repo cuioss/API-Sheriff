@@ -59,7 +59,6 @@ import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpClient;
-import io.vertx.core.http.HttpClientRequest;
 import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.RequestOptions;
 import io.vertx.ext.web.Router;
@@ -420,11 +419,11 @@ class SourceGateFullLedgerTest {
         RequestOptions options = new RequestOptions().setHost(LoopbackHost.ADDRESS)
                 .setPort(server.actualPort()).setURI("/probe");
         CompletableFuture<Response> future = client.request(options)
-                .compose(HttpClientRequest::send)
-                .compose(response -> response.body().map(buffer -> new Response(response.statusCode(),
-                        Map.of(ErrorResponseWriter.RETRY_AFTER_HEADER,
-                                String.valueOf(response.getHeader(ErrorResponseWriter.RETRY_AFTER_HEADER))),
-                        buffer == null ? "" : buffer.toString())))
+                .compose(request -> request.send()
+                        .compose(response -> response.body().map(buffer -> new Response(response.statusCode(),
+                                Map.of(ErrorResponseWriter.RETRY_AFTER_HEADER,
+                                        String.valueOf(response.getHeader(ErrorResponseWriter.RETRY_AFTER_HEADER))),
+                                buffer == null ? "" : buffer.toString()))))
                 .toCompletionStage().toCompletableFuture();
         return Awaits.connect(future, "the gate's answer");
     }

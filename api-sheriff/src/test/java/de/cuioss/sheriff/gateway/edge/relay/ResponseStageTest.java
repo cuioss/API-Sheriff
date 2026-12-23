@@ -323,8 +323,8 @@ class ResponseStageTest {
         private MultiMap relayedHeaders(String path) throws Exception {
             return Awaits.connect(client
                     .request(HttpMethod.GET, front.actualPort(), LoopbackHost.ADDRESS, path)
-                    .compose(HttpClientRequest::send)
-                    .compose(resp -> resp.body().map(body -> resp.headers())), "the relayed response to " + path);
+                    .compose(request -> request.send()
+                            .compose(resp -> resp.body().map(body -> resp.headers()))), "the relayed response to " + path);
         }
 
         @Test
@@ -510,8 +510,8 @@ class ResponseStageTest {
         private Relayed relayed(String path) throws Exception {
             return Awaits.connect(client
                             .request(HttpMethod.GET, front.actualPort(), LoopbackHost.ADDRESS, path)
-                            .compose(HttpClientRequest::send)
-                            .compose(resp -> resp.body().map(body -> new Relayed(resp.headers(), resp.trailers()))),
+                            .compose(request -> request.send()
+                                    .compose(resp -> resp.body().map(body -> new Relayed(resp.headers(), resp.trailers())))),
                     "the relayed response to " + path);
         }
 
@@ -669,8 +669,8 @@ class ResponseStageTest {
         private Relayed relayed(String path) throws Exception {
             return Awaits.connect(client
                             .request(HttpMethod.GET, front.actualPort(), LoopbackHost.ADDRESS, path)
-                            .compose(HttpClientRequest::send)
-                            .compose(resp -> resp.body().map(body -> new Relayed(resp.headers(), resp.trailers()))),
+                            .compose(request -> request.send()
+                                    .compose(resp -> resp.body().map(body -> new Relayed(resp.headers(), resp.trailers())))),
                     "the relayed response to " + path);
         }
 

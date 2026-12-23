@@ -4939,8 +4939,8 @@ class DispatchStageTest {
         void relaysTinyBodyThatOutranTheDispatchingThread() throws Exception {
             String relayed = Awaits.connect(testClient
                             .request(io.vertx.core.http.HttpMethod.GET, front.actualPort(), LoopbackHost.ADDRESS, "/")
-                            .compose(HttpClientRequest::send)
-                            .compose(response -> response.body().map(body -> response.statusCode() + " " + body))
+                            .compose(request -> request.send()
+                                    .compose(response -> response.body().map(body -> response.statusCode() + " " + body)))
                             .recover(noAnswer -> io.vertx.core.Future.succeededFuture("no answer: " + noAnswer.getMessage())),
                     "the relayed response");
 

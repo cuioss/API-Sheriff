@@ -448,8 +448,8 @@ class TerminalDispatchLateBodyTimeoutTest {
             int nextStatus = Awaits.connect(http2Client
                             .request(io.vertx.core.http.HttpMethod.POST, frontServer.actualPort(), LoopbackHost.ADDRESS,
                                     "/" + ROUTE_ID + HEAD_ONLY)
-                            .compose(HttpClientRequest::send)
-                            .compose(response -> response.body().map(body -> response.statusCode())),
+                            .compose(request -> request.send()
+                                    .compose(response -> response.body().map(body -> response.statusCode()))),
                     "a second stream to be answered after the first one was reset");
 
             assertAll("a late request-body timeout on an HTTP/2 stream",
