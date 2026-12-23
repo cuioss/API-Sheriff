@@ -189,16 +189,18 @@ class WebSocketProxyIT extends BaseIntegrationTest {
     static final int LOW_CAP_RELAY_CAP = 2;
 
     /**
-     * Sequential upgrades driven against the low-cap instance. It exceeds BOTH caps that instance
-     * declares ({@link #LOW_CAP_ADMISSION_CAP}, {@link #LOW_CAP_RELAY_CAP}), so a leak of either permit
-     * fails the run: the relay sub-budget would run dry on the 3rd upgrade and the general budget on
-     * the 9th. With both permits returned at relay teardown, all ten succeed.
+     * Sequential upgrades driven against the low-cap instance. It exceeds BOTH admission caps that
+     * instance declares ({@link #LOW_CAP_ADMISSION_CAP}, {@link #LOW_CAP_RELAY_CAP}) and its connection
+     * cap of 16 ({@code QUARKUS_HTTP_LIMITS_MAX_CONNECTIONS} in {@code docker-compose.yml}), so a leak
+     * of any of the three fails the run: the relay sub-budget would run dry on the 3rd upgrade, the
+     * general budget on the 9th, and the connection slots on the 17th at the latest. With all of them
+     * returned when a relay ends, every upgrade succeeds.
      * <p>
      * Package-private because {@code WsAdmissionActivationWiringTest} reads it: its
      * {@code overlayDeclaresAnExhaustibleAdmissionBudget} guard bounds both declared caps by this
      * value rather than by a copy of it, so lowering the upgrade count below a cap fails that guard.
      */
-    static final int LOW_CAP_SEQUENTIAL_UPGRADES = 10;
+    static final int LOW_CAP_SEQUENTIAL_UPGRADES = 20;
 
     /**
      * Sequential upgrades the early-frame test drives against the primary instance, each sending its
@@ -424,7 +426,7 @@ class WebSocketProxyIT extends BaseIntegrationTest {
     }
 
     @Test
-    @DisplayName("more sequential relays than either admission cap allows all succeed, and HTTP still serves")
+    @DisplayName("more sequential relays than the admission caps or the connection cap allow all succeed, and HTTP still serves")
     void sequentialRelaysReturnTheirAdmissionPermitsAtTeardown() throws Exception {
         runLowCapProbe();
     }
@@ -508,7 +510,7 @@ class WebSocketProxyIT extends BaseIntegrationTest {
         }
 
         // A leaked general permit starves ordinary HTTP long before it exhausts the pool entirely, so
-        // the surviving HTTP path is the second half of the proof: the ten relays above returned their
+        // the surviving HTTP path is the second half of the proof: the relays above returned their
         // general permits too, not just their relay sub-permits.
         given()
                 .port(lowCapHttpPort)
@@ -568,7 +570,8 @@ class WebSocketProxyIT extends BaseIntegrationTest {
                     .get(HANDSHAKE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
         } catch (ExecutionException refused) {
             throw new AssertionError("upgrade " + upgrade + " of " + LOW_CAP_SEQUENTIAL_UPGRADES
-                    + " was refused — the closed relays before it did not return their admission permits",
+                    + " was refused — the closed relays before it did not return their admission permits or"
+                    + " their connection slots",
                     refused.getCause());
         }
     }

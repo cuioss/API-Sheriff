@@ -51,10 +51,12 @@ one instance of it.
 
 * `WebSocketProxyIT#sequentialRelaysReturnTheirAdmissionPermitsAtTeardown` drives the dedicated
   instance `api-sheriff-ws-admission`. Its overlaid gateway configuration sets the general admission
-  budget to 8 and the relay sub-budget to 2. The test opens and closes ten relays in sequence. It then
+  budget to 8 and the relay sub-budget to 2. The test opens and closes twenty relays in sequence. It then
   requires `GET /proxy/get` to answer `200`. A relay that keeps either permit makes an upgrade or the
-  final request fail.
-* `WsAdmissionActivationWiringTest` runs under surefire. It asserts that both overlay caps stay
+  final request fail. The instance also caps its open connections at 16
+  (`QUARKUS_HTTP_LIMITS_MAX_CONNECTIONS`), so an upgraded connection that keeps its slot after it closed
+  fails the same test.
+* `WsAdmissionActivationWiringTest` runs under surefire. It asserts that both overlay caps and the connection cap stay
   below the probe's operation count. A drift of the overlay therefore fails a fast test, not only the
   slow one.
 
@@ -170,7 +172,8 @@ degrades.
 Rejected:
 
 * *It lengthens the integration lane for a signal the shrunken budget reaches in about ten
-  operations.* The probe above exhausts both budgets of its instance in fewer than a dozen relays.
+  operations.* The probe above exhausts both admission budgets of its instance in fewer than a dozen
+  relays, and its connection cap in seventeen.
 * *Its pass or fail threshold would be a timing margin.* A soak test must decide how long is long
   enough and how slow is degraded. Both are margins that move with the machine. The suite already
   keeps timing-sensitive classes, `WebSocketProxyIT` among them, in the sequential Failsafe

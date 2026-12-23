@@ -31,6 +31,8 @@ tls:
 # place every permit is returned when the relay closes, so all of them succeed. Leak either permit
 # and the run dies on the connection that first exceeds the leaked cap — the relay sub-budget after
 # 2 upgrades, the general budget after 8 — which is precisely the regression this instance guards.
+# docker-compose.yml sets this instance's connection cap to 16 for the same reason: a connection slot
+# leaked by every upgrade ends the run at the 17th.
 edge_hardening:
   admission_cap: 8
   websocket_relay_cap: 2
