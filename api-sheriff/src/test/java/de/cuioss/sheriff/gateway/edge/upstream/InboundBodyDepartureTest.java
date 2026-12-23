@@ -67,6 +67,7 @@ import io.vertx.core.http.HttpClientRequest;
 import io.vertx.core.http.HttpClientResponse;
 import io.vertx.core.http.HttpVersion;
 import io.vertx.core.http.RequestOptions;
+import io.vertx.core.internal.ContextInternal;
 import io.vertx.core.streams.ReadStream;
 import io.vertx.ext.web.RoutingContext;
 import org.junit.jupiter.api.AfterEach;
@@ -468,7 +469,9 @@ class InboundBodyDepartureTest {
             vertx = Vertx.vertx();
             route = departedRoute();
             transitions = new CopyOnWriteArrayList<>();
-            connection = Promise.promise();
+            // Bound to a context, as the future of a real client is: a listener the dispatch adds only after the
+            // connection was handed over still runs on that context, not on the dispatching thread.
+            connection = ((ContextInternal) vertx.getOrCreateContext()).promise();
             requested = new CountDownLatch(1);
             UpstreamClients clients = new UpstreamClients(
                     Map.of(UpstreamTarget.of(route), pendingClient(connection, requested)),
@@ -535,11 +538,11 @@ class InboundBodyDepartureTest {
         }
 
         /**
-         * Hands the attempt its upstream request on a Vert.x context, where the dispatch arms the stream's clocks,
-         * and waits until the request took the body stream and paused it.
+         * Hands the attempt its upstream request — on the Vert.x context {@code connection} is bound to, where the
+         * dispatch arms the stream's clocks — and waits until the request took the body stream and paused it.
          */
         private void handOverBody() throws Exception {
-            vertx.getOrCreateContext().runOnContext(_ -> connection.complete(held.proxy()));
+            connection.complete(held.proxy());
             Awaits.connect(held.bodyHandedOver, "the attempt to hand its body stream to the upstream request");
         }
     }
