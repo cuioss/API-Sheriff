@@ -77,7 +77,7 @@ of scope — the analysis judged that split sound.
 - Token Sheriff `client-framework-aspects` inbox messages `consumer-seams-0-9-11-001..003` (step-up
   verifier for a stored session, PAR-pushed step-up, refresh/logout helpers), drained there on 2026-12-07:
   the step-up items went into its PLAN-02 (in release 0.9.11), the refresh/logout helpers into its PLAN-04
-  (a later release, after its ADR-0032). When a release carries them,
+  (a later release, after its ADR-0033). When a release carries them,
   stage a follow-up here to delete `BffRuntimeProducer.sessionSatisfiesChallenge`, the PAR sequence in
   `ScopedEngineFlows.stepUp`/`pushedRedirect`, and the small helpers in `TokenRefreshCoordinator` and
   `RpInitiatedLogout`.
