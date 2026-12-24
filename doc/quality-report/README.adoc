@@ -1,0 +1,129 @@
+= API Sheriff -- Quality and Security Review (2026-12)
+:toc: left
+:toclevels: 3
+:toc-title: Contents
+:sectnums:
+:source-highlighter: highlight.js
+
+[IMPORTANT]
+====
+*Status: working draft, not for publication yet.* These documents hold the full evidence for findings
+in a security-focused gateway, some of them not yet fixed and not yet in the threat model. The
+repository is public. By the operator's decision of 2026-12-24 the reports stay in this branch and are
+*not pushed and not opened as a pull request* until the operator has reviewed them and decided, per
+finding, what may be disclosed and what must be fixed first. This mirrors the standing ledger rule that
+verified-but-unfixed security findings stay out of tracked public text until the operator decides
+(`.plan/orchestrator/api-sheriff-0-3-0/epic.md`, Watches).
+====
+
+== What this is
+
+A single, thorough review of all production code, tests, and documentation in the repository, taken at
+`main` commit `1547a67d` (2026-12-24). It answers the brief: correctness and edge cases; hidden traps
+and false assurance; whether the claimed security posture is actually implemented or fails open; whether
+the tests are real content tests with generators and both positive and negative cases; and whether the
+Javadoc and AsciiDoc describe the code as it is now.
+
+It is a review, not a change. Nothing in the product was modified. The only files written are these
+reports.
+
+== Verdict
+
+The gateway's *core design is sound* -- deny-by-default routing, validate-once immutable configuration, a
+canonicalising path guard, token-signature validation, an SSRF egress allowlist -- and the project's own
+CI and SonarCloud gates are green at this commit (95.9% coverage, 0 bugs/vulnerabilities/hotspots). What
+those gates are not shaped to catch, this review did: *250 findings (20 HIGH)*, concentrated at the edges,
+in configuration, and in the threat model's accuracy rather than in the central design. Every finding was
+put through an independent pass whose default was to disprove it; it *refuted none*.
+
+The headline is that *a gateway whose value proposition is "fail closed" does not always fail closed*, and
+several of the fail-open paths are reachable by an unauthenticated caller and are not in the threat model.
+The most serious is a CRITICAL attack chain: an anonymous request can both bypass route authentication (an
+encoded `%3B`, QR-003, or an anchor normalised-vs-raw desync, QR-004) *and* spoof a privileged end-user
+identity to an upstream, because five identity / method-override headers are never stripped (QR-065). Other
+load-bearing items: documented `security_filter` limits that enforce nothing (QR-002); a blank
+`asset.directory` that serves the working directory, including secrets (QR-005); a certificate reload that
+silently drops mTLS and the TLS floor (QR-001); a single trivial request that takes an upstream offline
+(QR-011/QR-017); an unauthenticated metrics endpoint that leaks request URLs (QR-010); an ID token accepted
+as an access token with audience validation off by default (QR-023/QR-040); and a token that survives
+signing-key withdrawal (QR-022). None is yet recorded in the threat model as a known residual.
+
+This is a strong pre-1.0 codebase with a specific, enumerable set of gaps to close -- not a rebuild.
+
+== The brief's six questions, in short
+
+[cols="2,5",frame=ends,grid=rows]
+|===
+| Question | Short answer (detail in the linked document)
+
+| Is the code correct, including edge cases?
+| Correct on the happy path; it breaks at the edges -- decoded-path handling, connection-pool lifecycle, WebSocket/gRPC resource release, and upstream failure paths. link:code-correctness.adoc[Code correctness].
+| Are there hidden traps / a false sense of security?
+| Yes, a few: a truncated response delivered as a complete `200` (QR-015), a graceful drain that does not drain (QR-050), dead config limits that pass their tests (QR-002), and threat-model rows marked COVERED that are not. link:security-review.adoc[Security review].
+| Is the claimed security posture fully implemented -- does it always fail closed?
+| No. Boot and the core auth path fail closed in most cases, but there is an enumerated set of fail-open exceptions. link:security-review.adoc#_fail_open_fail_closed_map[Fail-open map].
+| Are the tests real, or just coverage?
+| Mostly real -- 0 of 5,924 methods are assertion-free, 92% mutation kill on rules -- but the "declared limit asserted by no test" class let three HIGH findings pass a green suite. link:test-quality.adoc[Test quality].
+| Are generators used everywhere, and are there positive *and* negative tests?
+| Generators are used well in the core (104/291 files) but not at all in integration-tests (0/123) and `@GeneratorsSource` is under-used; positive/negative pairing is a visible strength with asymmetric gaps. link:test-quality.adoc[Test quality].
+| Is the documentation sensibly structured and current (Javadoc + AsciiDoc)?
+| Structure is a strength; currency is good with specific drift, and the threat model overstates its own coverage -- the highest-priority doc fix. link:documentation-quality.adoc[Documentation quality].
+|===
+
+== How to read these documents
+
+[cols="1,3"]
+|===
+| Document | Contents
+
+| link:findings.adoc[Findings]
+| Every confirmed defect, most severe first, with a stable `QR-nnn` id, severity, location, what goes
+  wrong, how it was settled, preconditions, and a recommendation. The authoritative list.
+
+| link:code-correctness.adoc[Code correctness]
+| Whether the code is correct and handles edge cases, and the hidden traps where success is reported but
+  less is done than it appears -- the correctness angle on the brief's questions.
+
+| link:security-review.adoc[Security review]
+| The dedicated security pass: trust boundaries (STRIDE), fail-open paths, the threat-model gaps, attack
+  chains, and the posture questions from the brief, drawing the security-relevant findings into one argument.
+
+| link:test-quality.adoc[Test quality]
+| Whether the suite tests behaviour or only coverage: positive/negative balance, boundary cases,
+  generator use, and the seams where a control could break with the suite still green. Includes the
+  mutation-testing measurements.
+
+| link:documentation-quality.adoc[Documentation quality]
+| Whether the AsciiDoc and Javadoc are sensibly structured and represent the current code, with the
+  drift and the threat-model overstatements called out.
+
+| link:verified-as-claimed.adoc[Verified as claimed]
+| The security-relevant guarantees that were actively checked and found *true*. This matters as much as
+  the defects: it records what the gateway does right, so a reader does not mistake silence for a gap.
+
+| link:method-and-coverage.adoc[Method and coverage]
+| How the review was run, what was read in full versus skimmed, what was executed, and the known limits
+  of the evidence (including which checks still need a full integration or native run).
+|===
+
+== Severity
+
+Severity is by consequence in a default or documented configuration, not by how subtle the defect is.
+
+[cols="1,4"]
+|===
+| Level | Meaning
+
+| CRITICAL | Remotely exploitable break of a core guarantee (authentication, session, isolation) in a supported configuration.
+| HIGH | Security-control bypass or fail-open under realistic conditions, or data loss / outage from ordinary traffic.
+| MEDIUM | A real defect with limited reach, a control weaker than documented, or a security-relevant control with no test that would fail if it broke.
+| LOW | A minor bug, documentation drift that misleads, a weak test on non-security behaviour, or harmful duplication.
+| INFO | Worth knowing; no action strictly required.
+|===
+
+Every finding was put through an adversarial second pass whose default was to *disprove* it. A finding
+appears here only with a recorded verdict: `confirmed`, `corrected` (real, but the first statement or
+severity was wrong -- the corrected form is what is written here), or `known` (real, but already an
+accepted, documented trade-off, cited as such). Claims that were refuted, or that could not be settled,
+are listed with that status in link:method-and-coverage.adoc[Method and coverage] rather than asserted
+as defects.
