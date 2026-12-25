@@ -4,14 +4,14 @@
 Manages benchmark history and assembles deployment artifacts for cuioss.github.io.
 
 Subcommands:
-    prepare-history  Copy fetched history to working directories for Maven trend calculation.
+    prepare-history  Copy fetched history into the module results for Maven trend calculation.
     assemble         Merge history, enforce retention, and combine artifacts for deployment.
 
 Usage in CI:
     # Before Maven benchmark runs:
     python3 benchmarks/scripts/benchmark-pages.py prepare-history \
         --previous-pages-dir previous-pages/api-sheriff/benchmarks \
-        --output-dir "$GITHUB_WORKSPACE/benchmark-history"
+        --integration-results benchmarks/target/benchmark-results/gh-pages-ready
 
     # After all Maven benchmark runs:
     python3 benchmarks/scripts/benchmark-pages.py assemble \
@@ -37,7 +37,6 @@ _BADGE_MAPPING = {
     },
 }
 
-_BENCHMARK_TYPES = ("integration",)
 _DEFAULT_MAX_HISTORY = 10
 
 
@@ -67,20 +66,24 @@ def _enforce_retention(history_dir: Path, max_files: int) -> int:
 
 
 def prepare_history(args: argparse.Namespace) -> None:
-    """Copy previously deployed history files to working directories for Maven trend calculation."""
+    """Copy previously deployed history files to where Maven reads and archives history.
+
+    That is HistoricalDataManager's default, <results>/history. assemble deploys the same
+    directory, so the archived current run is published without a further copy. The target
+    directory must survive until the benchmark run: a Maven clean in between discards it.
+    """
     previous_dir = Path(args.previous_pages_dir)
-    output_dir = Path(args.output_dir)
 
     if not previous_dir.is_dir():
         print(f"No previous pages directory found at {previous_dir}, skipping history preparation")
         return
 
-    for benchmark_type in _BENCHMARK_TYPES:
-        history_src = previous_dir / benchmark_type / "history"
-        if not history_src.is_dir():
-            continue
-        count = _copy_json_files(history_src, output_dir / benchmark_type)
-        print(f"Prepared {count} {benchmark_type} history files")
+    history_src = previous_dir / "integration" / "history"
+    if not history_src.is_dir():
+        print(f"No previous history found at {history_src}, starting a new one")
+        return
+    count = _copy_json_files(history_src, Path(args.integration_results) / "history")
+    print(f"Prepared {count} integration history files")
 
 
 def assemble(args: argparse.Namespace) -> None:
@@ -120,6 +123,8 @@ def assemble(args: argparse.Namespace) -> None:
 
     # 2. Enforce retention policy per module
     for name, results_dir in modules:
+        if not any((results_dir / "history").glob("*.json")):
+            print(f"::warning::No {name} history to deploy, the trend will show 'No history'")
         removed = _enforce_retention(results_dir / "history", max_history)
         if removed:
             print(f"Removed {removed} old {name} history files (retention: {max_history})")
@@ -169,15 +174,15 @@ def main() -> None:
     # prepare-history
     prep = subparsers.add_parser(
         "prepare-history",
-        help="Copy fetched history to working directories for Maven trend calculation.",
+        help="Copy fetched history into the module results for Maven trend calculation.",
     )
     prep.add_argument(
         "--previous-pages-dir", required=True,
         help="Path to previously deployed pages (e.g. previous-pages/api-sheriff/benchmarks)",
     )
     prep.add_argument(
-        "--output-dir", required=True,
-        help="Output directory for history files (passed to Maven as benchmark.history.dir parent)",
+        "--integration-results", required=True,
+        help="Path to integration benchmark gh-pages-ready directory",
     )
 
     # assemble

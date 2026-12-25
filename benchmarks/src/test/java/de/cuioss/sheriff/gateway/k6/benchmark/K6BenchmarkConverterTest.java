@@ -25,6 +25,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -178,6 +179,33 @@ class K6BenchmarkConverterTest {
 
         // Assert — full GitHub-Pages report structure
         verifyComprehensiveStructure(outputDir);
+    }
+
+    /**
+     * The benchmark workflow seeds the published history into {@code gh-pages-ready/history} and
+     * deploys that directory again, so the run has to be archived there and the next run has to
+     * find it there. Otherwise the trend page and the trend badge stay at "No history" forever.
+     */
+    @Test
+    void archivesRunIntoDeployedHistoryAndUsesItForTheNextTrend() throws Exception {
+        // Arrange
+        copyFixtureToK6Dir(HEALTH_FIXTURE);
+        Path deploymentDir = tempDir.resolve("output/gh-pages-ready");
+
+        // Act + Assert — the first run has nothing to compare with, but archives itself
+        assertFalse(processAndReadJson().getAsJsonObject("trends").get("available").getAsBoolean(),
+                "The first run has no history");
+        try (Stream<Path> archived = Files.list(deploymentDir.resolve("history"))) {
+            assertEquals(1, archived.count(), "The run should be archived inside the deployed directory");
+        }
+
+        // Act + Assert — the second run finds the first one
+        assertTrue(processAndReadJson().getAsJsonObject("trends").get("available").getAsBoolean(),
+                "The second run should be compared with the archived one");
+        JsonObject badge = JsonParser.parseString(Files.readString(
+                deploymentDir.resolve("badges/integration-trend-badge.json"))).getAsJsonObject();
+        assertNotEquals("No history", badge.get("message").getAsString(),
+                "The trend badge should show a trend");
     }
 
     @Test
