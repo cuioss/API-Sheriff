@@ -110,7 +110,7 @@ Findings carried: 11 (4 HIGH, 3 MEDIUM, 4 LOW). This is a deliberately large pla
 - Depends on: none
 - External dependency: cui-http 3.4 on Maven Central, delivered by the cui-http epic `cui-http-3-4-gateway-contract` (PLAN-01 and PLAN-02 there, then the 3.4 release). This row stays `parked` until then; the version change it needs is a dependency change the operator approves.
 - Overlaps with: PLAN-01 and PLAN-02 on the dispatch and asset files; run after both have landed.
-- Adjacent to: QR-022, QR-023 and QR-040 (token validation) are owned by the epic `api-sheriff-tokensheriff-dedup`, not by this epic.
+- Adjacent to: QR-022, QR-023 and QR-040 (token validation) and the fifteen session findings in code Token Sheriff 0.9.11 replaces are owned by the epic `api-sheriff-tokensheriff-dedup` (PLAN-05 there), not by this epic.
 
 ## Hand-Off Command
 

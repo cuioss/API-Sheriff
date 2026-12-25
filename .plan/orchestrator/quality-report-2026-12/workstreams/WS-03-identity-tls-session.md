@@ -18,7 +18,7 @@ Inbound and outbound TLS, the authentication stage and the BFF session flow. Clo
 | Plan | Status | Notes |
 |------|--------|-------|
 | PLAN-04-tls-and-authentication | staged | TLS termination, trust and authentication stage — 16 findings |
-| PLAN-05-bff-session-flow | staged | BFF session, refresh and reserved endpoints — 28 findings |
+| PLAN-05-bff-session-flow | staged | BFF: gateway-owned session findings — 13 findings; 15 moved to api-sheriff-tokensheriff-dedup PLAN-05 |
 
 ## Sequencing and Surface Notes
 

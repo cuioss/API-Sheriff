@@ -43,6 +43,8 @@ of scope — the analysis judged that split sound.
 - PLAN-03, PLAN-04 (WS-02) — PARKED until Token Sheriff 0.9.11 is on Maven Central. Unpark with
   `queue --transition PLAN-03 --status staged` once the release exists, after re-grounding both specs
   against the released API (`cleanup`). PLAN-03 owns the version bump; PLAN-04 depends on it.
+- PLAN-05 — parked: needs Token Sheriff 0.9.11 and PLAN-03; adding the `token-sheriff-session` artifact needs the
+  operator's approval. Runs after PLAN-01, PLAN-02 and PLAN-04, and after PLAN-05 of `quality-report-2026-12`.
 
 ## Decisions
 
@@ -63,6 +65,13 @@ of scope — the analysis judged that split sound.
   PLAN-02 is PLAN-18, PLAN-03 is PLAN-19. Every pointer in this ledger now names the new ids. Token Sheriff
   scoped 0.9.11 as its PLAN-14, -16, -17, -18, -19, -02 and -11; its PLAN-02 carries the stored-session
   step-up verifier and PAR-pushed step-up, so that part of the Watch below arrives with 0.9.11.
+- 2026-12-25 — Operator: the 2026-12 quality review's session findings in code that Token Sheriff 0.9.11
+  replaces are not fixed in the gateway copies. They moved here from the epic `quality-report-2026-12`
+  (15 findings, QR-014 and QR-016 HIGH) as the acceptance checks of the new PLAN-05, which moves the BFF
+  session layer onto `token-sheriff-session` and the client seams. PLAN-05 is parked behind PLAN-03 and
+  Token Sheriff 0.9.11, lane `runbook` (`/land-spec`). Accepted cost: QR-014 and QR-016 stay open until then;
+  nothing is in production. Seven deliverables' worth of scope is held in six; proceeding unsplit because the
+  session core, refresh and user-info share one record type and cannot land separately.
 
 ## Open Defects
 

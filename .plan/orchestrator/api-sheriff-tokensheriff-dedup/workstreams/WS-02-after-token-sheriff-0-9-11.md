@@ -28,6 +28,7 @@ re-grounded against the released API before they are unparked.
 |------|--------|-------|
 | PLAN-03-pin-0-9-11-and-adopt-library-jwks-lifecycle | parked | owns the version bump |
 | PLAN-04-adopt-challenge-key-material-and-sanitiser-seams | parked | depends on PLAN-03 |
+| PLAN-05-adopt-token-sheriff-session | parked | depends on PLAN-03; moves the BFF session layer onto the library; carries 15 quality-review findings as acceptance checks; runs last |
 
 ## Sequencing and Surface Notes
 
