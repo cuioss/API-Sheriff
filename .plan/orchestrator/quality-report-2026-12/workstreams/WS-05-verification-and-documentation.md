@@ -17,8 +17,8 @@ Test content quality and the documentation corpus. Closed when every strengthene
 
 | Plan | Status | Notes |
 |------|--------|-------|
-| PLAN-07-test-quality | staged | Integration, benchmark and unit test quality — 44 findings |
-| PLAN-08-documentation-threat-model-adr | staged | Documentation, threat model and ADR corpus — 44 findings |
+| PLAN-07-test-quality | staged | Integration, benchmark and unit test quality — 45 findings |
+| PLAN-08-documentation-threat-model-adr | staged | Documentation, threat model and ADR corpus — 43 findings |
 
 ## Sequencing and Surface Notes
 

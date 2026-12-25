@@ -13,7 +13,7 @@ workstream: WS-05
 
 Turn coverage-only tests into content tests: integration tests whose assertions an unreached upstream would also satisfy, missing negative cases, helpers that diverge silently, benchmarks that cannot reach their targets, and the contributor pages that describe the test corpus. No production code changes; a product defect a strengthened test exposes is reported, not fixed here.
 
-Findings carried: 44 (2 MEDIUM, 33 LOW, 9 INFO). This is a deliberately large plan (plan profile `consolidating`, operator decision 2026-12-25): many findings of one code area are fixed in one pull request.
+Findings carried: 45 (3 MEDIUM, 33 LOW, 9 INFO). This is a deliberately large plan (plan profile `consolidating`, operator decision 2026-12-25): many findings of one code area are fixed in one pull request.
 
 ## Deliverables
 
@@ -65,6 +65,7 @@ Findings carried: 44 (2 MEDIUM, 33 LOW, 9 INFO). This is a deliberately large pl
 4. **Unit tests, helpers and the test-corpus contributor pages.** Fix every finding listed here, highest severity first; each fix carries the regression test named in the Standing Constraints.
    - QR-050 (MEDIUM) — The documented graceful drain does not protect in-flight requests: SIGTERM cuts them because no quarkus.shutdown.timeout is set and drain() only polls an in-flight counter after the HTTP listener closes — at api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/GatewayEdgeRoute.java:586-596; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/admission/EdgeAdmission.java:338-356; doc/user/edge-security.adoc:812-815
    - QR-058 (MEDIUM) — No test presents an expired or RS256->HS256-confused token to a bearer route or the produced validator, although the threat model's BFF-06 assertion lists both as rejected and marks the control COVERED — at doc/security-threat-model.adoc:3130-3132; api-sheriff/src/test/java/de/cuioss/sheriff/gateway/auth/{TokenValidatorProducerTest,AuthenticationStageTest}.java; integration-tests/src/test/java/de/cuioss/sheriff/gateway/integration/{BearerValidationIT,EnumerationOracleIT}.java
+   - QR-059 (MEDIUM) — The GW-03 FramingGate test covers only two of the nine protected header names, so the threat model's own example (Connection: X-Forwarded-For -> 400) is not pinned — at api-sheriff/src/main/java/de/cuioss/sheriff/gateway/pipeline/FramingGate.java:80-83 (PROTECTED_HEADERS); api-sheriff/src/test/java/de/cuioss/sheriff/gateway/pipeline/FramingGateTest.java:121, 135, 252; doc/security-threat-model.adoc:796-798
    - QR-112 (LOW) — The test-corpus-integrity open work list holds but misses same-kind tests, and the epic ledger quotes '8 rows / 9 methods' for a list that has 3 rows — at doc/development/test-corpus-integrity.adoc:280-297; .plan/orchestrator/api-sheriff-0-3-0/epic.md:105-106
    - QR-116 (LOW) — Several COVERED rows of the declared-limit note do not meet its own 'at its boundary with a matched positive control' definition — at doc/development/declared-limit-assertion-coverage.adoc:569,586-597; integration-tests/src/test/java/de/cuioss/sheriff/gateway/integration/LargeBodyIT.java:100,110,133-154
    - QR-169 (LOW) — cookie-deliverability-blindness.adoc no longer matches the tests it inventories: BffCookieSessionIT has seven tests not six, and a Playwright spec does sum the cookie bytes — at doc/development/cookie-deliverability-blindness.adoc:91,341; integration-tests/src/test/java/de/cuioss/sheriff/gateway/integration/BffCookieSessionIT.java; demo-client/tests/05-cookie-size-budget.spec.js
@@ -96,31 +97,24 @@ Findings carried: 44 (2 MEDIUM, 33 LOW, 9 INFO). This is a deliberately large pl
 
 ## Claim Labels
 
-- OBSERVED: all 44 findings listed under Deliverables carry a verification verdict (confirmed, corrected, known or unsettled, flagged per item where not confirmed) recorded at `1547a67d` — read at `doc/quality-report/findings.adoc` § `QR-NNN` and `doc/quality-report/method-and-coverage.adoc`
+- OBSERVED: all 45 findings listed under Deliverables carry a verification verdict (confirmed, corrected, known or unsettled, flagged per item where not confirmed) recorded at `1547a67d` — read at `doc/quality-report/findings.adoc` § `QR-NNN` and `doc/quality-report/method-and-coverage.adoc`
 - OBSERVED: `f77c0834` differs from `1547a67d` only by the files under `doc/quality-report/` — read at `doc/quality-report/` § `git diff --stat 1547a67d f77c0834` (eight files, all under that directory)
 - HYPOTHESIS: each finding still reproduces at the head the plan starts from — confirm/refute at the first file and symbol each finding names in its Deliverables line (verify-at-outline)
 - HYPOTHESIS: the recommendation recorded for each finding is the right fix — confirm/refute at `doc/quality-report/findings.adoc` § `QR-NNN` Recommendation against the implementing source (verify-at-outline)
 
 ## Expected Surface
 
-- OBSERVED: `.github/workflows/benchmark.yml`
-- OBSERVED: `.github/workflows/release.yml`
-- OBSERVED: `api-sheriff/src/main/docker/Dockerfile.native`
-- OBSERVED: `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/asset/DirectoryAssetSource.java`
-- OBSERVED: `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/bff/logout/BackchannelLogoutReceiver.java`
-- OBSERVED: `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/GatewayEdgeRoute.java`
-- OBSERVED: `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/admission/EdgeAdmission.java`
 - OBSERVED: `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/asset/DirectoryAssetSourceTest.java`
 - OBSERVED: `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/auth/`
 - OBSERVED: `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/bff/logout/BackchannelLogoutReceiverTest.java`
 - OBSERVED: `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/bff/refresh/TokenRefreshCoordinatorTest.java`
 - OBSERVED: `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/edge/GatewayEdgeRouteTest.java`
 - OBSERVED: `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/edge/admission/EdgeAdmissionTest.java`
+- OBSERVED: `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/pipeline/FramingGateTest.java`
 - OBSERVED: `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/testsupport/ClosingTokenValidators.java`
 - OBSERVED: `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/testsupport/EgressTrustProfiles.java`
 - OBSERVED: `benchmarks/README.adoc`
 - OBSERVED: `benchmarks/scripts/run-comparison.sh`
-- OBSERVED: `benchmarks/src/main/java/de/cuioss/sheriff/gateway/k6/benchmark/K6BenchmarkConverter.java`
 - OBSERVED: `benchmarks/src/main/resources/k6-scripts/`
 - OBSERVED: `benchmarks/src/test/java/de/cuioss/sheriff/gateway/k6/benchmark/K6BenchmarkConverterTest.java`
 - OBSERVED: `demo-client/doc/integration-sample.adoc`

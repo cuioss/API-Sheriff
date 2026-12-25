@@ -13,7 +13,7 @@ workstream: WS-05
 
 Bring the documentation back to the code: threat-model entries marked COVERED without a test or missing altogether, configuration and user guides whose minimal examples cannot boot, ADRs that contradict themselves or the index, diagrams with stale labels, and the agent instruction files that disagree with each other. Documentation only; a statement that is wrong because the code is wrong is owned by the code plan that fixes it.
 
-Findings carried: 44 (4 MEDIUM, 33 LOW, 7 INFO). This is a deliberately large plan (plan profile `consolidating`, operator decision 2026-12-25): many findings of one code area are fixed in one pull request.
+Findings carried: 43 (3 MEDIUM, 33 LOW, 7 INFO). This is a deliberately large plan (plan profile `consolidating`, operator decision 2026-12-25): many findings of one code area are fixed in one pull request.
 
 ## Deliverables
 
@@ -41,7 +41,6 @@ Findings carried: 44 (4 MEDIUM, 33 LOW, 7 INFO). This is a deliberately large pl
    - Persona: documenter
 3. **User guides, README and entry documents.** Fix every finding listed here, highest severity first; each fix carries the regression test named in the Standing Constraints.
    - QR-028 (MEDIUM) — The mandatory front proxy with a request-head timeout is missing from every entry document, and the TLS guide recommends direct exposure — at stated in doc/user/edge-security.adoc:818-846, doc/security-threat-model.adoc:1349-1358 (GW-07); missing in README.adoc:177 (Known Limitations), doc/user/README.adoc, doc/user/container-image.adoc:240, doc/user/compose-sample.adoc; contradicted by doc/user/tls-scenarios.adoc:88-95
-   - QR-059 (MEDIUM) — The GW-03 FramingGate test covers only two of the nine protected header names, so the threat model's own example (Connection: X-Forwarded-For -> 400) is not pinned — at api-sheriff/src/main/java/de/cuioss/sheriff/gateway/pipeline/FramingGate.java:80-83 (PROTECTED_HEADERS); api-sheriff/src/test/java/de/cuioss/sheriff/gateway/pipeline/FramingGateTest.java:121, 135, 252; doc/security-threat-model.adoc:796-798
    - QR-061 (MEDIUM) — token_validation is mandatory at every boot, but the BFF guides' 'minimal' configurations omit it and the reference says only bearer routes need it — at api-sheriff/src/main/java/de/cuioss/sheriff/gateway/auth/TokenValidatorProducer.java:170-201; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/quarkus/BffRuntimeProducer.java:461, 666-668; doc/configuration/authentication-and-oidc.adoc:185-186; doc/configuration/validation-rules.adoc:74; doc/arch
    - QR-146 (LOW) — The README quick start cannot start: it mounts no configuration — at README.adoc:143-151; against doc/user/container-image.adoc:172-177
    - QR-148 (LOW) — The compose guide's sign-out instruction does not sign out — at doc/user/compose-sample.adoc:254-256; against doc/user/bff-session.adoc:1014-1022
@@ -98,7 +97,7 @@ Findings carried: 44 (4 MEDIUM, 33 LOW, 7 INFO). This is a deliberately large pl
 
 ## Claim Labels
 
-- OBSERVED: all 44 findings listed under Deliverables carry a verification verdict (confirmed, corrected, known or unsettled, flagged per item where not confirmed) recorded at `1547a67d` — read at `doc/quality-report/findings.adoc` § `QR-NNN` and `doc/quality-report/method-and-coverage.adoc`
+- OBSERVED: all 43 findings listed under Deliverables carry a verification verdict (confirmed, corrected, known or unsettled, flagged per item where not confirmed) recorded at `1547a67d` — read at `doc/quality-report/findings.adoc` § `QR-NNN` and `doc/quality-report/method-and-coverage.adoc`
 - OBSERVED: `f77c0834` differs from `1547a67d` only by the files under `doc/quality-report/` — read at `doc/quality-report/` § `git diff --stat 1547a67d f77c0834` (eight files, all under that directory)
 - HYPOTHESIS: each finding still reproduces at the head the plan starts from — confirm/refute at the first file and symbol each finding names in its Deliverables line (verify-at-outline)
 - HYPOTHESIS: the recommendation recorded for each finding is the right fix — confirm/refute at `doc/quality-report/findings.adoc` § `QR-NNN` Recommendation against the implementing source (verify-at-outline)
@@ -108,45 +107,9 @@ Findings carried: 44 (4 MEDIUM, 33 LOW, 7 INFO). This is a deliberately large pl
 - OBSERVED: `.claude/skills/epic-closeout/SKILL.md`
 - OBSERVED: `.claude/skills/release/steps/08-verify-exactly-one.md`
 - OBSERVED: `.claude/skills/run-integration-tests/SKILL.md`
-- OBSERVED: `.github/project.yml`
-- OBSERVED: `.github/workflows/maven.yml`
-- OBSERVED: `.github/workflows/release.yml`
 - OBSERVED: `AGENTS.md`
 - OBSERVED: `CLAUDE.md`
 - OBSERVED: `README.adoc`
-- OBSERVED: `api-sheriff/src/main/docker/`
-- OBSERVED: `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/auth/TokenValidatorProducer.java`
-- OBSERVED: `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/bff/reserved/StepUpEndpoint.java`
-- OBSERVED: `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/NeutralPolicyConfigSource.java`
-- OBSERVED: `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/RouteTableBuilder.java`
-- OBSERVED: `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/boot/ConfigBootPipeline.java`
-- OBSERVED: `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/load/ConfigLoader.java`
-- OBSERVED: `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/validation/rule/AuthRules.java`
-- OBSERVED: `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/detection/SourceKeyResolver.java`
-- OBSERVED: `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/admission/SourceGate.java`
-- OBSERVED: `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/terminal/WebSocketUpgradeGate.java`
-- OBSERVED: `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/events/EventType.java`
-- OBSERVED: `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/pipeline/FramingGate.java`
-- OBSERVED: `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/quarkus/BffRuntimeProducer.java`
-- OBSERVED: `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/quarkus/GatewayReadinessCheck.java`
-- OBSERVED: `api-sheriff/src/main/resources/application.properties`
-- OBSERVED: `api-sheriff/src/main/resources/schema/endpoint.schema.json`
-- OBSERVED: `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/auth/TokenValidatorProducerTest.java`
-- OBSERVED: `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/bff/reserved/StepUpEndpointTest.java`
-- OBSERVED: `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/config/NeutralPolicyConfigSourceTest.java`
-- OBSERVED: `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/config/RouteTableBuilderTest.java`
-- OBSERVED: `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/config/boot/ConfigBootPipelineTest.java`
-- OBSERVED: `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/config/load/ConfigLoaderTest.java`
-- OBSERVED: `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/config/validation/rule/AuthRulesTest.java`
-- OBSERVED: `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/detection/SourceKeyResolverTest.java`
-- OBSERVED: `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/edge/admission/SourceGateTest.java`
-- OBSERVED: `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/edge/terminal/WebSocketUpgradeGateTest.java`
-- OBSERVED: `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/events/EventTypeTest.java`
-- OBSERVED: `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/pipeline/FramingGateTest.java`
-- OBSERVED: `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/quarkus/BffRuntimeProducerTest.java`
-- OBSERVED: `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/quarkus/GatewayReadinessCheckTest.java`
-- OBSERVED: `deployment/compose-sample/.env`
-- OBSERVED: `deployment/compose-sample/docker/sheriff-config/gateway.yaml`
 - OBSERVED: `doc/LogMessages.adoc`
 - OBSERVED: `doc/README.adoc`
 - OBSERVED: `doc/architecture/README.adoc`
@@ -185,8 +148,6 @@ Findings carried: 44 (4 MEDIUM, 33 LOW, 7 INFO). This is a deliberately large pl
 - OBSERVED: `doc/user/tls-edge.adoc`
 - OBSERVED: `doc/user/tls-scenarios.adoc`
 - OBSERVED: `doc/variants/01-base-gateway.adoc`
-- OBSERVED: `integration-tests/src/test/java/de/cuioss/sheriff/gateway/integration/BffUnboundTokenResponseIT.java`
-- OBSERVED: `pom.xml`
 
 ## Dependencies and Sequencing
 

@@ -26,8 +26,8 @@ project is pre-1.0, so breaking changes are free.
 - PLAN-04 — 16 findings (1 HIGH, 2 MEDIUM, 10 LOW, 3 INFO), 3 deliverables.
 - PLAN-05 — 28 findings (2 HIGH, 5 MEDIUM, 16 LOW, 5 INFO), 5 deliverables.
 - PLAN-06 — 17 findings (1 HIGH, 5 MEDIUM, 9 LOW, 2 INFO), 4 deliverables.
-- PLAN-07 — 44 findings (2 MEDIUM, 33 LOW, 9 INFO), 4 deliverables.
-- PLAN-08 — 44 findings (4 MEDIUM, 33 LOW, 7 INFO), 5 deliverables. Prefer after PLAN-01..06.
+- PLAN-07 — 45 findings (3 MEDIUM, 33 LOW, 9 INFO), 4 deliverables.
+- PLAN-08 — 43 findings (3 MEDIUM, 33 LOW, 7 INFO), 5 deliverables. Prefer after PLAN-01..06.
 - PLAN-09 — 11 findings (4 HIGH, 3 MEDIUM, 4 LOW), 3 deliverables. PARKED: needs cui-http 3.4 on Maven Central (cui-http epic `cui-http-3-4-gateway-contract`) and the operator's approval of the version change; un-park with `queue --transition PLAN-09 --status staged` after re-grounding the spec against the released API.
 - Not in this epic: QR-022, QR-023, QR-040 (token validation) were sent to the epic
   `api-sheriff-tokensheriff-dedup` as an inbox finding on 2026-12-25. The library-side changes behind
@@ -46,7 +46,7 @@ project is pre-1.0, so breaking changes are free.
   rule so an oversized pull request ends with a named remainder.
 - 2026-12-25 — Findings are assigned by the review slice that found them (code area), with these moves: the
   eleven path-decoding, header-fold and forwarded findings to PLAN-09; QR-065 to PLAN-02; QR-027 to PLAN-06;
-  QR-132 and QR-221 to PLAN-08; WIRE-ADR findings located under `doc/adr/` to PLAN-08.
+  QR-132 and QR-221 to PLAN-08; QR-059 (a missing unit test) to PLAN-07; WIRE-ADR findings located under `doc/adr/` to PLAN-08.
 - 2026-12-25 — PLAN-09 staged as `parked`: its premise (the cui-http 3.4 API) does not exist yet.
 - 2026-12-25 — Token findings QR-022, QR-023, QR-040 go to `api-sheriff-tokensheriff-dedup` (operator: "Token
   findings: yes").
