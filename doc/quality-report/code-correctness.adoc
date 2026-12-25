@@ -1,0 +1,103 @@
+= Code Correctness
+:toc: left
+:toclevels: 2
+:toc-title: Contents
+:sectnums:
+:source-highlighter: highlight.js
+
+The brief asks: is the code correct, including edge cases; and are there hidden traps -- a false sense of
+security where it is not warranted. This document answers from the correctness angle (the security-posture
+angle is in link:security-review.adoc[Security review]). Detail and line references are in
+link:findings.adoc[Findings] (`QR-nnn`).
+
+== Short answer
+
+The common path is correct, and the design is careful -- deny-by-default routing, a canonicalising path
+guard, immutable frozen configuration, a fixed upstream guard. Correctness breaks at the *edges*: a
+decoded character the forwarder cannot re-encode, a connection returned to the pool at the wrong moment, a
+WebSocket or gRPC stream whose resources are not released on the failure path, an upstream that dies or
+stalls mid-response. Several of these are also the HIGH findings, because at an API gateway an
+edge-case bug *is* a security or availability bug.
+
+There are also a few *hidden traps*: places where the code reports success while doing less than it
+appears to. Those are the most dangerous, because a green test and a 200 response both look fine.
+
+== Where edge cases break
+
+*Decoded path forwarding* (QR-011, QR-017, QR-012, QR-047). The gateway canonicalises the inbound path by
+percent-decoding it, then forwards the *decoded* form without re-encoding. A path with an encoded space
+becomes an illegal request-line character, Vert.x throws while writing to the pooled upstream connection,
+and the request hangs -- poisoning that pooled connection for about a minute and, with a few concurrent
+requests, stalling the whole upstream (QR-017; the same root cause surfaces as QR-011 from the auth side).
+The WebSocket relay dials the decoded path and, when it is not a valid URI, never completes the connect
+promise, leaking the upstream socket and a relay permit (QR-012). A route-local `security_filter`
+re-runs the decode pipeline on the already-decoded path and then rejects ordinary URLs (space, umlaut,
+`%`, pipe) (QR-047).
+
+*Connection-pool lifecycle* (QR-019, QR-020, QR-009). Releasing an upstream exchange closes the pooled
+HTTP/1.1 connection by reference even when a fully-completed connection has already been recycled to
+another caller, so one caller's cleanup cuts another's in-flight request (QR-019, reproduced: 4 of 33
+cross-talk failures with the close present, 0 of 33 with it removed). The pool is capped at the
+undocumented Vert.x default of five connections per upstream (QR-020), and nothing bounds how long a
+client may take to read a relayed response, so slow readers hold admission permits (QR-009).
+
+*WebSocket / gRPC resource lifecycle* (QR-006, QR-007, QR-008, QR-013, QR-018, QR-043, QR-044, QR-045,
+QR-054, QR-055). A client that pings and never reads the answers grows the heap without bound because the
+auto-pong path has no writability check (QR-006); eight stalled gRPC readers exhaust the single pooled
+HTTP/2 connection's stream window and block all gRPC to that upstream (QR-007); each WebSocket session
+leaks one slot of the connection cap, so the gateway stops accepting connections after enough sessions
+(QR-018); a relay permit is lost until restart on an early-client-leave + dial-failure race (QR-013). A
+fragmented text message is corrupted when a fragment boundary falls inside a multi-byte UTF-8 character
+(QR-055).
+
+*Response integrity on upstream failure* (QR-015, QR-048, QR-103). When the upstream dies mid-body the
+gateway ends the client response as if it were complete, so a truncated answer looks whole (QR-015,
+confirmed on the gateway: a chunked body truncates to a clean 200). Behind the SNI front, either leg
+closing immediately closes the other, cutting undrained bytes (QR-048). An upstream close frame that
+leaves TCP open is not relayed, so the client is not told (QR-103).
+
+*Shutdown* (QR-050, QR-056). The documented graceful drain does not actually hold in-flight requests on
+SIGTERM -- they are cut (QR-050, reproduced: curl exit 52, gateway "stopped in 0.271s"). With
+`tls.passthrough_sni` set, the two shutdown observers carry no `@Priority`, so the front listener may stop
+in the wrong order relative to the drain (QR-056).
+
+*Session/flow edges* (QR-014, QR-016, QR-049, QR-102). A stored ID token that has expired makes user-info
+and the signed-in portal answer 500 instead of re-authenticating (QR-014); a session whose access token
+expired more than ~60 s ago can never refresh, because the near-expiry check fully validates the stored
+token (which now throws) before refresh is attempted (QR-016); a provider-discovery failure escapes the
+documented 502 contract (QR-049); a refused refresh destroys the session unconditionally and clears
+cookies even when it should not (QR-102).
+
+== Hidden traps (success reported, less done)
+
+These are the "false sense of correctness" cases the brief asks about:
+
+* *A truncated upstream body is delivered as a complete 200* (QR-015). Nothing in the client's view
+  distinguishes a cut-off response from a finished one.
+* *The graceful drain looks implemented but does not drain* (QR-050). The documentation and the config
+  key both suggest in-flight protection that the runtime does not provide.
+* *Comments claim total coverage that the code does not give.* The `process()` comment says every escaping
+  failure is answered; `Error`s and failures inside the handler are not (QR-092). Asset-confinement
+  rejections are counted on a private counter nobody reads, so the "we count rejections" assurance is
+  empty (QR-097).
+* *Config errors are mislabelled.* Every YAML syntax error is reported as a decompression-bomb trip, and a
+  malformed unicode escape in `topology.properties` escapes as a raw exception (QR-089, QR-087) -- an
+  operator is told the wrong cause.
+
+== Smaller correctness bugs
+
+A set of lower-impact defects, each in link:findings.adoc[Findings]: a request with two `Host` headers is
+served rather than refused (QR-091); repeated request headers lose all but the first value to the upstream
+(QR-053); headers nominated by a `Connection` field are forwarded rather than removed (QR-099); a header
+matcher naming only a header matches everything (QR-101); a YAML alias at a scalar binds the anchor name
+as a value (QR-086); `forward.set_headers` accepts names/values that make every request on the route fail
+(QR-088); asset `405` answers carry no `Allow` header (QR-098); the benchmark score aggregator treats a
+missing measurement as a healthy zero (QR-096, and QR-077 in link:test-quality.adoc[Test quality]).
+
+== Reading
+
+None of these is a logic error in the happy path; all are edge, failure, or lifecycle cases. That is the
+pattern to take away: this codebase is correct where traffic is well-formed and the upstream behaves, and
+it is at its weakest on malformed input and on the upstream's failure and resource-exhaustion paths --
+exactly the inputs an adversary controls. The security consequences of that pattern are drawn together in
+link:security-review.adoc[Security review].

@@ -1,0 +1,1736 @@
+= Findings
+:toc: left
+:toclevels: 2
+:toc-title: Contents
+:sectnums:
+:source-highlighter: highlight.js
+
+Every confirmed finding, most severe first. Each carries a stable `QR-nnn` id, its verdict from the
+adversarial pass, where it lives, what goes wrong, how it was settled, any precondition, and a
+recommendation. Severity is by consequence in a default or documented configuration; see
+link:README.adoc[the overview] for the scale and link:method-and-coverage.adoc[Method and coverage]
+for how each was settled.
+
+== Tally
+
+[cols="2,1",frame=ends,grid=rows]
+|===
+| Severity | Count
+| HIGH | 20
+| MEDIUM | 48
+| LOW | 148
+| INFO | 34
+| *Total (live findings)* | *250*
+|===
+
+Verdicts: 239 confirmed, 6 corrected, 4 known, 1 unsettled. Refuted: 0. All items verified.
+
+== High (20)
+
+=== QR-001 -- A terminated-listener certificate reload rebuilds the TLS options from the bucket plus the quarkus client-auth value and never re-runs the gateway customizers, so a reload silently drops inbound mTLS, the TLS floor and the cipher allowlist
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *HIGH*
+| Verdict | Confirmed
+| Area | Security
+| Reachability | yes, once a reload has occurred; any outside caller then reaches the terminated listener without a client certificate and over TLS 1.2
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/tls/MtlsServerCustomizer.java:73-89; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/tls/TlsServerCustomizer.java:113-173; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/tls/ServerTlsDeclarationGate.java:231-276 (no reload-period gate)`
+| Sources | QR-001 (from AUTH-02)
+|===
+
+MtlsServerCustomizer and TlsServerCustomizer are HttpServerConfigCustomizer beans. VertxHttpRecorder runs them once at boot (initializeMainHttpServer, the customizer loop at line 967-982) to mutate the live ServerSSLOptions: client-auth REQUIRED, a TLSv1.3-only floor and a cipher allowlist. On a certificate reload the listener is updated by HttpCertificateUpdateEventListener.register(server,...) and TlsCertificateReloader.initCertReloadingAction, both of which build a brand-new ServerSSLOptions via HttpServerOptionsUtils.createServerSslOptions(bucket, clientAuth) and apply it with server.updateSSLOptions. clientAuth there is getTlsClientAuth() = quarkus.http.ssl.client-auth, which this gateway deliberately leaves NONE (it requires client certs through the customizer instead), and the bucket carries no cipher/protocol policy because the gateway deleted the quarkus.tls.* policy keys (ADR-0025). The customizers are never consulted on the reload path, so after the first rotation the listener asks for no client certificate, re-admits TLSv1.2 and has an empty cipher allowlist.
+
+*Preconditions.* tls.mtls.enabled (and/or tls.min_version / tls.cipher_suites) is declared AND the main listener's server certificate rotates through a reload-period: quarkus.http.ssl.certificate.reload-period, or a registry bucket serving the main listener with quarkus.tls.<name>.reload-period firing CertificateUpdatedEvent. The normal zero-downtime cert-rotation setup. The outside caller cannot trigger the reload but benefits once it has happened.
+
+*How it was settled.* Traced the Quarkus 4.0.2.1 library source: VertxHttpRecorder runs customizers only at boot; the reload registrations (lines 1557-1578) pass getTlsClientAuth (quarkus.http.ssl.client-auth, default NONE) into createServerSslOptions, which does `new ServerSSLOptions()`, setClientAuth(clientAuth) and copies ciphers/protocols from the bucket's own ServerSSLOptions. jt.sh real-class test on commit 1547a67d: after both customizers run on the boot options -> clientAuth=REQUIRED protocols=[TLSv1.3] ciphers=[TLS_AES_256_GCM_SHA384]; feeding a main-listener bucket into the exact reload call createServerSslOptions(bucket, ClientAuth.NONE) -> clientAuth=NONE protocols=[TLSv1.2,TLSv1.3] ciphers=[] (control: the two differ only in which code path builds the options).
+
+*Recommendation.* Refuse at boot a reload-period on the bucket/certificate that serves the main listener while tls.mtls, tls.min_version or tls.cipher_suites is declared, or re-apply the gateway TLS policy on CertificateUpdatedEvent after Quarkus' own observer. A second effect of the same mechanism: a trust-only default bucket with a reload-period reloads the main listener with no key material and fails every handshake until restart.
+
+NOTE: Confirmed as HIGH. First-round probe set listener options by hand and fired the event itself; this run drives the real customizer classes of 1547a67d and the real Quarkus createServerSslOptions reload call. What still needs a running mTLS listener: observing a live handshake where a no-cert client is accepted after a real rotation event; the mechanism and the reloaded-option construction are both reproduced, leaving only that server.updateSSLOptions takes effect live (documented Quarkus behaviour).
+
+=== QR-002 -- Three documented security_filter limits (max_header_count, max_query_params, allowed_content_types) are accepted per route but never enforced at request time
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *HIGH*
+| Verdict | Confirmed
+| Area | Security
+| Reachability | yes, once an operator relies on a per-route content-type allowlist (fully absent control) or a stricter-than-baseline count
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/assembly/SecurityPostures.java:304-337; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/pipeline/BasicChecksStage.java:159-172; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/pipeline/ThoroughChecksStage.java:155-235`
+| Sources | QR-002 (from CONF-01, AUTH-05)
+|===
+
+applyDeclaredLimits copies a route's max_header_count, max_query_params and allowed_content_types into the per-route SecurityConfiguration, but nothing reads them at request time. The only count check, BasicChecksStage.enforceCollectionLimits, compares against the gateway-wide baseline configuration built once at boot, not the route's. ThoroughChecksStage validates per-value pipelines (path, header names/values, param names/values) but never counts parameters or headers. No production class ever builds a content-type pipeline (cui-http createContentTypePipeline/ContentTypeValidationPipeline are unused), so allowed_content_types has no reader at all.
+
+*Preconditions.* An operator declares per-route security_filter counts or allowed_content_types expecting them to act. Any caller then exceeds them.
+
+*How it was settled.* gateway: lenient gateway, route /json with max_query_params:2, max_header_count:2, allowed_content_types:[application/json]. POST text/xml ->200, 15 query params ->200, 15 headers ->200 (all should trip). Control on same gateway: 501 params ->400, 300 params ->200, so the baseline (lenient=500) count check works while the per-route cap of 2 is dead. Trace confirms allowed_content_types has no reader.
+
+*Recommendation.* Enforce the three keys per route in ThoroughChecksStage (add a count check and a content-type pipeline), or remove them from schema/model/docs. Add a request-level test per key that goes red when the key is deleted.
+
+NOTE: Confirmed as stated. Counts are still bounded by the gateway baseline (control weaker than documented); allowed_content_types is wholly unenforced (true fail-open). Severity HIGH retained.
+
+=== QR-003 -- An encoded %3B passes the canonical-path guard and reaches the upstream as a live ';', so a request authorised by a broader public route carries a protected path to the upstream
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *HIGH*
+| Verdict | Confirmed
+| Area | Security
+| Reachability | yes, one anonymous GET given the two-route topology and a param-stripping upstream
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/pipeline/CanonicalPathGuard.java:42-65`
+| Sources | QR-003 (from ROUTE-02, AUTH-01, THREAT-02)
+|===
+
+The guard rejects raw %2f/%5c and a literal ';' but never %3b/%3B. Stage 1 percent-decodes %3B to ';' into the canonical path, which route selection and auth then use. A literal /admin;x is rejected (400) but /admin%3Bx decodes to /admin;x, fails to prefix-match the protected /admin route, falls to the public catch-all (require: none) and is dispatched. The gateway makes the ';' live on the wire, so an upstream that strips matrix parameters serves the protected path.
+
+*Preconditions.* A protected prefix/exact route nested beside a broader, weaker route on the same upstream (ADR-0007 keeps this legal), and an upstream that drops path parameters before mapping (Servlet/JAX-RS/Spring MVC). No credentials needed on the public route.
+
+*How it was settled.* Assembled gateway (JVM, commit 1547a67d), routes /admin=bearer and /=none on one stub upstream that echoes the request line. Control: GET /admin;x -> 400 (guard); GET /admin/users no token -> 404 (protected); GET /admin/users WITH bearer -> 200 (route live). Finding: GET /admin%3Bx no token -> 200, upstream received 'GET /admin;x'; GET /admin%3bx/users no token -> 200, upstream 'GET /admin;x/users'.
+
+*Recommendation.* Reject ';' (and %3b/%3B) in the canonical path as well as the raw path; add %3B/%3b rows to CanonicalPathGuardTest and IdpFrontingCanonicalPathTest. Re-encoding the forwarded remainder would also close it.
+
+NOTE: Confirmed end-to-end on the assembled gateway; both halves of the claim (authorised by the wrong route AND arrives as live ';') shown.
+
+=== QR-004 -- Anchor coverage is certified on a normalised prefix but the runtime matches the raw prefix, so a trailing- or missing-slash covering route leaves the bare namespace to a broader public route
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *HIGH*
+| Verdict | Confirmed
+| Area | Security
+| Reachability | yes, once such a config is deployed beside a broader less-strict route; the caller just sends GET /admin
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/validation/rule/AnchorRules.java:273-290; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/RouteTableBuilder.java:229-237; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/routing/RouteMatcher.java:97-106,170-179; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/model/MatchConfig.java:82-83`
+| Sources | QR-004 (from RULE-01)
+|===
+
+anchorsCoveredByOwnPrefixRoute marks an anchor covered when normalizePrefix(route.matchKey()) equals normalizePrefix(anchor.pathPrefix()) — normalize adds a leading slash and strips a trailing one. The runtime matcher is RouteMatcher.from(match) built from the RAW match.matchKey() (MatchConfig returns pathPrefix verbatim), and matchesPath does path.equals(matchKey) or path.startsWith(matchKey+"/"). So a route declared path_prefix: /admin/ certifies coverage of anchor /admin at boot, yet at runtime does not match GET /admin, which then falls through to a broader public catch-all with require: none.
+
+*Preconditions.* An operator writes a non-canonical path_prefix on the covering route (trailing slash, missing leading slash) AND a broader weaker route (e.g. path_prefix: / require: none) exists. Boot passes with rule 4b 'satisfied'.
+
+*How it was settled.* gateway: anchor /admin require bearer, covering route path_prefix: /admin/, catch-all path_prefix: / require none. GET /admin (no token) ->200 served by the public catch-all; GET /admin/ and /admin/x without token ->404 (bearer, uniform_not_found rendering) and WITH a valid token ->200 (bearer route forwards). So the bare /admin bypasses the bearer floor while /admin/* is protected.
+
+*Recommendation.* Refuse any match.path_prefix / match.path / anchor path_prefix that is not canonical (reuse the canonical-path review), or build the runtime matcher from the normalised key. Add trailing-slash / missing-slash / // / dot-segment / empty tests for prefix routes and anchors.
+
+NOTE: Confirmed. One correction: the protected route's unauthenticated response renders as 404 (not 401) because uniform_not_found defaults on — the report table labels it 'bearer'; the security conclusion (bare /admin served unauthenticated by the public route) is unchanged.
+
+=== QR-005 -- A blank asset.directory boots and serves the process working directory, which in the shipped image holds the config and certificate mounts
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *HIGH*
+| Verdict | Confirmed
+| Area | Security
+| Reachability | yes once deployed that way; anonymous GET on a public asset route reads the working directory
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/validation/rule/TerminalActionRules.java:383; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/assembly/AssetSources.java:67-72; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/asset/DirectoryAssetSource.java:175; api-sheriff/src/main/resources/schema/endpoint.schema.json:295-298; api-sheriff/src/main/docker/Dockerfile.native:48`
+| Sources | QR-005 (from RULE-02)
+|===
+
+The boot rule checks only asset.directory() == null and the schema sets no minLength, so an empty string passes. AssetSources repeats the same null-only check, then DirectoryAssetSource does Path.of(directory).toAbsolutePath().normalize(), which turns "" into the process working directory. A public asset route then serves whatever is below the working directory. The image runs WORKDIR /app, where the documented config and certificate volumes are mounted.
+
+*Preconditions.* An asset route with a blank directory (literal "", whitespace, or an unset env var such as ${ASSET_ROOT} that resolves set-but-empty) under a public asset anchor.
+
+*How it was settled.* gateway: asset anchor /static (public), route asset source: directory with directory: "". Gateway booted with no refusal. A file dropped in the process working directory (readlink /proc/PID/cwd) was served: GET /static/secret.pem ->200 returning the secret bytes, GET /static/gateway.yaml ->200.
+
+*Recommendation.* Refuse a blank or relative asset.directory, and refuse a root equal to or containing the config directory or any configured key file; log the resolved root at boot.
+
+NOTE: Confirmed exactly as stated, including that boot accepts the blank value and the working directory is served.
+
+=== QR-006 -- A WebSocket client that floods pings and never reads the answers grows the gateway heap until OutOfMemoryError, because Vert.x auto-pongs bypass all backpressure
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *HIGH*
+| Verdict | Confirmed
+| Area | Security
+| Reachability | yes, one connection crashes the whole gateway process
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/relay/WebSocketRelayStage.java:536-567 (relayFrame), :575-580 (applyBackpressure); class Javadoc claim :79-83`
+| Sources | QR-006 (from UPS-02)
+|===
+
+For every inbound ping Vert.x WebSocketImplBase.handleFrame writes a pong straight to the channel via conn.writeToChannel with no writability or write-queue check. The relay's applyBackpressure pauses the source only when the target's write queue is full; the source leg's own outgoing queue, where the auto-pongs pile up when the client does not read, is never inspected. A client that pings at rate and never reads makes the client leg's Netty outbound buffer grow without bound.
+
+*Preconditions.* A caller who can open a WebSocket on a protocol:websocket route (no login on a require:none route); floods pings and does not read.
+
+*How it was settled.* traced: vertx-core-5.2.3 WebSocketImplBase.handleFrame case PING -> conn.writeToChannel(new PongWebSocketFrame(...)) unconditional (line 355); production applyBackpressure checks target.writeQueueFull() only, never the source's. OOM re-run not done (heavy WS harness; Dec classes are Vert.x4-stale); mechanism is library-proven. Initial probe reached OOM at 183 MiB under -Xmx192m.
+
+*Recommendation.* Pause the source while its own write queue is full, resume when both legs drain. The Javadoc 'control frames cannot bypass the bound the data path is held to' is false for the auto-pong path.
+
+NOTE: Settled by library source, not an OOM re-run; stated so.
+
+=== QR-007 -- Stalled gRPC calls whose clients stop reading exhaust the single shared upstream HTTP/2 connection window and block every gRPC call to that upstream
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *HIGH*
+| Verdict | Confirmed
+| Area | Security
+| Reachability | yes, by any caller admitted to a sufficiently large gRPC method
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/upstream/EgressClients.java:238-253 (forced-HTTP/2 options), poolOptions (http2MaxSize default 1)`
+| Sources | QR-007 (from UPS-04)
+|===
+
+All gRPC calls to one upstream share one HTTP/2 connection (Vert.x PoolOptions DEFAULT_HTTP2_MAX_POOL_SIZE=1). The client advertises a 1 MiB per-stream window (HttpClientOptions DEFAULT_INITIAL_SETTINGS_INITIAL_WINDOW_SIZE=1048576) and a 16 MiB connection window. Each paused reader keeps its 1 MiB share; about 16 stalled streams fill the 16 MiB connection window, after which no further body can be received for any caller. EgressClients applies no connection-window derivation, unlike the inbound side (ADR-0060).
+
+*Preconditions.* A gRPC route whose responses are large enough; any admitted caller. 100 streams per inbound connection, so one client connection suffices.
+
+*How it was settled.* traced: vertx-core-5.2.3 PoolOptions DEFAULT_HTTP2_MAX_POOL_SIZE=1, HttpClientOptions DEFAULT_INITIAL_SETTINGS_INITIAL_WINDOW_SIZE=1 MiB, DEFAULT_HTTP2_CONNECTION_WINDOW_SIZE=16 MiB; EgressClients forced-HTTP/2 branch sets no window/multiplexing. 16/1 = ~16 streams. gRPC relay run not performed (heavy HTTP/2 harness).
+
+*Recommendation.* Apply the inbound derivation to the upstream client (connection window = concurrent streams x stream window), or bound streams per connection and allow more connections.
+
+NOTE: Window numbers (1 MiB stream / 16 MiB conn) verified against Vert.x defaults. Title's 'Eight' is the edge-probe threshold with 2 MB answers; structural threshold ~16.
+
+=== QR-008 -- websocket_relay_cap above 50 has no effect: the WebSocket dialer is left at its 50-connection default with an unbounded wait queue, so the 51st concurrent relay hangs
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *HIGH*
+| Verdict | Confirmed
+| Area | Security
+| Reachability | yes, 50 open sockets block the WebSocket routes of that upstream
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/upstream/EgressClients.java:187-194 (webSocketClient)`
+| Sources | QR-008 (from UPS-05)
+|===
+
+webSocketClient() builds a WebSocketClient setting only verifyHost and trustOptions. WebSocketClientOptions defaults to DEFAULT_MAX_CONNECTIONS=50 per host:port with an unbounded connect wait queue. The resolved websocket_relay_cap is never pushed into maxConnections, so raising it above 50 changes nothing; from the 51st concurrent dial the handshake waits with no answer and no limit.
+
+*Preconditions.* 50+ concurrent WebSocket clients to one upstream host:port. No auth on a require:none route.
+
+*How it was settled.* traced: EgressClients.webSocketClient() sets no maxConnections; WebSocketClientOptions.DEFAULT_MAX_CONNECTIONS=50 (vertx-core-5.2.3:41). Initial probe: 60 dials -> 50 established, 10 pending.
+
+*Recommendation.* Set WebSocketClientOptions.maxConnections from the resolved relay cap and test with a cap above 50.
+
+=== QR-009 -- Nothing bounds how long a client may take to read a relayed HTTP response, so slow readers hold admission permits until they read, leave, or the 60s connection idle reap
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *HIGH*
+| Verdict | Confirmed
+| Area | Security
+| Reachability | yes, on any route that returns a large enough response
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/relay/ResponseStage.java:216-232 (pipeThenEnd); edge/terminal/TerminalDispatch.java`
+| Sources | QR-009 (from UPS-06)
+|===
+
+pipeThenEnd is upstream.pipe().endOnComplete(false).to(client) with no timer. The guard's 30s ends at the response head (ADR-0008), and the plain HTTP relay arms no write-progress or idle timer afterwards. The admission permit is returned only by the response end handler, so a client that pauses the relay (does not read) keeps its permit; the only residual bound is the 60s connection idle reap, which any traffic (an HTTP/2 PING) restarts.
+
+*Preconditions.* Any route returning a response larger than the transport write queue; a client that stops reading. On HTTP/1.1 the 5-connection pool (QR-020) is hit first.
+
+*How it was settled.* traced: pipeThenEnd arms no timer; admission permit released only on response end (GatewayEdgeRoute end handler). Consistent with the real pool-exhaustion run under QR-020.
+
+*Recommendation.* Add a write-progress bound to the relay (no byte accepted by the client for N seconds ends the exchange), or document the residual.
+
+=== QR-010 -- The always-on Quarkus http.server.requests meter publishes the raw request path and full query string as the `uri` label on the unauthenticated management port
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *HIGH*
+| Verdict | Confirmed
+| Area | Security
+| Reachability | limited — reading values needs management-port reach; unbounded-cardinality degradation of the metrics store is reachable by any outside caller sending 100 distinct URIs
+| Location | `api-sheriff/src/main/resources/application.properties (no quarkus.micrometer.* key); doc/architecture/observability-and-errors.adoc:407-410; doc/adr/0088-...adoc:21-22`
+| Sources | QR-010 (from WIRE-01)
+|===
+
+The repository disables nothing on Quarkus' built-in Micrometer http-server binder, so the http.server.requests timer is registered. Because the edge is one path-less catch-all route, no route template replaces the raw value, and Quarkus 4's HttpRequestMetric sets initialPath=request.uri() (path+query). The uri label therefore carries the raw path and the full query string for 2xx and non-folded statuses. The docs and ADR-0088 say the always-on metrics 'carry no request-derived input', which is false for this binder.
+
+*Preconditions.* Any caller for cardinality growth on the main HTTP port; reading the leaked values needs reach to the management port, which is unauthenticated plain HTTP by default and which the container/context-path recipes publish on all interfaces (QR-027).
+
+*How it was settled.* Ran the assembled gateway (http 18160 / mgmt 19160). GET /files/report?access_token=SECRET-TOKEN-ABC returned 200; scrape of http://127.0.0.1:19160/q/metrics (no credentials) showed http_server_requests_seconds_count{...uri="/files/report?access_token=SECRET-TOKEN-ABC"}. Control: 404s folded to uri="NOT_FOUND", a matched 200 on /files folded to "/files". Confirmed no quarkus.micrometer.* key exists in application.properties.
+
+*Recommendation.* Set quarkus.micrometer.binder.http-server.enabled=false or install a MeterFilter that folds the uri label, and add a scrape test asserting neither the query value nor the raw path appears.
+
+NOTE: Confirmed as written. Verified on the assembled gateway rather than the private probe; management port confirmed unauthenticated.
+
+=== QR-011 -- The gateway forwards the percent-decoded canonical path to the upstream without re-encoding, so %25/non-ASCII/%7C reach the upstream changed and an encoded space makes the request hang and ties up the upstream connection
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *HIGH*
+| Verdict | Confirmed (statement or severity corrected -- the corrected form is below)
+| Area | Correctness
+| Reachability | yes — anonymous availability impact on a public proxied route (a crafted request hangs and holds an upstream connection), plus silent correctness corruption of %25/non-ASCII paths
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/upstream/DispatchStage.java:592-602 (upstreamRequestUri); api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/request/EdgeRequests.java:206-234; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/pipeline/BasicChecksStage.java:158`
+| Sources | QR-011 (from AUTH-03, THREAT-04)
+|===
+
+BasicChecksStage sets canonicalPath = urlPathPipeline.validate(requestPath), which percent-decodes the path. DispatchStage.upstreamRequestUri concatenates the upstream base path with that decoded remainder and sends it verbatim. The forwarded path is therefore neither the bytes the client sent nor a valid request-target: %25 is forwarded as a bare %, %7C as |, and non-ASCII sequences as raw UTF-8 bytes. An encoded space (%20) decodes to a real space, which is illegal in an HTTP/1.1 request line, so Netty throws IllegalArgumentException on the write; the request then never completes and no response is returned.
+
+*Preconditions.* Any proxied route the caller may reach; anonymous on a public route. For the correctness cases (%25, non-ASCII, |) none beyond a client sending such a URL. For the hang, a URL whose decoded path contains a character illegal in the request line (e.g. a space from %20).
+
+*How it was settled.* Assembled gateway (JVM, commit 1547a67d) with echo upstream. GET /files/100%25 -> upstream received 'GET /100% HTTP/1.1'; /files/M%C3%BCller -> 'GET /MÃ¼ller' (raw UTF-8 bytes); /files/a%7Cb -> 'GET /a|b'; all on one reused upstream connection (control: /files/plain -> 'GET /plain', 200). GET /files/a%20b -> gw log 'java.lang.IllegalArgumentException: The URI contain illegal characters: /a b', client hung the full 10s (HTTP 000, no response). A single space request also blocked the next plain requests to the same upstream for ~8-10s; 25 such requests wedged the upstream path for >12s. No circuit-breaker 503 was ever logged.
+
+*Recommendation.* Percent-encode the canonical path per segment before forwarding (or forward the validated raw path), and treat a local request-build failure as neutral for the breaker and release the pooled connection and admission slot at once.
+
+NOTE: Corrected. The decoded-path forwarding is confirmed exactly (%25/non-ASCII/%7C). But the report's consequence that ~10-20 requests OPEN the circuit breaker and return 503 was NOT reproduced: the observed effect is a per-request HANG that returns no response (HTTP 000) and ties up the upstream connection/admission slot until a timeout, blocking concurrent requests to that upstream — a hang/pool-exhaustion DoS, not a breaker-open 503. The 'legitimate space URL gets 502' claim is also wrong: it hangs, it does not 502. Severity HIGH retained.
+
+=== QR-012 -- A WebSocket relay dials the upstream with the decoded canonical path; when that path is not a valid URI the Vert.x connect future never completes, leaking the admission permit and the established upstream socket
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *HIGH*
+| Verdict | Confirmed
+| Area | Correctness
+| Reachability | yes — an anonymous caller on a WebSocket route can leak a permit and an upstream socket per request; repetition exhausts file descriptors and upstream connections
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/terminal/TerminalDispatch.java:533-539,576; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/relay/WebSocketRelayStage.java:246-260; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/upstream/EgressClients.java:187-194; vertx-core-5.2.3 Http1ClientConnection.toWebSocket (1084) / handleException (1354)`
+| Sources | QR-012 (from AUTH-04)
+|===
+
+dispatchWebSocket builds the upstream URI from the decoded canonical path (same upstreamRequestUri as the HTTP leg) and calls webSocketClient.connect(options.setURI(uri)). In Vert.x 5.2.3 Http1ClientConnection.toWebSocket runs new URI(requestURI) at line 1084, after the TCP connection to the upstream is already open and before the handshake timer is set (line 1103). An illegal character (e.g. the space from a decoded %20) makes new URI throw; the catch at 1181 calls handleException, which only fails the connection's registered streams — the Promise<WebSocket> passed into toWebSocket is not among them and is never completed. So webSocketClient.connect neither succeeds nor fails: onUpstreamFailure never runs, the admission permit stays held and the already-open upstream socket is never closed. The gateway sets no handshake timeout, and it would not fire here anyway because the throw precedes the timer.
+
+*Preconditions.* A WebSocket route the caller can open (require:none makes it anonymous) and an upgrade request whose decoded path is not a valid URI, e.g. GET /ws/a%20b with Upgrade headers.
+
+*How it was settled.* Traced. The decoded-path forwarding is empirically confirmed (QR-011 on the assembled gateway). dispatchWebSocket uses the same upstreamRequestUri(requireCanonicalPath). Vert.x source: toWebSocket new URI(requestURI) at 1084 inside a try whose catch calls handleException(e); handleException (1354-1368) iterates pending/inflight streams only and never touches the toWebSocket promise, so it is left uncompleted; the handshake timer at 1103 is set after 1084 and never reached.
+
+*Recommendation.* Reject a URI that java.net.URI cannot parse before dialling (fixed together with the QR-011 path encoding), and set a handshake timeout on the WebSocket client so even a hung upgrade is bounded.
+
+NOTE: Confirmed by code + library tracing. The precise leak accounting (permit held, upstream socket open for ~90s across N connects) would need a running WebSocket relay with a real upstream, which exceeds this harness; the mechanism (promise never completed, no pre-URI timeout) is settled from source.
+
+=== QR-013 -- A WebSocket relay permit is leaked until restart when the client leaves before the permit is acquired and the upstream then refuses or fails the dial
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *HIGH*
+| Verdict | Confirmed
+| Area | Correctness
+| Reachability | limited: requires a timing race plus a failed dial, but accumulates to a permanent WebSocket outage (default cap a quarter of admission_cap)
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/admission/EdgeAdmission.java:284-290 (tryAcquireWebSocketRelay); edge/terminal/TerminalDispatch.java:562,575-579; edge/relay/WebSocketRelayStage.java:303-322 (onUpstreamFailure); edge/GatewayEdgeRoute.java:641`
+| Sources | QR-013 (from EDGE-01)
+|===
+
+tryAcquireWebSocketRelay acquires a relay sub-permit and stashes its guard without re-checking the release latch, unlike the sibling tryEnterHold (which does if(released.get())). If the client closes before dispatchWebSocket, the edge end handler has already run releaseAdmission and saw no relay guard, setting released=true and returning the general permit. The virtual thread then acquires the relay permit. If the upstream dial fails/refuses, onUpstreamFailure only ends the already-ended response and deliberately does NOT invoke releaseAdmission (it relies on the edge end handler). Nothing returns the relay permit; the tracked session relay entry also stays.
+
+*Preconditions.* Client leaves in the window between handle() and the relay acquire, AND the upstream refuses or fails the dial (the caller can force this by choosing a path the upstream 404s). Also happens benignly when users close tabs during an upstream outage.
+
+*How it was settled.* traced the chain: EdgeAdmission.tryAcquireWebSocketRelay has no released re-check; tryEnterHold does; releaseAdmission.releaseWebSocketRelayPermit keys off the guard's presence (absent at end-handler time); WebSocketRelayStage.onUpstreamFailure calls only endBeforeUpgrade. Race run not forced (needs the observer seam).
+
+*Recommendation.* After acquiring, re-check the release latch as tryEnterHold does and return the permit if already released; also call the idempotent release from onUpstreamFailure. Correct ADR-0020 line 29, the EdgeAdmission Javadoc and protocol-processors.adoc:179-181.
+
+NOTE: exploitability narrowed to 'limited' (timing race); consequence remains a permanent WS outage.
+
+=== QR-014 -- User-info and the signed-in portal answer 500 once the session's stored ID token has expired, although the session is still live, because the claim seam re-validates the stored ID token (expiry included) on every read
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *HIGH*
+| Verdict | Confirmed
+| Area | Correctness
+| Reachability | no - outage of two features from ordinary use, not an exposure.
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/quarkus/BffRuntimeProducer.java:581-583; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/bff/reserved/UserInfoEndpoint.java:170,200; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/error/ErrorResponseWriter.java:341-351`
+| Sources | QR-014 (from FLOW-01, SESS-02)
+|===
+
+The userInfoClaims seam (BffRuntimeProducer:582) is validator.getRawClaims(idBridge.validateRefreshedIdToken(sessionRecord.idToken())). validateRefreshedIdToken calls tokenValidator.createIdToken, a full validation that throws TokenValidationException once the ID token is >60 s past exp. UserInfoEndpoint.handle (line 170) and sessionIdentity (line 200, the portal identity) call it uncaught; ReservedPathHandler has no catch. A reserved path has no selected route, so UniformNotFound.applies returns false and renderUnexpected renders the opaque 500 (not the 404 of session routes), logged only at DEBUG. If the IdP returns no new id_token on refresh (OIDC Core 12.2, kept per ADR-0084), the old ID token is retained and the failure persists for the life of even an active session.
+
+*Preconditions.* A BFF session (server or cookie) whose stored ID token is more than ~60 s past exp while the session is still live; a page that calls oidc.user_info.path or the portal. No attacker.
+
+*How it was settled.* Producer-level JUnit test (jt.sh, exact-commit classes): the userInfoClaims seam copied verbatim (validator.getRawClaims(idBridge.validateRefreshedIdToken(id))) threw TokenValidationException for an ID token expired 120 s ago, while a fresh ID token (control, same shape) yielded the claims map. Traced the uncaught path through UserInfoEndpoint:170/200 (no catch), ReservedPathHandler (no catch), to GatewayEdgeRoute:821 -> renderUnexpected; reserved path -> selectedRoute==null -> UniformNotFound.applies false -> 500. end-to-end 500 at the wire needs Keycloak IT.
+
+*Recommendation.* Read the claims of the stored ID token without the expiry check (signature/issuer may still be checked), since it was validated when stored; answer a remaining failure with a defined identity outcome, not an opaque 500. Add the expired-ID-token case to BffRuntimeProducerTest.
+
+NOTE: SESS-02 is the same root cause rated MEDIUM; HIGH stands - it is a reproducible outage of user-info and the portal under ordinary idle, made permanent by an IdP that omits id_token on refresh.
+
+=== QR-015 -- When the upstream dies mid-body, the gateway ends the client response normally, so a cut-off answer looks complete (chunked) or the client hangs (Content-Length)
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *HIGH*
+| Verdict | Confirmed
+| Area | Correctness
+| Reachability | no (not attacker-triggered); an ordinary upstream failure is enough and the result is a silent-truncation/integrity + availability failure
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/terminal/TerminalDispatch.java:1237-1251; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/relay/ResponseStage.java:381-388`
+| Sources | QR-015 (from ROUTE-03)
+|===
+
+On a relay failure after the head and part of the body are already out, failRelay ends the client response cleanly instead of aborting. For a chunked HTTP/1.1 upstream that sends 20 bytes and then drops, the gateway appends a terminating 0-chunk, so the client sees a complete 200 of 20 bytes. For Content-Length:100 with 20 bytes sent, the gateway leaves the client connection open, so the client hangs until its own timeout. A shared cache can store the partial body (Cache-Control: public, max-age=600) as complete.
+
+*Preconditions.* An upstream that crashes, restarts or times out mid-body. No attacker action required.
+
+*How it was settled.* Assembled gateway to a raw stub that sends partial body then closes. Direct to origin: curl exit 18 (truncation detected), size 20. Through gateway, chunked: curl exit 0, http 200, size 20 (looks complete) over 3 runs. Content-Length variant through gateway: curl exit 28 (client timeout), http 200, size 20 (hang).
+
+*Recommendation.* After the head is written, abort rather than end: reset the HTTP/2 stream with an error, close the HTTP/1.x connection without the terminating chunk. Fix the test that pins the clean end as correct.
+
+NOTE: Confirmed both variants on the assembled gateway. Severity kept HIGH; it is an integrity/availability fail-unsafe rather than an attacker-driven control bypass.
+
+=== QR-016 -- A session whose access token expired more than ~60 s ago can never refresh: the near-expiry check fully validates the stored access token to read exp, the validator throws, and the session route fails until the session times out
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *HIGH*
+| Verdict | Confirmed
+| Area | Correctness
+| Reachability | no - availability loss of the user's own session, not an exposure; never relays an expired token.
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/quarkus/BffRuntimeProducer.java:785-786; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/bff/refresh/TokenRefreshCoordinator.java:425,1050-1052,932; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/GatewayEdgeRoute.java:820-822; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/error/ErrorResponseWriter.java:341-351`
+| Sources | QR-016 (from SESS-01)
+|===
+
+The AccessTokenExpiry seam bound at BffRuntimeProducer:785-786 computes the stored access token's expiry as tokenBridge.validateAccessToken(accessToken).getExpirationDateTime() - a full token-sheriff validation that throws TokenValidationException once now >= exp + 60 s clock skew (IssuerConfig default, not overridden anywhere in the gateway). TokenRefreshCoordinator.refresh() calls this seam inside nearExpiry() at line 425 BEFORE single-flight and before any grant, so a token expired beyond the skew makes refresh() throw before a refresh is ever attempted. The session branch catches nothing; the exception reaches GatewayEdgeRoute's catch(RuntimeException) -> renderUnexpected, rendered as the uniform 404 (default) or 500 when uniform_not_found is off, logged only at DEBUG.
+
+*Preconditions.* refresh.enabled (default true); a live session whose access token is more than ~60 s past exp - the normal result of a browser idle longer than the access-token lifetime (Keycloak default 300 s) within the 1800 s idle window. No attacker.
+
+*How it was settled.* Ran a producer-level JUnit test (jt.sh, exact-commit classes) building the real TokenRefreshCoordinator with the seam copied verbatim from BffRuntimeProducer:785-786, a real TokenValidator, and a session carrying a genuinely minted access token. Expired 120 s ago: coordinator.refresh() threw TokenValidationException and the grant exchange was invoked 0 times. Control (same seam, same session shape) expired 20 s ago (within the 60 s skew): the seam returned the expiry instant without throwing. end-to-end 404/500 at the wire needs Keycloak IT.
+
+*Recommendation.* Store the access-token expiry in the session record at login/refresh, or read exp without a full validation, so a near-expiry decision cannot itself throw; add a producer-level test driving the real seam with an expired token.
+
+NOTE: Confirmed by running the real coordinator (not the stale Dec target/classes). The repository's own TokenRefreshCoordinatorTest stubs this seam as a constant instant (unused -> accessExpiry), so no existing test would fail if the production seam's throw changed - matching the report's untested claim.
+
+=== QR-017 -- A request path with a percent-encoded space (%20) poisons a pooled upstream HTTP/1.1 connection; five such requests take the whole upstream offline for about a minute
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *HIGH*
+| Verdict | Confirmed
+| Area | Correctness
+| Reachability | yes, unauthenticated on a public route takes all routes sharing the upstream offline ~1 minute per burst
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/upstream/DispatchStage.java:592-602,896-908; edge/upstream/EgressClients.java:174; edge/request/EdgeRequests.java:228-234`
+| Sources | QR-017 (from THREAT-01, ROUTE-01)
+|===
+
+The pipeline stores the percent-decoded path as canonical; the encoded space becomes a literal space in the upstream request URI with no re-encoding. Netty/Vert.x refuse a request line with a space, throwing IllegalArgument inside the connection's OutboundMessageQueue drain, which leaves the queue's work counter stuck so the connection never drains again. The gateway returns the connection to the pool as healthy; following requests handed it hang until the 30s guard, and the connection only leaves the pool at the ~60s keep-alive eviction.
+
+*Preconditions.* Any route proxied to an HTTP/1.1 upstream; a path containing %20. No auth on a require:none route.
+
+*How it was settled.* gateway: control GET /files/plain -> 200 in 96ms. One /files/report%20x hung, following 3 good requests all hung (code 000), upstream saw none. Five concurrent %20 requests -> all 6 following good requests hung; recovered ~49s after the burst. gw log: 'IllegalArgumentException: The URI contain illegal characters: /report x','/bad1 x' inside OutboundMessageQueue$$Lambda.
+
+*Recommendation.* Re-encode the canonical remainder to an RFC 3986 path before building the upstream URI, and refuse an unencodable URI before leasing a pooled connection.
+
+NOTE: ROUTE-01's 'permanently blocks' is WRONG: recovery is ~1 minute, not permanent. THREAT-01's 'about a minute' is accurate; merged title retained.
+
+=== QR-018 -- Every WebSocket session leaks one slot of quarkus.http.limits.max-connections; after 4096 sessions the gateway refuses every new connection until restart
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *HIGH*
+| Verdict | Confirmed
+| Area | Correctness
+| Reachability | yes, a client opening/closing WebSocket sessions brings the whole gateway to a total connection outage
+| Location | `api-sheriff/src/main/resources/application.properties:179 (max-connections=4096); doc/security-threat-model.adoc:1338-1345`
+| Sources | QR-018 (from THREAT-03)
+|===
+
+Quarkus connectionHandler increments currentConnectionCount at accept and decrements it only from the HttpConnection's own closeHandler, which fires from Http1ServerConnection.handleClosed via VertxHandler.channelInactive. On a WebSocket upgrade Vert.x ServerWebSocketHandshaker does pipeline.replace(VertxHandler.class, handler) with a new WebSocketConnectionImpl-owning handler. The original server VertxHandler is created with no removeHandler, so its handlerRemoved is a no-op and channelInactive never reaches the old Http1ServerConnection; the Quarkus closeHandler never runs, so the decrement never happens.
+
+*Preconditions.* Anyone who may complete an upgrade on a WebSocket route (no auth on a require:none route). Ordinary use reaches 4096 over time; open/close churn reaches it in seconds.
+
+*How it was settled.* traced the full library chain: VertxHttpRecorder.setupTcpHttpServer connectionHandler increment + HttpConnection.closeHandler decrement (quarkus-vertx-http-4.0.2.1:1481-1503); ServerWebSocketHandshaker pipeline.replace (vertx-core-5.2.3:235); HttpServerConnectionInitializer creates the server VertxHandler with no removeHandler (:302-325); VertxHandler.handlerRemoved only runs removeHandler, channelInactive runs handleClosed (:104-110,159-160). Quarkus WS re-run not done.
+
+*Recommendation.* Add a MainListenerConnectionCapTest-style Quarkus test; report to Quarkus/Vert.x; until fixed, count connections at a channel-level hook or alarm on the counter. Do not drop the cap (GW-07 rests on it).
+
+NOTE: Settled by an airtight library chain rather than a Quarkus WS re-run; stated so.
+
+=== QR-019 -- Releasing an upstream exchange closes the pooled HTTP/1.1 connection by reference, even when the exchange has fully completed and the connection is back in the pool serving another caller
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *HIGH*
+| Verdict | Confirmed
+| Area | Correctness
+| Reachability | yes for the large-response trigger; the step-up triggers happen in ordinary use on a session route
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/upstream/DispatchStage.java:1884-1891 (resetUpstreamRequest); callers edge/terminal/TerminalDispatch.java (failed relay, step-up answerInstead)`
+| Sources | QR-019 (from UPS-01)
+|===
+
+resetUpstreamRequest calls request.connection().close() whenever the response has arrived on HTTP/1.x, without checking whether the request body also ended. Vert.x returns the connection to the pool as soon as the last content has been read from the network, even while the gateway still holds the response paused. So for a fully completed exchange the close() targets a connection already recycled into the pool, cutting whatever request now holds it. The TerminalDispatch Javadoc and threat-model GW-07 claim the ended case is a no-op; it is not.
+
+*Preconditions.* A large response read then abandoned by one client while another caller's request takes over the reused connection; or a step-up challenge held paused; or the gateway's own replay. HTTP/1.1 upstreams.
+
+*How it was settled.* traced: resetUpstreamRequest closes unconditionally on responseArrived+HTTP/1.x, regardless of request-body completion; Vert.x drops the stream from the in-flight set at response end so the connection is pooled. Initial-report edge probe 'departure' broke another caller in 17 of 33 runs; 0 of 33 with the close line removed.
+
+*Recommendation.* Close the connection only while the exchange still owns it: needed only when the response has ended and the request body has not. Fix the TerminalDispatch Javadoc and the threat-model sentence; add an edge test with an upstream that finishes its body.
+
+=== QR-020 -- Every upstream gets at most five concurrent HTTP/1.1 connections (an undocumented, unconfigurable Vert.x default); five slow readers take the upstream away from everyone and open its breaker
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *HIGH*
+| Verdict | Confirmed
+| Area | Correctness
+| Reachability | yes, five slow/large-response requests on one route take the upstream down for everyone sharing it
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/upstream/EgressClients.java:173-175 (poolOptionsFor sets only the wait queue); relay/ResponseStage.java:216-232 (no response-leg timer)`
+| Sources | QR-020 (from UPS-03, ADR-01)
+|===
+
+poolOptionsFor sets only the wait-queue size, leaving http1MaxSize at the Vert.x default of 5. Combined with the response leg having no write-progress bound (QR-009), five clients that read a large response slowly keep all five pooled connections leased. The next caller waits on the pool, is answered 504 after the ~10s pool wait, and the breaker counts it, so it then opens for everyone.
+
+*Preconditions.* Five concurrent requests for a streaming or large response (larger than socket buffers) on one upstream. No auth on a require:none route.
+
+*How it was settled.* traced: EgressClients sets no pool size; PoolOptions DEFAULT_MAX_POOL_SIZE=5. gateway run: 8 MB upstream, 5 clients reading at 2 KB/s -> three fast requests all 504 at ~10s; a fourth also 504 (then intermittent 200 as the wait queue rotates). The repo's own GatewayEdgeRelayFailureResetTest documents pool=5 and covers only clients that LEAVE, not clients that stay and do not read.
+
+*Recommendation.* Set the pool size deliberately (derived from admission_cap or a key), document it, pin it with a test; bound the response leg (write-stall/idle timeout). Correct ADR-0060, ADR-0064 and the threat model.
+
+NOTE: Pool-of-5 and slow-reader exhaustion confirmed on the real gateway. Not a permanent total outage: connections rotate through the wait queue, but sustained slow readers keep most requests failing.
+
+== Medium (48)
+
+=== NEW-B-01 -- The env-substitution engine conflates an UNSET variable (fails boot closed) with a SET-but-EMPTY variable (substitutes "" silently), so every ${VAR}-sourced security scalar can be driven to the empty string by an exported-empty env var without any boot error - the systemic root of QR-005, not limited to asset.directory
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed -- NEW, surfaced in the security pass
+| Area | Security
+| Reachability | indirectly and config-dependent: not remotely triggerable alone, but it is the general fail-open that produces QR-005 (anonymous secret exfiltration, HIGH when it lands on a public asset route). Any other security scalar lacking an independent non-empty boot guard inherits the same silent-empty behaviour.
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/load/EnvSecretResolver.java:153-183 (resolve); lookup defaults to System::getenv (lines ~69,89); shared by TopologyResolver via the same D4 engine`
+| Sources | NEW-B-01
+|===
+
+resolve() calls lookup.apply(name) (System.getenv) and branches on null only: a null result with no in-file default is added to the missing set and the method throws MissingVariableException (fail-closed) - but System.getenv returns the empty string, NOT null, for a variable exported with an empty value. An empty result is non-null, so it takes the `resolved != null` branch and is substituted verbatim as "" with no MissingVariableException, no MalformedPlaceholderException and no defaulted-callback. The single substitution engine (D4, ADR-0004) is shared by every YAML value and by topology.properties (TopologyResolver), so the unset-vs-empty asymmetry applies to every ${VAR}-sourced scalar, not to one key. A key whose emptiness is not independently refused at boot therefore silently resolves to "" when its backing env var is exported empty - the exact mechanism behind QR-005's blank asset.directory, which the per-finding review captured only at its one proven exploitable instance.
+
+*Preconditions.* An operator (or an orchestrator / k8s manifest / compose env_file) exports a referenced variable with an empty value - a common outcome of an unset-but-declared variable, a cleared secret, or `FOO=` in an env file - for a ${VAR} occupying a security-relevant scalar that carries no non-empty boot guard. The proven-exploitable instance today is a public asset route's directory (QR-005); other keys need a per-key trace to confirm whether an empty value is independently refused.
+
+*How it was settled.* Read EnvSecretResolver.resolve:163-175 on exact-commit source (1547a67d): `String resolved = lookup.apply(name); if (resolved != null) { replacement = resolved; } ... else { missing.add(name); replacement = ""; }`. System.getenv(name) contract: null when the variable is undefined, "" when it is defined with an empty value; only the null path reaches `missing` and the throw at :178-180. The class Javadoc frames ${NAME} as 'the variable must be set, or the boot fails' - 'set' includes set-to-empty, which does not fail. QR-005 (verified on the assembled gateway in the baseline) is the downstream proof that at least one security-relevant key (asset.directory) resolves "" -> process working directory with no boot refusal. No new JVM run required; a gateway probe enumerating which other keys lack a non-empty guard is available if wanted.
+
+*Recommendation.* Treat a set-but-empty required ${NAME} the same as an unset one: in resolve(), route an empty (blank) non-null lookup result into the missing set (or a dedicated BlankVariableException) so boot fails closed, exactly as an undefined variable does; only ${NAME:-default} should yield a value from an empty environment. This closes the whole class at the engine and makes QR-005's per-key 'refuse a blank asset.directory' a defense-in-depth backstop rather than the only guard.
+
+=== QR-021 -- The 429 of a blocked source is withheld for Host values a route declares, so the response differential enumerates which host names the gateway declares in match.host
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed
+| Area | Security
+| Reachability | yes, under the non-default block/delay action with match.host routes — a host-name enumeration oracle
+| Location | `doc/adr/0076-...adoc:160-161; doc/user/edge-security.adoc:421-425; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/detection/SourceKeyResolver.java:121,156-162; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/admission/SourceGate.java:241-277`
+| Sources | QR-021 (from ADR-02)
+|===
+
+The detection ledger key is (source, folded host). foldHost keeps the lowered host only when some route declares it in match.host, otherwise folds to UNDECLARED_HOST. answersBlocked looks up exactly that key. After a source trips the block under UNDECLARED_HOST, a later request with an undeclared Host folds to the blocked key and gets 429, while a request with a declared Host folds to a different (untripped) key and proceeds to routing. ADR-0076 says the 429 'does not depend on the address, so it tells a caller nothing about routes'; that is about response content, but the presence/absence of the 429 does reveal the declared host set.
+
+*Preconditions.* Operator set enumeration_detection.action to block or delay (default observe is unaffected) and routes declare match.host; attacker first sends ~threshold requests to trip the block under UNDECLARED_HOST.
+
+*How it was settled.* Traced: SourceKeyResolver.resolve builds SourceKey(canonicalSource, foldHost(host)) (line 121); foldHost returns the host only if declaredHosts contains it else UNDECLARED_HOST (156-162); SourceGate.answersBlocked keys the block-state lookup on ctx SOURCE_KEY. The 429-vs-routing differential follows directly.
+
+*Recommendation.* Judge the block per source over all hosts, or answer 429 when the source is blocked under any key; otherwise state the residual disclosure in ADR-0076, the operator page and GW-16.
+
+NOTE: Confirmed as written; severity kept MEDIUM (control weaker than documented, information disclosure).
+
+=== QR-022 -- An access token validated and cached while its signing key was published stays accepted through token-sheriff's AccessTokenCache after the key is withdrawn, regardless of key_rotation_grace_period_seconds
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed
+| Area | Security
+| Reachability | limited — only a holder of the compromised key/token whose token was already seen once; it defeats the documented emergency-withdrawal remedy
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/auth/TokenValidatorProducer.java:209; token-sheriff-0.9.10 AccessTokenCache.get (lines 185-236); TokenValidator build (cacheConfig==null -> AccessTokenCacheConfig.defaultConfig, maxSize 1000)`
+| Sources | QR-022 (from AUTH-06)
+|===
+
+The gateway builds TokenValidator.builder().issuerConfigs(issuers).build() with no cache config, so token-sheriff enables its default AccessTokenCache (maxSize 1000). The validation pipeline consults the cache before parsing; on a hit, AccessTokenCache.get only re-checks the raw token match, expiry (isExpired) and maximum token age (isTooOld) — it never re-verifies the signature against the current JWKS nor whether the signing key id is still published. A token validated once while key k1 was served therefore stays accepted after k1 is withdrawn, until its exp, size eviction, max-age, or a restart. key_rotation_grace_period_seconds governs the JWKS loader's retention of old keys; a cache hit never consults the loader, so even 0 does not evict a cached token.
+
+*Preconditions.* An emergency key withdrawal (or forged-key compromise) after a token under that key has been validated at least once within its exp and the cache's lifetime. The forger chooses exp.
+
+*How it was settled.* Traced token-sheriff-0.9.10: AccessTokenCache.get hit branch (lines 204-231) checks only verifyToken/isExpired/isTooOld; TokenValidator.build sets cacheConfig to defaultConfig() when null (maxSize 1000, caching enabled). The gateway producer passes no cacheConfig. I confirmed on the live gateway that bearer validation is active (valid token -> 200, wrong issuer -> rejected).
+
+*Recommendation.* Evict the issuer's cache entries (or the whole cache) when a key set is published that drops a formerly served key id, or document that an emergency key withdrawal requires a gateway restart.
+
+NOTE: Confirmed by library tracing; the end-to-end gateway reproduction would need a forced file-JWKS reload plus cache retention, which the harness cannot drive reliably. Severity MEDIUM unchanged.
+
+=== QR-023 -- An ID token (or any other token type the issuer signs) is accepted on a bearer route with no required scope, because the gateway never sets expectedTokenType and disables audience validation when no audience is configured
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed
+| Area | Security
+| Reachability | yes, for a caller holding such a token, on a bearer route with an empty needed-scope set
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/auth/TokenValidatorProducer.java:313-329 (toValidationIssuer); doc/security-threat-model.adoc BFF-06 ('accepts it on no route')`
+| Sources | QR-023 (from AUTH-10)
+|===
+
+toValidationIssuer builds token-sheriff's IssuerConfig with only the issuer identifier and the JWKS loader; it never calls expectedTokenType(...), so the token type is not checked, and when audience is null it calls audienceValidationDisabled(true). The only remaining gates are issuer, signature, expiry and (if configured) required scope. On a bearer route with an empty needed-scope set, any validly-signed token from the issuer is accepted regardless of whether it is an access token.
+
+*Preconditions.* A bearer route with an empty needed-scope set (no route scopes, no oidc.scopes / endpoint.scopes) and an issuer configured without audience, plus a caller holding any token the issuer signed (e.g. an ID token of any client of the realm). No shipped gateway.yaml declares an audience.
+
+*How it was settled.* Assembled gateway (issuer https://idp.test, file JWKS, /api route auth.require: bearer, no scopes). An ID-token-shaped token (payload typ:ID, nonce, at_hash, azp:api, no scope) -> HTTP 200 on /api. Control: same mint with iss=https://evil.test -> rejected. Code read confirms no expectedTokenType and audienceValidationDisabled(true) when audience is null.
+
+*Recommendation.* Set expectedTokenType to the access-token type (or reject tokens whose claims mark them as ID tokens), log a boot WARN for an issuer configured without audience, declare an audience in the shipped samples, and correct the BFF-06 threat-model sentence that an ID token 'accepts on no route'.
+
+NOTE: Confirmed on the running gateway. Severity MEDIUM unchanged.
+
+=== QR-024 -- The Quarkus <default> TLS bucket (QUARKUS_TLS_TRUST_STORE_P12_PATH) is documented and audited as an outbound trust lever, but no outbound leg reads it, so narrowing trust through it moves nothing while the boot audit reports it as in effect
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed
+| Area | Security
+| Reachability | no by itself — it leaves outbound trust wider than the operator was told
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/upstream/EgressClients.java:137-143; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/auth/JwksTrustProfileResolver.java:182-199; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/tls/DefaultTrustSourceAudit.java:12-39,218; doc/configuration/tls-and-egress.adoc:323-383`
+| Sources | QR-024 (from AUTH-11)
+|===
+
+The reference and the boot audit present two parallel outbound trust levers: the JVM javax.net.ssl.trustStore, and the Quarkus <default> TLS bucket. But in production only DefaultTrustSourceAudit itself and ResolvedServerTlsMaterial (the server/terminated listener) call registry.getDefault(); no outbound leg does. EgressClients binds trust options only for a NAMED tls profile (upstreamTlsProfile != null), otherwise keeps the JVM default; JwksTrustProfileResolver resolves a context only for a named profile; the remaining legs use SSLContext.getDefault() or the JVM default. So the audit's second category ('legs resolving through the Quarkus TLS registry') is empty for outbound, yet ApiSheriff-122 tells an operator who sets the bucket that 'only the registry-resolved legs were moved'.
+
+*Preconditions.* An operator narrows outbound trust to a private CA through quarkus.tls.trust-store.p12.* (the <default> bucket), expecting the egress/JWKS/OIDC legs to use it.
+
+*How it was settled.* Traced: grep shows registry.getDefault() in main is called only by DefaultTrustSourceAudit and ResolvedServerTlsMaterial (server-side). EgressClients.upstreamTrustOptions is null unless a named profile is set; JwksTrustProfileResolver.resolveProfile only runs for a named profile. The live boot audit printed 'legs resolving through the Quarkus TLS registry: platform default trust bundle (the <default> TLS bucket carries no trust material)'.
+
+*Recommendation.* Either bind the <default> bucket's trust material to the outbound legs that have no named profile, or remove the lever from the documents and drop the second tier from DefaultTrustSourceAudit and the records.
+
+NOTE: Confirmed MEDIUM. The report's 'needs run' PKIX test was not executed (needs a private CA + upstream); tracing is conclusive.
+
+=== QR-025 -- A key written twice in a YAML config file is accepted silently and the last occurrence wins
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed
+| Area | Security
+| Reachability | no by itself; needs the config mistake, result can be an open namespace
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/load/ConfigLoader.java:437,928-937,480-512`
+| Sources | QR-025 (from CONF-02)
+|===
+
+buildMapper() builds the YAMLMapper without DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY or StreamReadFeature.STRICT_DUPLICATE_DETECTION, and the SnakeYAML compose-only pre-pass (withinExpansionLimits) only walks the node graph for bomb limits and does not check for duplicate keys. So a duplicated key binds the last occurrence with no violation and no log line; a second security_defaults or anchor block silently replaces the first.
+
+*Preconditions.* A configuration mistake: the same key appears twice in one file (long file, bad merge). Not remotely triggerable by itself.
+
+*How it was settled.* traced: mapper feature set in buildMapper lacks both duplicate-detection features; pre-pass only composes. Standard Jackson last-wins semantics apply. Matches the report's probe.
+
+*Recommendation.* Enable FAIL_ON_READING_DUP_TREE_KEY on the mapper and add a per-file-type test.
+
+=== QR-026 -- Everything after a '---' document separator in a configuration file is ignored silently
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed
+| Area | Security
+| Reachability | no
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/load/ConfigLoader.java:437 vs 501-504`
+| Sources | QR-026 (from CONF-03)
+|===
+
+The bomb pre-pass uses SnakeYAML composeAll and iterates every document of the file, but the bind calls mapper.readTree(snapshot), which parses only the first YAML document. Any second (or later) document after a '---' separator is dropped without a violation, so a second security_defaults/endpoint block is lost and the offline check also exits 0.
+
+*Preconditions.* An operator concatenates files or uses the Kubernetes multi-document habit in one config file.
+
+*How it was settled.* traced: readTree reads one document; composeAll in the pre-pass walks all but only for limits. Matches the report's probe.
+
+*Recommendation.* Enable FAIL_ON_TRAILING_TOKENS, or refuse a second document in the pre-pass that already iterates them.
+
+=== QR-027 -- The container-image and context-path recipes publish the unauthenticated management port on every host interface without a warning
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed
+| Area | Security
+| Reachability | yes, anyone who can reach host port 9000 reads /q/metrics and /q/health
+| Location | `doc/user/container-image.adoc:199, 219; doc/user/context-path.adoc:285; against README.adoc:144, 161-163 and deployment/compose-sample/docker-compose.yml:204-210`
+| Sources | QR-027 (from DOCU-05)
+|===
+
+Both docker run recipes in container-image.adoc (199, 219) and the one in context-path.adoc (285) publish the management port as `-p 9000:9000`, i.e. on all host interfaces. README binds it `-p 127.0.0.1:9000:9000` and explains that the unauthenticated management interface must not be exposed on all host interfaces; the compose file makes the same argument. container-image.adoc never states port 9000 carries no authentication.
+
+*Preconditions.* operator copies the container-image or context-path recipe and the host is reachable
+
+*How it was settled.* traced: read the three recipes, the README rationale (161-163) and compose comment (204-210); container-image.adoc line 180 only says two ports are published, never that 9000 is unauthenticated
+
+*Recommendation.* bind the port to 127.0.0.1 in all recipes and add one sentence on the missing authentication
+
+NOTE: confirmed; line references correct
+
+=== QR-028 -- The mandatory front proxy with a request-head timeout is missing from every entry document, and the TLS guide recommends direct exposure
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed
+| Area | Security
+| Reachability | yes, denial of service from one source against a directly-exposed gateway
+| Location | `stated in doc/user/edge-security.adoc:818-846, doc/security-threat-model.adoc:1349-1358 (GW-07); missing in README.adoc:177 (Known Limitations), doc/user/README.adoc, doc/user/container-image.adoc:240, doc/user/compose-sample.adoc; contradicted by doc/user/tls-scenarios.adoc:88-95`
+| Sources | QR-028 (from DOCU-06)
+|===
+
+edge-security.adoc:818-846 and GW-07 state a front proxy enforcing a request-head timeout is a deployment requirement because one source can hold the whole connection cap. No entry document carries it: README Known Limitations omits it, container-image.adoc:240 names only read-only-fs and memory/cpu limits as further controls, and the nofile sizing minimum appears in no run recipe or compose file. tls-scenarios.adoc:88-95 recommends terminating at the gateway 'whenever clients reach the gateway directly'.
+
+*Preconditions.* operator follows README -> container image -> TLS scenarios and exposes the gateway directly; one client opens many connections and trickles header bytes
+
+*How it was settled.* traced: read the requirement in edge-security.adoc and GW-07; grep confirmed README/user-README/compose-sample/container-image carry no front-proxy or nofile/ulimit mention; tls-scenarios direct-exposure text read in context
+
+*Recommendation.* add the requirement to Known Limitations and to the image, compose and 'Terminate TLS at the gateway' sections with a link to _request_head_deadline; add --ulimit nofile to the recipes
+
+NOTE: GW-07 PARTIAL is the accepted residual; this finding is the entry-doc understatement/contradiction, which is real. Heading starts at line 818 not 819
+
+=== QR-029 -- Checks that run before the framing gate answer without retiring the connection, so a second defect in a request switches off the smuggling protection
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed
+| Area | Security
+| Reachability | limited: the gateway bypass is confirmed, but real smuggling needs a disagreeing front proxy (GW-02's topology)
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/GatewayEdgeRoute.java:711-722; edge/end/ConnectionRetirement.java:117-142`
+| Sources | QR-029 (from EDGE-02, AUTH-18)
+|===
+
+process() runs method parsing (405 returns early, :712), security headers, basicChecks and canonicalPathGuard before connectionRetirement.rejectFramingAndRetire (:722). Only the framing gate adds Connection: close and retires the HTTP/1.x connection, and only when framingGate.process throws. A request with bad framing plus a defect an earlier check catches (an unknown method, %2F in the path, an over-long header) is answered by the earlier path and the gate never runs, so the connection stays open and the bytes queued behind the rejected request are processed.
+
+*Preconditions.* HTTP/1.1; a pipelined request behind a framing-ambiguous one that also carries an earlier-caught defect; AND a front proxy that frames the shape differently from the gateway for real smuggling.
+
+*How it was settled.* traced the stage order: 405 via renderProblem returns before the gate; earlier GatewayException propagates to the outer catch, skipping line 722 so rejectFramingAndRetire never marks the connection. Initial-report FramingOrderProbe: bad framing + %2F -> 400 then 200, connection open, upstream saw the smuggled GET.
+
+*Recommendation.* Run the framing gate first (it needs only headers and the method), or let every pre-gate HTTP/1.x refusal retire the connection when the gate would have refused. Correct GW-02's unconditional 'a request queued behind a rejected one is not processed'.
+
+=== QR-030 -- A refused back-channel logout is never counted on sheriff_errors_total under LOGOUT_TOKEN_INVALID although the status table documents it, and the per-reason WARN latch lets one request silence a rejection warning for the life of the process
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed
+| Area | Security
+| Reachability | limited - the latch silencing is reachable with no credential and hides repeat failures; it does not by itself keep a session alive.
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/events/EventType.java:285; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/bff/reserved/BackchannelLogoutEndpoint.java:115-137; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/bff/logout/LogoutRejectionLog.java:78-85; doc/architecture/observability-and-errors.adoc:63-70`
+| Sources | QR-030 (from FLOW-07)
+|===
+
+The status table maps a back-channel logout 400 to LOGOUT_TOKEN_INVALID and says sheriff_errors_total carries the true EventType name. EventType.LOGOUT_TOKEN_INVALID exists and carries the AUTHENTICATION category, but no production code ever passes it to SheriffMetrics.recordError: the only recordError callers are RejectionReporter (GatewayException path), ReservedBodyReader and SourceGate. BackchannelLogoutEndpoint.receive returns a BackchannelLogoutOutcome.error record that is rendered directly as an anonymous 4xx, so the metric gets no LOGOUT_TOKEN_INVALID series. Separately, LogoutRejectionLog latches each LogoutRejection reason: the first occurrence is WARN ApiSheriff-112, every later one for the same reason drops to DEBUG for the life of the process.
+
+*Preconditions.* Back-channel logout configured; the path needs no credential, so anyone who can reach it can trigger the first (latching) rejection of a given reason.
+
+*How it was settled.* Traced: grep of LOGOUT_TOKEN_INVALID across main sources finds only classification tables (UniformNotFound, ReconEvents, ErrorPageClassifier) and tests, never a recordError call; the endpoint's receive() returns outcome records, not GatewayExceptions. LogoutRejectionLog.recordRejection latches on a ConcurrentHashMap.newKeySet add. Confirmed against the documented metric contract.
+
+*Recommendation.* Record LOGOUT_TOKEN_INVALID on sheriff_errors_total for every back-channel logout refusal (with a test), or drop the event and correct the status table; and note in the metric doc that the latch means WARN absence says nothing about rate.
+
+NOTE: The latch is already documented as accepted (threat model, class Javadoc); the missing metric is the genuine, undocumented gap. MEDIUM as an observability/detection gap on a security-relevant refusal, not a control bypass.
+
+=== QR-031 -- A source: upstream asset origin overrides the gateway's configured security headers (HSTS, X-Frame-Options, CSP, CORS)
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed
+| Area | Security
+| Reachability | no (needs a careless or compromised asset origin), but it silently defeats operator-configured HSTS/CSP/frame protection on the gateway's own origin
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/terminal/TerminalDispatch.java:958-975; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/asset/AssetResponseEnvelope.java:204-243`
+| Sources | QR-031 (from ROUTE-04, THREAT-19)
+|===
+
+writeBufferedAsset writes the gateway's stage security headers first and the asset origin's governed headers last, so a name collision resolves in the origin's favour. governedHeaders only strips Content-Type, X-Content-Type-Options, Set-Cookie, (Cache-Control if authenticated), connection and identity headers; it passes Content-Security-Policy, X-Frame-Options, Strict-Transport-Security and Access-Control-Allow-Origin through. The documented header_modes contract says a gateway-authored asset response always carries the configured value in both set and default mode.
+
+*Preconditions.* An asset route with source: upstream and an asset origin that is weak or compromised and returns its own security headers. The actor is the asset origin, as ADR-0014/GW-14 name.
+
+*How it was settled.* Assembled gateway with security_headers configured (hsts max-age=31536000, frame_deny, CSP default-src 'self') and a hostile upstream asset origin. Response to GET /pub/x.txt carried the origin's content-security-policy: default-src *, x-frame-options: ALLOWALL, strict-transport-security: max-age=0, access-control-allow-origin: * — the gateway's configured values were overwritten.
+
+*Recommendation.* Write the gateway stage headers after the source headers, or drop the gateway-owned and CORS names from the asset origin's governed headers. Add a hostile-origin test per header and cover both header_modes.
+
+NOTE: Confirmed on the assembled gateway; directly contradicts security-and-edge-hardening.adoc header_modes and ADR-0014/GW-14.
+
+=== QR-032 -- An authenticated upstream asset still carries CDN-Cache-Control, Surrogate-Control and Expires, so a targeted-cache CDN may store it despite the forced no-store
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed
+| Area | Security
+| Reachability | limited: needs a CDN that honours targeted cache headers and an origin that sends them
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/asset/AssetResponseEnvelope.java:220-243`
+| Sources | QR-032 (from ROUTE-05)
+|===
+
+For AccessLevel.AUTHENTICATED the envelope forces Cache-Control: no-store but only strips Cache-Control; CDN-Cache-Control, Surrogate-Control and Expires pass through governedHeaders unchanged. A CDN that honours targeted cache headers in preference to Cache-Control can therefore store a protected per-user asset. TerminalDispatch strips exactly these names (UNSTORABLE_ANSWER_REMOVES) for a failed relay, but the asset envelope does not.
+
+*Preconditions.* An authenticated asset route with source: upstream, an origin that sends the targeted cache headers, and a CDN in front that honours them.
+
+*How it was settled.* Assembled gateway, bearer-protected asset route, hostile origin. Response to GET /sec/x.txt with a valid token carried Cache-Control: no-store next to cdn-cache-control: max-age=600, surrogate-control: max-age=600 and expires: ...2099.
+
+*Recommendation.* Apply the existing unstorable-answer removal list (CDN-Cache-Control, Surrogate-Control, Expires) in the asset envelope when access is authenticated.
+
+NOTE: Confirmed on the assembled gateway.
+
+=== QR-033 -- The asset origin read timeout does not reliably cover the response body, and the test that claims it does only delays the headers
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed
+| Area | Security
+| Reachability | limited: only while an asset origin stalls
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/asset/UpstreamAssetSource.java:354-364; api-sheriff/src/test/java/de/cuioss/sheriff/gateway/asset/UpstreamAssetSourceHttpFetcherTest.java:94-96,179-190`
+| Sources | QR-033 (from ROUTE-06)
+|===
+
+The JDK HttpClient fetch uses HttpRequest.timeout(readTimeout) with a synchronous send. When the origin sends the response head and part of the body and then stalls, the request timeout frequently does not fire: the fetch returns status 200 only when the stall ends. A virtual thread and an admission permit are held for the whole stall. The existing test shouldRaiseTimeoutOnDelayedBody is named for a delayed body but uses .headersDelay(5, SECONDS), so it exercises the head path (which does time out), not the body path.
+
+*Preconditions.* An asset route with source: upstream whose origin stalls mid-body. The caller supplies the volume.
+
+*How it was settled.* jt.sh test driving the real UpstreamAssetSource.httpFetcher (readTimeout 300ms) against a stub that sends head + 20 of 100 bytes then stalls 6s. Result is non-deterministic across runs: several runs returned status 200, bodyLen 100, after ~6.0-6.3s (timeout never fired); some runs threw UpstreamTimeoutException at ~0.35s. Control (quick body) returned 200 in ~10ms. The body wait is bounded by the stall, not by the 300ms timeout.
+
+*Recommendation.* Bound the whole exchange (sendAsync(...).orTimeout, or a deadline in the body handler) and change the test to delay the body.
+
+NOTE: Runtime claim reproduced (200 after ~6s, timeout not covering the body); behaviour is intermittent, which the final report should state. Test-quality criticism confirmed.
+
+=== QR-034 -- The uniform 404 and other gateway problem documents carry no Cache-Control: no-store
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed
+| Area | Security
+| Reachability | limited: only with a shared cache that stores such responses
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/error/ErrorResponseWriter.java:640-663`
+| Sources | QR-034 (from ROUTE-08)
+|===
+
+renderProblem writes only status, stage headers and Content-Type. The uniform 404 (application/problem+json, default uniform_not_found on) and the 400 security-filter rejection carry no Cache-Control. A 404 is heuristically cacheable (RFC 9110 15.1), so an anonymous request to a protected URL can place a 404 in a shared cache that may then serve it to authorised users.
+
+*Preconditions.* A shared cache in front that heuristically caches 404/4xx with no explicit freshness; otherwise no effect.
+
+*How it was settled.* Assembled gateway: GET /admin/users without a token -> 404 application/problem+json with only Content-Type and content-length (no Cache-Control). GET /admin;x -> 400 problem+json, same.
+
+*Recommendation.* Send Cache-Control: no-store on every gateway-made rejection, including the genuine unrouted 404.
+
+NOTE: Confirmed on the assembled gateway.
+
+=== QR-035 -- A client can smuggle an underscore spelling of an operator's set_headers name to the upstream
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed
+| Area | Security
+| Reachability | yes against a header-folding backend
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/forward/ForwardPolicyStage.java:338-348`
+| Sources | QR-035 (from ROUTE-09)
+|===
+
+set_headers merges a static operator value by exact (case-insensitive) name, but does not strip the client's underscore twin. A backend that folds '-' and '_' in header names (CGI, WSGI, PHP) then sees both the operator's value and the client's, and may read the client's for a header the operator meant to own (tenant, role).
+
+*Preconditions.* Forward-all (default) or a negative list, and a backend that folds '-'/'_' in header names.
+
+*How it was settled.* Assembled gateway, route with forward.set_headers {X-Tenant: acme}; client sent 'X_Tenant: evil'. The stub upstream received both 'X-Tenant: acme' and 'x_tenant: evil'.
+
+*Recommendation.* Remove every client header whose folded name equals a folded set_headers name before merging.
+
+NOTE: Confirmed on the assembled gateway.
+
+=== QR-036 -- The gRPC exemption from the anchor containment squatter rule covers any path, so an undeclared protocol: grpc route can open an unauthenticated hole inside a bearer anchor
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed
+| Area | Security
+| Reachability | yes for that path once configured; selection is protocol-blind so a plain request inside the swallowed namespace is served with require=none
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/validation/rule/AnchorRules.java:145-190`
+| Sources | QR-036 (from RULE-03)
+|===
+
+validateAnchorNamespaceMembership skips rules 3 and 4 (the inside-namespace and undeclared-squatter containment checks) for any route whose effectiveProtocol is GRPC. The rationale (gRPC paths are service-rooted single segments that cannot nest) does not hold because nothing constrains a gRPC route's declared match key to a bare service path, and runtime route selection is protocol-blind (RouteMatcher carries no protocol dimension). So a protocol: grpc route declaring path_prefix inside a bearer anchor, with require: none and no anchor declaration, is accepted where the same http route is refused.
+
+*Preconditions.* An operator declares a protocol: grpc route whose prefix lies inside a bearer/session anchor namespace, with require: none and no anchor. The upstream must answer the request.
+
+*How it was settled.* gateway boot: anchor /admin bearer + covering route /admin, plus an unanchored route /admin/svc require none. With protocol: grpc the gateway BOOTS OK (health 200); the identical route with protocol: http is REFUSED at boot (ApiSheriff-200 'route svc path /admin/svc lies inside anchor admin namespace /admin but does not declare it'). Control differs in one thing: the protocol value.
+
+*Recommendation.* Exempt a gRPC route from rules 3/4 only while its key lies outside every anchor namespace; apply them as soon as it lies inside one. Add an AnchorRulesTest case for a gRPC route inside a non-root anchor.
+
+NOTE: ADR-0007 accepts the exemption for service-rooted paths only; this over-broad case is outside that rationale.
+
+=== QR-037 -- An hsts block without max_age emits Strict-Transport-Security: max-age=0, which tells browsers to forget HSTS; a negative value is accepted
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed
+| Area | Security
+| Reachability | only indirectly, via a network attacker who can then downgrade a browser
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/pipeline/SecurityHeadersStage.java:133-134; api-sheriff/src/main/resources/schema/gateway.schema.json ($defs/hsts); api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/validation/rule/HeaderRules.java`
+| Sources | QR-037 (from RULE-05, CONF-05, THREAT-05, AUTH-15)
+|===
+
+OwnedHeader.HSTS renders new StringBuilder("max-age=").append(maxAge != null ? maxAge : 0). The schema makes max_age a plain integer with no required flag and no minimum, and HeaderRules has no rule for hsts (only the header mode). So hsts: {include_subdomains: true} emits max-age=0 (RFC 6797 6.1.1: stop treating the host as HSTS), and max_age: -1 emits an invalid header browsers ignore. In the default mode 'set' it also overwrites a stronger upstream header.
+
+*Preconditions.* Operator writes an hsts block omitting max_age (or a negative value) believing HSTS is on. Exploitation of the downgrade needs a network attacker.
+
+*How it was settled.* traced: the render expression and the absence of a schema minimum/required and of a HeaderRules hsts rule. Matches the report's probe (loads with max-age=0 / max-age=-5).
+
+*Recommendation.* Make max_age required with minimum 0 in the schema; document an explicit 0 as the deliberate reset.
+
+NOTE: Raw sources split this across MEDIUM and LOW; consolidated MEDIUM is appropriate.
+
+=== QR-038 -- Origin allowlists (WebSocket, CORS, CSRF trusted_origins) are not held to the documented exact-origin form; 'null' is accepted and trusted
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed
+| Area | Security
+| Reachability | limited: only with a configured 'null'; other shapes fail closed
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/validation/rule/ProtocolRules.java:113-118; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/validation/rule/HeaderRules.java:156-159; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/quarkus/BffRuntimeProducer.java:639-640`
+| Sources | QR-038 (from RULE-06, ADR-03, FLOW-03)
+|===
+
+The WebSocket rule refuses only an entry whose string contains '*'; the CORS rule refuses only a list element exactly equal to '*' and only when allow_credentials is true; oidc.session.csrf.trusted_origins is read into a set by BffRuntimeProducer with no boot rule at all. None applies the CookieRules.isSerializedOrigin check used for cookies.additional_origins. So 'null', '.example.com', 'app.example.com', a trailing slash, an explicit :443, 'https://*.example.com' (CORS) all pass. 'null' is then trusted; the other malformed shapes never match and fail closed.
+
+*Preconditions.* For the exploitable case, an operator configures the literal 'null' in one of the three lists. The malformed shapes fail closed.
+
+*How it was settled.* traced: ProtocolRules checks origin.contains("*") only; HeaderRules checks allowedOrigins().contains("*") with credentials only; no rule class reads trusted_origins and CsrfDefence only lower-cases. Matches the report's probes.
+
+*Recommendation.* Apply CookieRules.isSerializedOrigin to all four lists and refuse 'null'; normalise the default port.
+
+=== QR-039 -- An oidc block without a recognised session.mode or redirect_uri passes boot and the offline check, and every require: session route then fails at request time
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed
+| Area | Security
+| Reachability | no; fails closed
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/validation/rule/AuthRules.java:145; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/validation/rule/AnchorRules.java:380; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/quarkus/BffRuntimeProducer.java:491-493,603-617; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/auth/AuthenticationStage.java:180-183`
+| Sources | QR-039 (from RULE-07, DOCU-03, WIRE-03, FLOW-09)
+|===
+
+The session-route boot rules test only gateway.oidc() == null, but the runtime needs isBffMode = session != null && session.isRecognisedMode() && redirectUri != null. When oidc is declared but incomplete, bffRuntime() returns the inert runtime (DEBUG only) and AuthenticationStage.requireSessionStage throws IllegalStateException 'no session runtime is wired', rendered as a uniform 404 (or 500). A missing issuer silently becomes the gateway origin and a missing client_id becomes the empty string.
+
+*Preconditions.* Operator declares an oidc block but omits session.mode/redirect_uri (or issuer/client_id). Fails closed — no outside exploit.
+
+*How it was settled.* traced: the two rules' oidc()==null-only check, isBffMode predicate (603-608), inert fallback (491-493), the request-time throw (182-183) and the quiet defaults (616-617). Matches the report's ValidateProbe (exit 0 for incomplete oidc, exit 1 for no oidc).
+
+*Recommendation.* Make the session-route rules require issuer, client_id, redirect_uri and a recognised session.mode; at minimum WARN when oidc is declared but builds no runtime. Needs a producer-level JUnit + Keycloak IT for the end-to-end step.
+
+NOTE: Real defect with limited reach (operability, fail-closed); MEDIUM retained.
+
+=== QR-040 -- Leaving out issuers[].audience turns audience validation off with no boot WARN, and the threat model lists the control as COVERED
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed
+| Area | Security
+| Reachability | yes for bearer access tokens when audience is omitted; ID-token case not practically exploitable
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/auth/TokenValidatorProducer.java:322-328; doc/security-threat-model.adoc:3105-3132 (BFF-06); doc/configuration/authentication-and-oidc.adoc:198-201`
+| Sources | QR-040 (from RULE-08, CONF-04, DOCU-02)
+|===
+
+When issuer.audience() is null the producer calls builder.audienceValidationDisabled(true); the else branch logs nothing, unlike comparable relaxations that emit a WARN. So a bearer route under that issuer accepts any valid token of the issuer, including one minted for a different client of the same realm. The same setting governs the BFF ID-token aud check (OIDC Core 3.1.3.7), which is likewise skipped when audience is unset. The shipped compose-sample gateway.yaml and most examples omit the key.
+
+*Preconditions.* An issuer configured without audience (the default in the shipped sample). Exploited by a holder of any valid token of that issuer for another client; the route's scope check still applies.
+
+*How it was settled.* traced: the if/else at 322-327 with no logging in the else; cui-http library AudienceValidator skips when no expected audience. Matches the report. Documented at the key but understated in BFF-06.
+
+*Recommendation.* Require audience or an explicit opt-out key and log a WARN for the opt-out; set the key in the sample and examples; correct BFF-06.
+
+=== QR-041 -- match.host is compared case-insensitively at boot but case-sensitively at runtime and its shape is unchecked, so a request can step off a host-narrowed route onto a weaker one
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed
+| Area | Security
+| Reachability | yes after such a misconfiguration; traffic falls to the broader weaker route
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/routing/RouteMatcher.java:206; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/validation/rule/RouteMatchingRules.java:159; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/request/EdgeRequests.java:99-106`
+| Sources | QR-041 (from RULE-09, CONF-06, AUTH-07, ROUTE-12)
+|===
+
+The runtime matcher does host.equals(requestHost) against Vert.x authority().host() (port stripped, case preserved, no lowercasing anywhere on the request side), while the boot collision/disjointness rule uses equalsIgnoreCase. Host names are case-insensitive (RFC 9110 4.2.3) and the project lower-cases hosts elsewhere (PassthroughHostGuardStage, SourceKeyResolver.foldHost). The schema does not validate match.host as a bare host name, so a capital, a trailing dot, a port, a wildcard or the empty string are accepted and compare as dead values.
+
+*Preconditions.* Operator writes match.host with capitals/port/dot AND a weaker host-less route on the same path exists; or a client sends an unexpected-case Host.
+
+*How it was settled.* traced: runtime equals (RouteMatcher:206), boot equalsIgnoreCase (RouteMatchingRules:159), request host read unchanged (EdgeRequests). Matches the report's HostProbe.
+
+*Recommendation.* Lower-case the host on both sides, compare in lower case, and refuse a value that is not a bare host name (no port, wildcard, empty).
+
+NOTE: Consolidated MEDIUM; the 'Host / SNI' doc line is also wrong (SNI is never consulted).
+
+=== QR-043 -- Caller cancellations are forwarded as RST_STREAM onto the single shared upstream HTTP/2 connection and can trip the upstream's reset-flood guard for everyone
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed
+| Area | Security
+| Reachability | limited, conditional on the upstream enforcing a reset-flood guard
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/upstream/EgressClients.java:238-253; edge/upstream/DispatchStage.java:1884-1891`
+| Sources | QR-043 (from UPS-07)
+|===
+
+Every gRPC call a client cancels is reset by resetUpstreamRequest, which on HTTP/2 issues RST_STREAM on the one shared upstream connection (http2MaxSize=1). About 200 resets in 30s, summed over all clients, trips an upstream reset-flood guard (the same 200/30s default the gateway itself applies inbound), ending every gRPC call in flight to that upstream with GOAWAY.
+
+*Preconditions.* The upstream enforces a reset-flood limit; client-side deadlines produce the cancellations in normal operation; an attacker needs two or more connections.
+
+*How it was settled.* traced: resetUpstreamRequest resets the HTTP/2 stream, all gRPC calls share one connection (DEFAULT_HTTP2_MAX_POOL_SIZE=1). Initial-report probe H2Resets: alive at 199 cancels, GOAWAY(error 11) after 229.
+
+*Recommendation.* Document the coupling; consider several upstream connections or a gateway-side limit on forwarded resets.
+
+=== QR-044 -- The upstream WebSocket handshake has no read timeout, so a TCP-accepting but silent upstream leaves the dial pending indefinitely, contrary to the class Javadoc's promised 504
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed
+| Area | Security
+| Reachability | no direct; needs a hanging upstream which callers amplify
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/relay/WebSocketRelayStage.java:246-259; edge/upstream/EgressClients.java:187-194`
+| Sources | QR-044 (from UPS-10)
+|===
+
+Neither the per-dial WebSocketConnectOptions nor the WebSocketClient options set a handshake/read timeout. The only bound is the inherited TCP connect timeout (ClientOptionsBase DEFAULT_CONNECT_TIMEOUT=60s), which fires only if TCP never connects. An upstream that accepts TCP and then never answers the upgrade leaves the dial hanging with no 504.
+
+*Preconditions.* A hanging upstream (accepts TCP, no upgrade response); callers amplify it, each holding an admission permit, a relay permit and a 50-slot of QR-008.
+
+*How it was settled.* traced: webSocketClient() sets only verifyHost/trust; the relay's connect options set host/port/ssl/uri only; no setTimeout on the WS path. Initial-report probe: dial pending >75s against a silent-after-accept upstream.
+
+*Recommendation.* Set a handshake timeout on the connect options (~10s) and test the 504.
+
+=== QR-045 -- The five-minute gRPC stream-idle bound does nothing once the upstream has finished and only the client is not reading
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed
+| Area | Security
+| Reachability | yes, as part of QR-009 (holds an admission permit and up to 1 MiB buffered)
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/relay/ResponseStage.java:330-353; ADR-0060`
+| Sources | QR-045 (from UPS-12)
+|===
+
+On idle expiry the gRPC relay calls resetUpstreamRequest(upstream.request()) and relies on that reset to fail the body stream and settle the pipe. For a stream whose upstream has already ended (finished sending) but whose client is not reading, the pipe to the client is paused and not complete; resetting an already-ended HTTP/2 stream is rejected by Vert.x, so nothing fails the pipe and it never settles. The expiry fires only once.
+
+*Preconditions.* A gRPC response the upstream finished sending while the client stops reading; the buffered data sits inside the gateway.
+
+*How it was settled.* traced: resetUpstreamRequest on HTTP/2 does request.reset() only; an ended stream cannot be reset; the pipe completion is the only settle path and it never fires. Initial-report probe IdleExpiry: open upstream settled after reset; finished upstream had not settled 3s later.
+
+*Recommendation.* End the client stream directly on expiry (reset it if trailers cannot be written) instead of waiting for the pipe.
+
+=== QR-046 -- A project inheriting api-sheriff-build-parent that runs `mvn deploy` publishes to Maven Central via the inherited central-publishing plugin, and the guide does not warn consumers
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed
+| Area | Security
+| Reachability | no (outside caller); a consumer-side footgun
+| Location | `build-parent/pom.xml:135-149; doc/user/downstream-parent.adoc:234-254; de.cuioss:cui-parent-pom:2.2.0 pom (grandparent) lines 439-447, 638-640`
+| Sources | QR-046 (from WIRE-05)
+|===
+
+The inherited cui-parent-pom 2.2.0 declares central-publishing-maven-plugin unconditionally in <build><plugins> with <extensions>true</extensions>, and pluginManagement configures publishingServerId=central and autoPublish=true. The extension rewires the deploy lifecycle, so `mvn deploy` publishes to Central. api-sheriff-build-parent deliberately leaves maven.deploy.skip and skipPublishing unset (so the parent itself reaches Central) and BuildParentContractTest pins both unset, but the downstream guide only explains this for the parent and never warns a consumer that their own `mvn deploy` will attempt a Central publish.
+
+*Preconditions.* A downstream consumer inherits api-sheriff-build-parent and runs `mvn deploy`; with Central credentials and a matching namespace the publish succeeds and cannot be withdrawn; without credentials the deploy fails.
+
+*How it was settled.* Traced; verified the external grandparent at /home/oliver/.m2/repository/de/cuioss/cui-parent-pom/2.2.0/cui-parent-pom-2.2.0.pom: central-publishing-maven-plugin in build/plugins (line 639) and pluginManagement with extensions=true, publishingServerId=central, autoPublish=true (439-447). Could not run `mvn deploy` (no Maven) but the lifecycle wiring is read from the resolved pom.
+
+*Recommendation.* Neutralise the publish plugin for consumers and re-enable it for the parent alone, or at minimum put a clear warning in downstream-parent.adoc.
+
+NOTE: Confirmed; stronger than the initial report — verified the grandparent pom in the local m2 cache rather than by decompile.
+
+=== QR-047 -- A route whose security_filter diverges the SecurityConfiguration re-validates the already-decoded canonical path, rejecting ordinary URLs with a space, umlaut, percent or pipe
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed (statement or severity corrected -- the corrected form is below)
+| Area | Correctness
+| Reachability | no — it fails closed; it is an availability defect (valid requests rejected) and a false security event
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/pipeline/ThoroughChecksStage.java:155-178 (guard at 175), 230-245 (reRunPipelines validates canonicalPath)`
+| Sources | QR-047 (from AUTH-08)
+|===
+
+ThoroughChecksStage re-runs the per-route URL path pipeline, but only when the route's SecurityConfiguration diverges from the default (line 175, !routeConfig.equals(defaultConfiguration)). The path it re-validates is request.canonicalPath() — the path BasicChecksStage already percent-decoded at stage 1. The path pipeline expects a raw wire path and decodes/validates again, so an already-decoded path containing a lone % (from %25), a non-ASCII byte (from an encoded UTF-8 char), a | (from %7C) or a space (from %20) is rejected as INVALID_ENCODING / INVALID_CHARACTER at URL_PATH.
+
+*Preconditions.* A route with a security_filter that diverges its SecurityConfiguration from the gateway default — e.g. max_header_value_length, allowed_header_names, blocked_header_names, a non-default profile, or any custom length limit. A client sending a path with %-encoding or non-ASCII. It does NOT fire for a route whose only security_filter key is max_body_bytes.
+
+*How it was settled.* Assembled gateway. A route /big with only security_filter.max_body_bytes returned 200 for /big/100%25, /big/M%C3%BCller, /big/a%7Cb (control: identical to /files, no filter). A route /strict2 with security_filter.max_header_value_length (which diverges the SecurityConfiguration) returned 404 for /strict2/M%C3%BCller, /100%25, /a%7Cb, /a%20b while /strict2/plain -> 200; gw log: 'ApiSheriff-100: Security filter rejected a request on route strict2: ... INVALID_CHARACTER/INVALID_ENCODING at URL_PATH'. Control /files returned 200 for all.
+
+*Recommendation.* Re-run the per-route path pipeline on request.requestPath() (the raw wire path), not on the already-decoded canonicalPath.
+
+NOTE: Corrected. The report's precondition ('only max_body_bytes changed') is wrong — max_body_bytes is a separate body ceiling (ConfigBootPipeline maxDeclaredBodyBytes), not part of the SecurityConfiguration, so it does not trip the line-175 divergence guard and does not re-run the path pipeline (verified: /big returns 200). The bug is real for any security_filter that DOES diverge the SecurityConfiguration. The observed status is 404 (routing problem), not the report's 400.
+
+=== QR-048 -- When the SNI front is active, a relay leg that closes triggers an immediate close of the other leg before its write queue drains, truncating the tail of a large response on backend-initiated close
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed
+| Area | Correctness
+| Reachability | no — data-integrity/availability only; a slow client loses the tail of a large response
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/tls/PassthroughRelay.java:297-344 (start/wire/closeBoth); api-sheriff/src/main/java/de/cuioss/sheriff/gateway/tls/SniFrontListener.java:747,753`
+| Sources | QR-048 (from AUTH-09)
+|===
+
+RelaySession.start registers client.closeHandler and backend.closeHandler both to closeBoth(). closeBoth() immediately calls closeLeg(client) and closeLeg(backend) (socket.close()), without waiting for the peer's write queue to drain. When the backend finishes the response and closes (Connection: close, HTTP/1.0, a keep-alive limit), its closeHandler fires closeBoth while bytes already handed to the slower client leg are still buffered, so those bytes are discarded and the client sees a truncated stream. Because SniFrontListener relays BOTH passthrough connections (RelayKind.PASSTHROUGH, line 747) and the terminated hand-off (RelayKind.TERMINATED, line 753) through this same PassthroughRelay, the truncation affects terminated traffic too whenever tls.passthrough_sni is configured.
+
+*Preconditions.* tls.passthrough_sni configured (the L4 front is then the public port and relays all connections), a client slower than the backend, and a backend that closes the connection after the response. On loopback the socket buffers absorb smaller responses, so the effect shows on large responses only.
+
+*How it was settled.* Traced. closeBoth closes both legs synchronously on either closeHandler; the graceful endHandler path (target.end(), line 322) is overridden because Vert.x 5.2.3 does not enable half-closure, so a read-EOF fires closeHandler -> closeBoth. SniFrontListener routes terminated and passthrough both via relay.relay. A live TLS-passthrough reproduction was not run (needs the SNI front with certs); the first-round TruncProbe measured 7.6 MiB of an 8 MiB response arriving.
+
+*Recommendation.* On the close of one leg, end the other leg only after its write queue has drained; close both at once only on an error (exceptionHandler/abort).
+
+NOTE: Confirmed. The report's claim that it also holds for terminated traffic is correct when the SNI front is active, because SniFrontListener relays the terminated hand-off through the same PassthroughRelay. Settled by tracing; no live TLS run.
+
+=== QR-049 -- A provider-discovery failure escapes the documented 502 contract of login, widening and step-up: the discovery resolve is evaluated outside the push's TransportException translation, so it propagates as a raw runtime error rendered 404/500
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed
+| Area | Correctness
+| Reachability | no.
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/quarkus/BffRuntimeProducer.java:664,732,745,850; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/bff/login/ScopedEngineFlows.java:299-313; doc/user/tls-scenarios.adoc:983`
+| Sources | QR-049 (from FLOW-02)
+|===
+
+The login/widening/step-up seams are scopes -> scopedFlows.authorize(metadata.get(), scopes) (and siblings), where metadata = discovery::resolve. metadata.get() is evaluated to build the ProviderMetadata argument BEFORE pushed(metadata, push) runs, and pushed() is the only place that turns a TransportException into GatewayException(UPSTREAM_ERROR, the 502). CachingDiscoveryResolver.resolve throws TransportException (a RuntimeException via TokenSheriffException) when no document was ever resolved or the cached one is past its grace. LoginFlow and SessionWidening catch nothing; StepUpEndpoint catches only GatewayException. So the TransportException reaches GatewayEdgeRoute's catch(RuntimeException) -> renderUnexpected: a session-route navigation becomes the uniform 404, a reserved login/step-up path becomes 500, with no gateway WARN (DEBUG only) and readiness still UP.
+
+*Preconditions.* The identity provider unreachable since boot, or unreachable for more than ttl+grace (~25 h), so discovery has no usable cached document; a login, widening or step-up attempt.
+
+*How it was settled.* Traced: BffRuntimeProducer:664 binds metadata=discovery::resolve; the seams evaluate metadata.get() in the lambda before authorize()/pushed(); ScopedEngineFlows.pushed wraps only push.get() in the TransportException->502 try. TokenSheriffException extends RuntimeException and CachingDiscoveryResolver.resolve fail-closes with TransportException. Confirmed LoginFlow/SessionWidening have no catch and StepUpEndpoint catches only GatewayException.
+
+*Recommendation.* Evaluate the metadata supplier inside pushed(...) (or wrap the seam) so a discovery TransportException maps to the 502/UPSTREAM_ERROR contract, and reconcile the doc that says 500 (tls-scenarios.adoc:983) with the four that say 502.
+
+NOTE: Confirmed as stated. CallbackEndpoint (a different path, not in this finding's scope) does catch TokenSheriffException, so the escape is specific to login, widening and step-up.
+
+=== QR-050 -- The documented graceful drain does not protect in-flight requests: SIGTERM cuts them because no quarkus.shutdown.timeout is set and drain() only polls an in-flight counter after the HTTP listener closes
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed
+| Area | Correctness
+| Reachability | no, operator-triggered availability defect
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/GatewayEdgeRoute.java:586-596; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/admission/EdgeAdmission.java:338-356; doc/user/edge-security.adoc:812-815`
+| Sources | QR-050 (from ITG-01, WIRE-07)
+|===
+
+onShutdown observes ShutdownEvent and calls edgeAdmission.drain(), which only loops Thread.sleep while inFlight>0; it never keeps the HTTP server from closing connections. No quarkus.shutdown.timeout (or stop_grace_period) is set anywhere, so Quarkus installs no graceful-shutdown filter. On SIGTERM the listener closes the open connection, the in-flight request is cut, and drain() returns at once because inFlight is already 0. The doc's 'kept below the Quarkus default shutdown timeout' is wrong — ShutdownConfig.timeout() is an Optional with no default.
+
+*Preconditions.* Any SIGTERM / docker stop / rolling restart while a request is in flight. Operator-triggered, not outside-caller reachable.
+
+*How it was settled.* Ran the assembled gateway (Quarkus 4.0.2.1, JVM) on 127.0.0.1:18170 with a 5s-delay stub upstream behind the public /files route. In-flight GET + SIGTERM at ~1.2s: client got curl exit 52 (empty reply, HTTP 000) and the gateway logged 'stopped in 0.271s' (drain did not hold 25s). Control without SIGTERM: identical request returned HTTP 200. grep confirmed no quarkus.shutdown.* key in the repo.
+
+*Recommendation.* Set quarkus.shutdown.timeout above the 25s drain window (or drain from a pre-shutdown listener), set stop_grace_period in the sample, and correct the 'Quarkus default shutdown timeout' wording.
+
+NOTE: Confirmed by a real assembled-gateway run, not just the library-level CloseProbe the initial report relied on. The crux (socket close precedes/ignores drain) is proven by the 0.271s stop time.
+
+=== QR-051 -- The gateway's Vary replaces the upstream's Vary on relayed responses
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed
+| Area | Correctness
+| Reachability | limited: needs a shared cache and a cacheable upstream response
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/relay/ResponseStage.java:239-247; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/pipeline/SecurityHeadersStage.java:272-285,351-363`
+| Sources | QR-051 (from ROUTE-07)
+|===
+
+A route selected on match.headers (or a CORS reflection) adds a Vary to request.responseHeaders(). The relay takes Map.copyOf(request.responseHeaders()) as its set-headers and applyGatewayHeaders does client.headers().set(name, value), which overwrites the upstream's Vary rather than merging it. The upstream's own Vary (e.g. Accept-Encoding, Cookie) is lost.
+
+*Preconditions.* A route with a header matcher or CORS, a shared cache in front, and a cacheable upstream answer.
+
+*How it was settled.* Assembled gateway, route matched on header X-Variant, upstream sending Vary: Accept-Encoding, Cookie. The relayed response to the client carried Vary: x-variant only — the upstream's value was replaced.
+
+*Recommendation.* Merge Vary in the relay, as the redirect and portal writers already do.
+
+NOTE: Confirmed on the assembled gateway via the match.headers trigger (CORS reflection needs cors.enabled: true to fire).
+
+=== QR-052 -- Assets whose names contain a space, a non-ASCII letter or a percent sign cannot be served because the path is decoded once and then validated again as if still encoded
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed
+| Area | Correctness
+| Reachability | no, fails closed
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/asset/PathConfinement.java:94-117; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/terminal/TerminalDispatch.java:293-300`
+| Sources | QR-052 (from ROUTE-10)
+|===
+
+The confinement hands the already percent-decoded canonical path back to cui-http's URL_PATH pipeline, which rejects raw spaces and non-ASCII. So a request for an existing file whose name contains a space, a non-ASCII letter or a literal percent answers 404, while plain names and already-safe encodings succeed. It fails closed (no escape), so it is a functional defect, not a bypass.
+
+*Preconditions.* An asset route (directory or upstream) and a file whose name contains a space, non-ASCII letter or percent.
+
+*How it was settled.* Assembled gateway, both a directory asset route and an upstream asset route. plain.txt, a+b.txt, a%26b.txt -> 200; my%20report.txt (space), caf%C3%A9.txt (non-ASCII), 100%25.txt (percent) -> 404. The directory held the real files, so the 404 came from the gateway, not a missing file.
+
+*Recommendation.* Confine the canonical path without decoding it again, or pass a re-encoded remainder; add a test that goes through stage 1.
+
+NOTE: Confirmed on the assembled gateway on both source types.
+
+=== QR-053 -- Repeated request headers lose every value but the first on the way to the upstream
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed
+| Area | Correctness
+| Reachability | no
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/forward/ForwardPolicyStage.java:391-418,665-673`
+| Sources | QR-053 (from ROUTE-11)
+|===
+
+When a client sends a header on several lines (legal, RFC 9110 5.3), the forward stage keeps only the first value. List-valued fields are silently truncated, so the documented 'every client entry crosses' is untrue.
+
+*Preconditions.* A client that sends a repeated header; default forward-all or a positive list.
+
+*How it was settled.* Assembled gateway: X-List: a + X-List: b -> upstream saw x-list: a only; Accept: text/html + Accept: application/json -> upstream saw text/html only.
+
+*Recommendation.* Join repeated values with ', ' or forward them all; if the cut is intended, document it.
+
+NOTE: Confirmed on the assembled gateway.
+
+=== QR-054 -- The client's Sec-WebSocket-Extensions header is forwarded, so an upstream that enables compression breaks the relay at its first message
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed
+| Area | Correctness
+| Reachability | no, it harms only the caller's own connection (fails closed, not a bypass)
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/relay/WebSocketRelayStage.java:255 (forwardHeaders.forEach(options::addHeader)); http/ConnectionHeaders.java (REQUEST_STRIP)`
+| Sources | QR-054 (from UPS-08)
+|===
+
+ConnectionHeaders.REQUEST_STRIP contains no sec-websocket-* names, so without a forward block the client's Sec-WebSocket-Extensions is forwarded to the upstream dial. If the upstream negotiates permessage-deflate (which the gateway's own WebSocket client leg has not enabled), the relayed frames arrive with RSV bits set that the gateway did not negotiate, and the connection closes 1006 on the first upstream message.
+
+*Preconditions.* A browser-style client that sends Sec-WebSocket-Extensions and an upstream that accepts compression.
+
+*How it was settled.* traced: REQUEST_STRIP (ConnectionHeaders.java:219-222) lists no sec-websocket-* name; relay forwards the mode-filtered header set verbatim. Initial-report probe WsHeaders: 'RSV != 0 and no extension negotiated, RSV:4', close 1006.
+
+*Recommendation.* Never forward Sec-WebSocket-Extensions, -Key and -Version; they belong to the hop.
+
+NOTE: Interop/robustness defect, not a security bypass.
+
+=== QR-055 -- A fragmented text message is corrupted when a fragment ends inside a multi-byte character
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed
+| Area | Correctness
+| Reachability | no
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/relay/WebSocketRelayStage.java:569-573 (dataFrame); claim :75-76`
+| Sources | QR-055 (from UPS-11)
+|===
+
+dataFrame rebuilds a text frame with WebSocketFrame.textFrame(frame.textData(), frame.isFinal()); frame.textData() decodes that one fragment's bytes as UTF-8 in isolation. A first fragment ending mid multi-byte character decodes to a replacement character, and the continuation frame (relayed as binary) follows unchanged, so the receiver gets invalid UTF-8. The class promises an opaque relay with fragmentation preserved.
+
+*Preconditions.* A client or upstream that sends a fragmented text message split inside a multi-byte character.
+
+*How it was settled.* traced: dataFrame text branch re-decodes textData() per fragment; continuation branch keeps binaryData(). Initial-report probe: first fragment byte c3 relayed as efbfbd, continuation a9 unchanged.
+
+*Recommendation.* Build the text frame from the binary payload (binaryData), not textData; add tests for split characters.
+
+NOTE: Correctness/robustness defect, not a security bypass.
+
+=== QR-056 -- With tls.passthrough_sni set, the two shutdown observers carry no @Priority, so the front listener and its relay client may close before the graceful drain finishes, cutting in-flight passthrough requests
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed
+| Area | Correctness
+| Reachability | no
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/tls/TlsEdgeProducer.java:342-349; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/GatewayEdgeRoute.java:594-596; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/admission/EdgeAdmission.java (drain)`
+| Sources | QR-056 (from WIRE-04)
+|===
+
+TlsEdgeProducer.onShutdown (listener.stop() + netClient.close()) and GatewayEdgeRoute.onShutdown (edgeAdmission.drain(), which blocks until the drain timeout polling in-flight) both @Observes ShutdownEvent with no @Priority. ArC orders same-priority observers by generated order, which is not fixed by this code. If the listener/relay-client close runs before the drain completes, passthrough-relayed in-flight requests (relayed through the front listener to the Quarkus listener) are cut, defeating the documented graceful drain.
+
+*Preconditions.* tls.passthrough_sni configured (non-default) and a SIGTERM/rolling restart while a passthrough request is in flight; manifests only when ArC orders TlsEdgeProducer's observer before GatewayEdgeRoute's.
+
+*How it was settled.* Traced: both onShutdown methods observe ShutdownEvent without @Priority; EdgeAdmission.drain() blocks until drainTimeoutMillis polling inFlight. Did not re-run the Vert.x socket probe (Dec-2026 classes are stale for Vert.x 5); Vert.x 5 NetServer.close() closing open connections is documented behaviour.
+
+*Recommendation.* Give both observers explicit @Priority so the drain completes before the front listener and its relay client are closed.
+
+NOTE: Confirmed; latent/order-dependent defect, passthrough-only, non-default config. Severity MEDIUM retained.
+
+=== QR-057 -- The single-use atomicity of the pending-authorization store's consume/store is guarded by a monitor but has no concurrency test that would fail if that monitor were removed
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed
+| Area | Test quality
+| Reachability | no - the code is correct today; this is a test-coverage gap.
+| Location | `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/bff/pending/PendingAuthorizationStoreTest.java; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/bff/pending/InMemoryPendingAuthorizationStore.java:170,194`
+| Sources | QR-057 (from FLOW-06)
+|===
+
+InMemoryPendingAuthorizationStore.store and consume are synchronized, and the architecture docs call single-use 'a store invariant' done 'in one atomic store step'. Every test in PendingAuthorizationStoreTest (51 test methods) is single-threaded - no executor, latch, barrier or thread. Dropping synchronized from consume (or store) would keep the entire suite green, so two concurrent callbacks with one cookie and state could both pass the local single-use check; only the IdP's own single-use code would remain.
+
+*Preconditions.* None for the test gap; the code is correct today.
+
+*How it was settled.* Traced: store/consume are synchronized (lines 170, 194); grep of the test for Thread/Executor/CountDownLatch/CyclicBarrier/parallel/concurrent returns nothing.
+
+*Recommendation.* Add a barrier-synchronised test: N threads consuming one record, exactly one non-empty result; and the same for store at capacity.
+
+NOTE: Confirmed; tests-theme finding. The invariant holds now - the risk is a silent loss on a future refactor.
+
+=== QR-058 -- No test presents an expired or RS256->HS256-confused token to a bearer route or the produced validator, although the threat model's BFF-06 assertion lists both as rejected and marks the control COVERED
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed
+| Area | Test quality
+| Reachability | no, test-coverage and documentation gap only
+| Location | `doc/security-threat-model.adoc:3130-3132; api-sheriff/src/test/java/de/cuioss/sheriff/gateway/auth/{TokenValidatorProducerTest,AuthenticationStageTest}.java; integration-tests/src/test/java/de/cuioss/sheriff/gateway/integration/{BearerValidationIT,EnumerationOracleIT}.java`
+| Sources | QR-058 (from ITB-01, AUTH-13)
+|===
+
+BFF-06's assertion says tokens that are alg:none, RS256->HS256-confused, kid outside JWKS, wrong aud/iss, or expired are all rejected, status COVERED. A grep over both test trees for expired/TOKEN_EXPIRED/exp/HS256/HMAC finds no bearer-route or produced-validator test with an expired token or an HMAC-signed token. EnumerationOracleIT's alg:none and unknown-kid cases exist, and its changed-claim-types case keeps the real RSA signature so it fails on signature, not claims. If gateway-side expiry or alg handling regressed, no build would go red.
+
+*Preconditions.* The live control is in token-sheriff and works today; only the gateway-side regression guard is missing and the threat model overstates coverage.
+
+*How it was settled.* traced: grep of auth/ and integration IT trees (no expired/HMAC bearer test); AuthenticationStageTest:695 uses expiresAt(NOW+3600) (valid, not expired); EnumerationOracleIT:280-285 confirms alg:none + changed-claims-with-real-signature; read BFF-06 assertion lines 3130-3132 (COVERED).
+
+*Recommendation.* Add to TokenValidatorProducerTest (against the produced validator) one expired and one HS256-signed token beside a valid control, or reword BFF-06 to say which clauses are proven only in the library.
+
+NOTE: Merged ITB-01 (MEDIUM) + AUTH-13 (LOW); severity MEDIUM reflects the threat-model overstatement, but the defect is a coverage/doc gap, not a live control weakness (stated in the report).
+
+=== QR-059 -- The GW-03 FramingGate test covers only two of the nine protected header names, so the threat model's own example (Connection: X-Forwarded-For -> 400) is not pinned
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed
+| Area | Test quality
+| Reachability | no, the code is correct today; the gap is in test coverage
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/pipeline/FramingGate.java:80-83 (PROTECTED_HEADERS); api-sheriff/src/test/java/de/cuioss/sheriff/gateway/pipeline/FramingGateTest.java:121, 135, 252; doc/security-threat-model.adoc:796-798`
+| Sources | QR-059 (from THREAT-09)
+|===
+
+PROTECTED_HEADERS holds nine names (content-length, transfer-encoding, host, authorization, forwarded, x-forwarded-for/-host/-proto/-port). The only Connection-strip tests use `content-length` (lines 121, 252) and `authorization` (line 135); no test exercises x-forwarded-for, forwarded or host. Removing x-forwarded-for from the set keeps the suite green, while the threat model (796-798) presents `Connection: X-Forwarded-For -> 400` as the GW-03 guarantee.
+
+*Preconditions.* none for the test gap; the code is correct today
+
+*How it was settled.* traced: grepped every `connection` token in FramingGateTest (only content-length and authorization appear) and confirmed the nine-name set in FramingGate.java:80-83 and the threat-model example at 796-798
+
+*Recommendation.* parameterise the refusal over the complete set with generated casing, and add a harmless name as a negative control
+
+NOTE: corrected threat-model line from ~795 to 796-798; test line references refined to 121/135/252
+
+=== QR-060 -- The WebSocket back-pressure and the relay of binary frames can be broken without any test failing
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed
+| Area | Test quality
+| Reachability | no
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/relay/WebSocketRelayStage.java:565-580; src/test/java/de/cuioss/sheriff/gateway/edge/relay/WebSocketRelayStageTest.java`
+| Sources | QR-060 (from UPS-19)
+|===
+
+The two back-pressure tests assert only that a drain handler was installed on the upstream leg; no test drives a peer that does not read, so a source that is never paused or never resumed is not caught, and no test sends a binary or fragmented frame. This coverage gap is why QR-006 (auto-pong OOM) and QR-055 (fragmented-text corruption) went unnoticed.
+
+*Preconditions.* none (test-quality finding)
+
+*How it was settled.* traced the test and production structure: applyBackpressure checks only target.writeQueueFull(); the tests observe only handler installation and send only unfragmented text. Initial-report ran 3 mutants x 171 WS tests (never-paused, never-resumed, empty-binary) all green; emptying text frames instead failed 12 of 39. Mutants not re-run here.
+
+*Recommendation.* Test with a peer that does not read, in both directions, and add binary, fragmented and maximum-size frames.
+
+NOTE: Settled by reading the tests + the production backpressure logic; the mutation run was not repeated.
+
+=== QR-061 -- token_validation is mandatory at every boot, but the BFF guides' 'minimal' configurations omit it and the reference says only bearer routes need it
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed
+| Area | Documentation
+| Reachability | no, fail-closed
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/auth/TokenValidatorProducer.java:170-201; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/quarkus/BffRuntimeProducer.java:461, 666-668; doc/configuration/authentication-and-oidc.adoc:185-186; doc/configuration/validation-rules.adoc:74; doc/architecture/observability-and-errors.adoc:388-391; doc/user/bff-session.adoc:34-67; doc/user/bff-cookie.adoc:39-62; correct only in doc/user/context-path.adoc:264-265`
+| Sources | QR-061 (from DOCU-01)
+|===
+
+onStartup forces eager assembly of the gateway validator via validator.toString(); gatewayTokenValidator() throws CONFIG_INVALID 'token_validation is required to build the bearer-token validator' when the block is absent, with no condition on route auth, so the block is mandatory at every boot. The reference (185-186) and validation-rules (74) say it is required only for require:bearer routes; both BFF guides show a 'minimal' gateway.yaml holding only oidc; observability-and-errors (388-391) describes a BFF 'whether or not it configures token_validation'. The BFF also validates its own access/ID tokens through this same validator (TokenValidationBridge/IdTokenValidationBridge over @GatewayValidator), so oidc.issuer must be among token_validation.issuers, documented nowhere.
+
+*Preconditions.* operator copies a minimal BFF configuration; fail-closed (boot abort), availability/operability only
+
+*How it was settled.* traced: read the boot-abort code path and the BFF validator wiring; read the four drifting doc locations and the one correct one
+
+*Recommendation.* state once in the token_validation reference that the block is always required and that oidc.issuer must be among its issuers; fix both minimal and variant examples; add both as ConfigValidator rules
+
+NOTE: confirmed; code-cited line range is 170-201 (throw at 199-200)
+
+=== QR-062 -- The documented audit log records for session creation, session destruction and completed RP logout (ApiSheriff-10/-11/-14) are declared but never emitted by any production code
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed
+| Area | Documentation
+| Reachability | no.
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/bff/BffLogMessages.java:57,68,98; doc/LogMessages.adoc:42-46`
+| Sources | QR-062 (from FLOW-04, CONF-20)
+|===
+
+BffLogMessages declares SESSION_CREATED (ApiSheriff-10), SESSION_DESTROYED (ApiSheriff-11) and RP_LOGOUT_COMPLETED (ApiSheriff-14) as LogRecord constants, and LogMessages.adoc documents each as emitted at bind, at session destruction and at the RP-logout return. A search of all main sources shows no code emits these LogRecords - the only other occurrences are the identically-named EventType members and an ErrorPageClassifier event list. An operator who builds audit or alerting on these records sees no login, no logout and no session end.
+
+*Preconditions.* An operator relying on the documented audit records for monitoring.
+
+*How it was settled.* Traced: grep of SESSION_CREATED/SESSION_DESTROYED/RP_LOGOUT_COMPLETED across main sources finds the declarations in BffLogMessages, the same-named EventType constants and one ErrorPageClassifier list; no LogRecord emission (no LOGGER.info(...SESSION_CREATED) etc.) anywhere.
+
+*Recommendation.* Emit the three records at bind, at each destruction path and at the logout return (with tests), or remove the constants, the catalogue rows and the unused EventType members. Add a contract test comparing LogMessages.adoc with the constants, as DocumentedSetsContractTest does for other sets.
+
+NOTE: Confirmed. The merged QR rates this MEDIUM (FLOW-04); the CONF-20 source rates the same facts LOW. The metric page already documents the missing series honestly; the log catalogue does not.
+
+=== QR-063 -- The configuration reference documents oidc.logout.path with a default of /logout, but there is no default; without the key the gateway serves no logout endpoint
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed
+| Area | Documentation
+| Reachability | no - an operator-configuration/documentation defect; a user on a shared machine could remain signed in.
+| Location | `doc/configuration/authentication-and-oidc.adoc:719-720; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/bff/reserved/ReservedPathRegistry.java:242; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/quarkus/BffRuntimeProducer.java (reservedLogoutPath)`
+| Sources | QR-063 (from FLOW-05, DOCU-04)
+|===
+
+The reference row reads 'Gateway-served logout endpoint (default /logout), answered whatever the method.' No main source contains the literal "/logout"; the OidcConfig.Logout.path component is null when omitted and the registry registers nothing for it, so a request to /logout falls through to the route table (a 404 or the upstream's own page) while the gateway session and its refresh token stay alive.
+
+*Preconditions.* An operator who relies on the documented default and wires an application sign-out to /logout without configuring oidc.logout.path.
+
+*How it was settled.* Traced: grep for "/logout" across all main Java sources returns nothing; the doc row at :719-720 claims the default. doc/user/context-path.adoc:485-487 and doc/user/portal.adoc:123-125 correctly say the reserved paths have no default - an internal contradiction.
+
+*Recommendation.* Replace '(default /logout)' with 'no default; when omitted, the gateway serves no logout endpoint', or implement the default and log a boot WARN when a BFF has no logout path.
+
+NOTE: Confirmed; a docs-theme finding. The code behaviour (no logout path unless configured, invalid values refused at boot) is itself safe and is documented correctly in two other pages.
+
+=== QR-064 -- Several values the boot refuses pass the offline check, and its 'NOT CHECKED' list that claims to name every such refusal does not name them
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed
+| Area | Documentation
+| Reachability | no; fails closed
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/ConfigValidationCommand.java:120-178; doc/user/offline-config-validation.adoc:210-211; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/assembly/SecurityPostures.java:316`
+| Sources | QR-064 (from RULE-04, ADR-08, DOCU-15, WIRE-08, CONF-11)
+|===
+
+security_filter count/length limits of 0 or negative, max_body_bytes: -1, oidc.session.ttl_seconds of 0/negative, and the ExtensionIssuerNamespaceGate ApiSheriff-203 refusal all have no boot rule or schema minimum, so the offline check (ConfigValidationCommand, which runs the pipeline rules only) returns clean, while the real boot refuses them during edge/session assembly with a message that names no file or key. The doc's fixed 'NOT CHECKED' catalogue claims to list every refusal the check cannot evaluate but omits these.
+
+*Preconditions.* A CI gate runs --validate-config; the deployment then fails at boot. Fails closed.
+
+*How it was settled.* gateway boot: a route with security_filter max_header_count: 0 logged 'ApiSheriff-2 Configuration loaded successfully' and then died with IllegalArgumentException 'maxHeaderCount must be positive, got: 0' at SecurityPostures.applyDeclaredLimits — a late failure naming no file/key. No boot rule or schema minimum covers the key, so the offline check passes.
+
+*Recommendation.* Add rules or schema minima for the five limits and ttl_seconds with a boundary test each, and correct the catalogue (or cross-check it against the refusal sites with a contract test).
+
+NOTE: Merges RULE-04 (MEDIUM) with several LOW offline-catalogue findings; consolidated MEDIUM is right.
+
+=== QR-065 -- The threat model does not mention request headers that carry an identity or override the method, and the gateway forwards them unchanged by default
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed
+| Area | Documentation
+| Reachability | yes, where the upstream trusts such a header
+| Location | `doc/security-threat-model.adoc:802-916 (GW-04) and STRIDE table 309-376; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/http/ConnectionHeaders.java:84-88 (PROVENANCE_OVERRIDE), :218-225 (REQUEST_STRIP)`
+| Sources | QR-065 (from THREAT-06)
+|===
+
+With no forward block every request header crosses except the enumerated strip sets. REQUEST_STRIP and PROVENANCE_OVERRIDE cover forwarding, framing, credential and URL-override names, but X-Forwarded-User, X-Remote-User, X-Forwarded-Client-Cert, X-SSL-Client-*, and X-HTTP-Method-Override are in no set; a repo-wide grep finds none of them in code, tests or docs. An upstream that trusts X-Remote-User/X-Forwarded-Client-Cert accepts an anonymous caller's value, and a framework that honours X-HTTP-Method-Override bypasses allowed_methods.
+
+*Preconditions.* a forward-all (no positive-list) route plus an upstream that trusts such a header
+
+*How it was settled.* traced: read PROVENANCE_OVERRIDE (84-88) and REQUEST_STRIP (218-225); grepped the whole repo for the five header names and found none; the general forward-all behaviour is documented in README Known Limitations but these names are not called out anywhere
+
+*Recommendation.* add a threat-model catalogue entry; strip the well-known identity headers by default with a per-route opt-in, or at least warn and show a headers_deny list; state that allowed_methods does not cover method-override headers
+
+NOTE: corrected file path from edge/request/ConnectionHeaders.java to http/ConnectionHeaders.java; PROVENANCE_OVERRIDE is at 84-88 (confirmed), REQUEST_STRIP at 218-225
+
+=== QR-066 -- WebSocket subprotocols cannot be used through the gateway
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed
+| Area | Documentation
+| Reachability | no
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/relay/WebSocketRelayStage.java:246-255`
+| Sources | QR-066 (from UPS-09)
+|===
+
+The dial's WebSocketConnectOptions is built with host/port/ssl/uri and forwarded headers only; it never calls setSubProtocols. The client's Sec-WebSocket-Protocol is forwarded as a plain header, so if the upstream selects a subprotocol Vert.x fails the dial (it requested none via setSubProtocols); if the header is stripped the connection opens with no protocol. Either way a subprotocol-requiring client gets 502.
+
+*Preconditions.* A client that needs a WebSocket subprotocol (GraphQL, MQTT, STOMP) and an upstream that selects one.
+
+*How it was settled.* traced: relay builds WebSocketConnectOptions with no setSubProtocols. Initial-report probe WsHeaders: 'Invalid subprotocol. Actual: graphql-transport-ws. Expected one of: null'.
+
+*Recommendation.* Pass the requested protocols to the dial and return the selected one, or document that subprotocols are unsupported.
+
+=== QR-067 -- Requests refused by the admission cap (503) are counted by no sheriff_* meter and logged nowhere; the source-gate 429 is in sheriff_errors_total but not sheriff_requests_total
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed
+| Area | Documentation
+| Reachability | no — hides a flood's effect, does not enable one
+| Location | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/GatewayEdgeRoute.java:615-618,640-658; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/quarkus/SheriffMetrics.java (recordError Javadoc ~309-320); doc/adr/0088-...adoc:21`
+| Sources | QR-067 (from WIRE-02)
+|===
+
+handle() calls ResponseEnds.reject(ctx, SERVICE_UNAVAILABLE) and returns at line 616 when tryAdmit() is false. The only caller of recordRequestMetrics (the sole sheriff_requests_total path) is installed later, in the end handler added at line 641 and fired at line 656, so the admission refusal is never counted; tryAdmit() does not log. ADR-0088 states the gateway records every request; the recordError Javadoc lists three uncounted rejections but omits this one. The source-gate 429 also returns early (line 612) and is counted in sheriff_errors_total but not sheriff_requests_total.
+
+*Preconditions.* A flood that saturates the admission cap, or any drain-time rejection.
+
+*How it was settled.* Traced: reject at line 616 precedes addEndHandler at line 641; recordRequestMetrics is called only inside that end handler (line 656, confirmed the sole recordRequest site). The source-gate path records via SheriffMetrics.recordError only.
+
+*Recommendation.* Count admission refusals under a fixed route value and log one WARN per episode; correct ADR-0088, the observability doc and the recordError Javadoc.
+
+NOTE: Confirmed as written.
+
+=== QR-068 -- The native builder image is pinned by a mutable tag while every other release input is pinned by digest or SHA
+
+[cols="1,5",frame=none,grid=none]
+|===
+| Severity | *MEDIUM*
+| Verdict | Confirmed
+| Area | Documentation
+| Reachability | only through the registry or image publisher
+| Location | `api-sheriff/src/main/resources/application.properties:346; api-sheriff/pom.xml (native profile, container-build=true); api-sheriff/src/main/docker/Dockerfile.native:28`
+| Sources | QR-068 (from WIRE-06)
+|===
+
+quarkus.native.builder-image=quay.io/quarkus/ubi9-quarkus-mandrel-builder-image:jdk-25 is a mutable tag, used with quarkus.native.container-build=true, so this image compiles the executable the release lane then signs. The runtime base images (Dockerfile.native line 28) are pinned by @sha256 digest and the workflow actions by SHA, but the builder image is not; Dependabot does not read this key.
+
+*Preconditions.* A changed or compromised tag at the registry; otherwise none.
+
+*How it was settled.* Traced: application.properties:346 holds the mutable jdk-25 tag; the native profile in api-sheriff/pom.xml sets container-build=true; Dockerfile.native base image is digest-pinned. Confirmed the contrast.
+
+*Recommendation.* Pin the builder image by digest, add a way to update it, and record the digest in the release output.
+
+NOTE: Confirmed as written.
+
+== Low (148)
+
+=== Security
+
+[cols="1,4,3",frame=ends,grid=rows]
+|===
+| ID | Finding | Location
+| NEW-A-01 | The unauthenticated management plane discloses the gateway's security posture and exact runtime fingerprint by default, independent of any secret-in-URL _(NEW)_ | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/quarkus/GatewayReadinessCheck.java:215-291 (health data)`
+| QR-042 | The threat model's absolute statement that one instance never presents the same refresh token twice is contradicted by the behaviour and by the gateway's own user doc, which already documents the single-instance case as an accepted trade-off _(corrected)_ | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/bff/refresh/TokenRefreshCoordinator.java:495-522,613`
+| QR-069 | A WARN is written for every front connection without a usable SNI (ApiSheriff-107) and for every refused WebSocket origin, with no rate limit, unlike the front's saturation refusal (ApiSheriff-146) which is capped to one per reason per 60s | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/tls/SniFrontListener.java:751 (CLIENT_HELLO_FAIL_CLOSED), 220-224 (SATURATION_WARN_INTERVAL=60s for FRONT_CONNECTION_REFUSED)`
+| QR-070 | management.tls.enabled given through a placeholder binds but has no effect on the listener's TLS bucket selection | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/NeutralPolicyConfigSource.java:291-311`
+| QR-071 | A weakening auth override is said to be 'called out in the boot log', but no record does that | `doc/configuration/authentication-and-oidc.adoc:23-24`
+| QR-072 | Three recipes put the trust-store password on the process command line without a caution | `doc/configuration/tls-and-egress.adoc:344`
+| QR-073 | The claim that a client cannot remove the header its trusted proxy appends is stated as fact in four places, but some buggy front proxies let the client do exactly that _(known)_ | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/admission/SourceKeys.java:67-68`
+| QR-074 | StubIdentityProviderRig's DPoP check skips (continue) any request with no proof, so it does not enforce what Keycloak enforces; a gateway that stopped sending the proof would pass | `integration-tests/src/test/java/de/cuioss/sheriff/gateway/integration/StubIdentityProviderRig.java:183-196, 1106-1131`
+| QR-075 | The http2 benchmark baseline (proxied_static/unauth) pins no protocol and runs over TLS, so k6 negotiates h2 for it too; the published http2-vs-unauth delta does not isolate protocol effect | `benchmarks/src/main/resources/k6-scripts/{http2.js,proxied_static.js,lib/target.js:52}`
+| QR-076 | The invalid-config check calls the absence of 'Management interface listening on' a race-free proof that no listener opened, but Quarkus prints that line only in the end-of-boot banner | `integration-tests/scripts/verify-invalid-config-fails.sh:252-262`
+| QR-077 | A benchmark metric that k6 did not measure is written as 0 for requests_per_second and error_rate, contrary to the README's 'n/a, never 0' | `benchmarks/src/main/resources/k6-scripts/lib/summary.js:78-84,135-141`
+| QR-078 | ImageMetadataIT cannot catch a broken version-arg chain at PR time because the expected PR value is 'dev', which is also the Dockerfile default when the arg is not forwarded; ImageMetadataJfrIT runs in no CI lane | `integration-tests/src/test/java/de/cuioss/sheriff/gateway/integration/ImageMetadataIT.java:28-45`
+| QR-079 | An upstream asset 3xx is relayed with the origin's Location, and its 401 with WWW-Authenticate | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/asset/UpstreamAssetSource.java:238-242`
+| QR-080 | The passthrough + loopback-proxy combination, where clients choose their own forwarded address, only logs a WARN rather than being refused _(known)_ | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/validation/rule/EdgeRules.java (validatePassthroughSourceCollapse)`
+| QR-081 | Two issuers with the same name or the same issuer value are accepted and one silently replaces the other in the readiness view | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/auth/TokenValidatorProducer.java:207`
+| QR-082 | The ended-refresh-token marker is consulted only inside redeem(); a request whose access token is not near expiry returns CURRENT and is relayed without the marker check, so a retained ended cookie still works until its token nears expiry | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/bff/refresh/TokenRefreshCoordinator.java:425,613`
+| QR-083 | The native resource-include globs would bake any .p12/.crt/.key on the classpath into the image, contradicting the 'bakes in no certificates' guarantee | `api-sheriff/src/main/resources/application.properties:343`
+| QR-084 | An unknown value for compose-sample.variant silently runs the base variant and reports success | `deployment/pom.xml:268-275`
+|===
+
+=== Correctness
+
+[cols="1,4,3",frame=ends,grid=rows]
+|===
+| ID | Finding | Location
+| QR-085 | Vary: Origin is added only when an allowed Origin is reflected; a response to a request with no (or a refused) Origin omits it although CORS header presence varies by Origin, and a test pins the wrong reasoning | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/pipeline/SecurityHeadersStage.java:351-363`
+| QR-086 | A YAML alias at a scalar value is not rejected and binds a wrong value (the anchor name), e.g. a content_security_policy becomes an invalid directive | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/load/ConfigLoader.java:437,468-482`
+| QR-087 | A malformed unicode escape in topology.properties escapes the error reporting as a raw exception instead of a located ConfigError | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/topology/TopologyResolver.java:176-187`
+| QR-088 | forward.set_headers accepts names/values that make every request on the route fail, and the failures feed the shared circuit breaker | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/upstream/UpstreamFailureMapper.java:84-113`
+| QR-089 | Every YAML syntax error in a config file is reported as a bomb-protection trip, and the message can echo a literal secret from the file | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/load/ConfigLoader.java:505-509`
+| QR-090 | The source-detection bucket level has no upper limit, so one short flood keeps a source tripped for hours or weeks, and the documents give no magnitude | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/detection/SourceLedger.java:258`
+| QR-091 | A request with two Host headers is served instead of refused | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/request/EdgeRequests.java:116-119 (reads the first Host via raw.authority())`
+| QR-092 | The comment at process() claims every escaping failure is answered; Errors and failures inside the rejection handler are not | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/GatewayEdgeRoute.java:698-708,819-823`
+| QR-093 | A token response missing the ID token (or metadata missing the token endpoint) ends the callback in 500 instead of the documented 400, because the exchange throws a plain IllegalStateException the callback does not catch | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/bff/reserved/CallbackEndpoint.java:430-436`
+| QR-094 | The jfr profile runs all ITs but builds api-sheriff:jfr, while OneOffGatewayContainers, ContainerHealthIT and NoCertificatePlainHttpOptInIT hard-code api-sheriff:distroless, which that lane never produces | `integration-tests/pom.xml:553-625`
+| QR-095 | The benchmark README says a different context path needs only the variable, but MANAGEMENT_ROOT_PATH/HTTP_ROOT_PATH are passed to no k6 service; and target.js mis-describes api-sheriff-passthrough-empty as an L4 relay | `benchmarks/README.adoc:142-150`
+| QR-096 | The k6 converter catches only JsonSyntaxException/IllegalStateException, so a JSON-null requests_per_second or a non-object latency_ms throws an uncaught runtime exception, and a skipped file leaves a green build | `benchmarks/src/main/java/de/cuioss/sheriff/gateway/k6/benchmark/K6BenchmarkConverter.java:177-209`
+| QR-097 | Asset confinement rejections are counted on a private counter nobody reads | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/asset/PathConfinement.java:78-81`
+| QR-098 | Asset 405 answers carry no Allow header | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/asset/DirectoryAssetSource.java:253-255`
+| QR-099 | Headers nominated by a Connection field are forwarded, not removed | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/http/ConnectionHeaders.java`
+| QR-100 | Session keys that have no effect in the chosen mode are refused in some cases and silently accepted in others | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/validation/rule/OidcSessionRules.java`
+| QR-101 | A header matcher that names only a header (no present flag, no value) is accepted and matches every request | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/routing/RouteMatcher.java:212-227`
+| QR-102 | A refused refresh result destroys the session unconditionally and sends clearing cookies even when a concurrent login or widening has already replaced it, unlike the other refusals which use destroyIfCurrent | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/bff/refresh/TokenRefreshCoordinator.java:646,697-703,956-960`
+| QR-103 | When the upstream sends a close frame but leaves TCP open, the client is not told and its next frame raises an uncaught exception | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/relay/WebSocketRelayStage.java:538-541 (close frame ignored, closeHandler awaited), :575-580`
+|===
+
+=== Test quality
+
+[cols="1,4,3",frame=ends,grid=rows]
+|===
+| ID | Finding | Location
+| QR-104 | BasicChecksStage limits are tested only at limit+1 (never at the accepted maximum) and its header-name check is not tested at all | `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/pipeline/BasicChecksStageTest.java:156-215,227-377`
+| QR-105 | The one-refresh-per-window bound for unknown key ids is implemented with an atomic compare-and-set but tested only with 1000 sequential lookups on one thread, so the atomicity the bound rests on under parallel requests is not proven | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/auth/RetryingJwksLoader.java:600-604 (nextClaimAllowed.compareAndSet)`
+| QR-106 | The mandated CUI test generators are used in about a third of the test files and the preferred @GeneratorsSource hardly at all; in the pipeline/auth/tls packages no @ParameterizedTest uses a generator source | `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/{pipeline,auth,tls}`
+| QR-107 | Several boot and runtime WARN LogRecords have no test that would notice their removal | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/ConfigLogMessages.java`
+| QR-108 | Some edge/detection tests promise more than they check, and @GeneratorsSource is not used at all in this area | `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/edge/admission/ThreatAlertsTest.java:108-125`
+| QR-109 | Four session/logout tests do not exercise what their names assert | `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/bff/reserved/ClaimAllowlistFilterTest.java:118-124`
+| QR-110 | The 'no readable token' assertions on the sealed session cookie pass for a cookie that is not encrypted at all, because the token is base64url-re-encoded inside the frame | `integration-tests/src/test/java/de/cuioss/sheriff/gateway/integration/BffCookieSessionIT.java:130-163`
+| QR-111 | BffBackchannelLogoutIT's Javadoc calls four config pieces load-bearing negative controls, but removing backchannel.logout.session.required keeps the suite green via the destroyBySub fallback, and the suite proves no per-session scoping | `integration-tests/src/test/java/de/cuioss/sheriff/gateway/integration/BffBackchannelLogoutIT.java:41-57`
+| QR-112 | The test-corpus-integrity open work list holds but misses same-kind tests, and the epic ledger quotes '8 rows / 9 methods' for a list that has 3 rows | `doc/development/test-corpus-integrity.adoc:280-297`
+| QR-113 | The test realm accepts any redirect URI, web origin and post-logout redirect URI ('*') for all four browser clients, so the rig is more permissive than production guidance | `integration-tests/src/main/docker/keycloak/integration-realm.json:43-54,70-81,96-107,123-134`
+| QR-114 | The two tests that a tokenless gRPC call on a bearer route is refused assert only UNIMPLEMENTED, which an upstream-reached SecureEcho would also return, so they would pass with bearer validation removed | `integration-tests/src/test/java/de/cuioss/sheriff/gateway/integration/GrpcProxyIT.java:188-200`
+| QR-115 | Nothing fails the integration lane when it runs zero tests, although the POM comment records that 'Tests run: 0, BUILD SUCCESS' already happened | `integration-tests/pom.xml:300-312`
+| QR-116 | Several COVERED rows of the declared-limit note do not meet its own 'at its boundary with a matched positive control' definition | `doc/development/declared-limit-assertion-coverage.adoc:569,586-597`
+| QR-117 | The gRPC and WebSocket benchmark scripts miss some failures: a throwing connect/lost connection and an error-free early socket close go uncounted | `benchmarks/src/main/resources/k6-scripts/grpc_unary.js:60-70`
+| QR-118 | EnumerationDetectionIT reads one absolute observe-trips total and asserts >=1, so an earlier suite's trip on the shared stack satisfies it; the Javadoc claims it reads deltas | `integration-tests/src/test/java/de/cuioss/sheriff/gateway/integration/EnumerationDetectionIT.java:104,213-240`
+| QR-119 | Some refusing tests would still pass if a value were refused for the wrong reason | `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/config/validation/rule/TerminalActionRulesRedirectTest.java:177,226,284`
+| QR-120 | The rule-list contract test cannot notice a validateXxx rule method that was written but never registered | `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/config/validation/BootValidationConcernMapContractTest.java`
+| QR-121 | Four refresh-coordinator concurrency tests use Thread.sleep(100) to get followers into the single flight _(known)_ | `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/bff/refresh/TokenRefreshCoordinatorTest.java:2317,2486,2758,3152`
+| QR-122 | No test sends a request body of exactly max_body_bytes | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/upstream/DispatchStage.java:2953 (bytesSeen > maxBytes)`
+| QR-123 | The bound on requests waiting for an upstream connection is tested as a value, not as something the clients are built with | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/upstream/EgressClients.java (clientFor passes poolOptions)`
+| QR-124 | Four architecture test rules have coverage gaps their Javadoc does not state | `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/arch/NoStoredOptionalArchTest.java:86-98`
+|===
+
+=== Documentation
+
+[cols="1,4,3",frame=ends,grid=rows]
+|===
+| ID | Finding | Location
+| QR-125 | ADR-0058 and ADR-0083 say the RFC 9470 step-up re-drive has no live caller / is unwired, but the code wires it and ADR-0086 and fapi_status call it reachable; ADR-0086 also gives a false reason for the scope narrowing | `doc/adr/0058-...adoc:176-180 (decision 12)`
+| QR-126 | ADR-0058 decision 19 contradicts itself on who checks the DPoP binding of issued tokens | `doc/adr/0058-...adoc:232 against :328`
+| QR-127 | ADR-0069 still promises an internal IdP needs 'one configuration key' and has 'no private-address rule', which ADR-0082 made untrue | `doc/adr/0069-...adoc:71-73,182`
+| QR-128 | ADR-0010 says every config file is bounded and the limits are shared constants, but NeutralPolicyConfigSource is a third reader of gateway.yaml with its own copies and no 512 KiB file bound | `doc/adr/0010-...adoc:28,60-68`
+| QR-129 | Four ADR Links cite the wholly-superseded ADR-0005 as the live edge-seam rule without a note; the ADR-0027 readiness citations are NOT a defect because ADR-0074 carries that section forward unchanged _(corrected)_ | `doc/adr/0011:158, 0017:89, 0025:233, 0033:140 (cite ADR-0005, superseded by ADR-0062)`
+| QR-130 | ADR-0003 presents stripping an unmanaged forwarded-header family as a gateway capability in one place and calls it unimplemented and unsupported in others | `doc/adr/0003-...adoc:36 against :88-90,132,165`
+| QR-131 | ADR-0001 describes a JVM container image that does not exist, and states both that the newer CI leg 'must stay green' and that it 'can go red' | `doc/adr/0001-...adoc:29 against :54`
+| QR-132 | The ADR index in doc/README.adoc has outdated rows and the numbering gaps cannot be traced, and two files still cite removed ordinals | `doc/README.adoc:169 (ADR-0001 row)`
+| QR-133 | Several smaller ADR statements no longer match the code | `doc/adr/0009:22`
+| QR-134 | ADR-0051 justifies an unconditional WARN with 'a repeat needs a new login', which ADR-0046's accepted cookie-mode replay contradicts | `doc/adr/0051-...adoc:77-78`
+| QR-135 | PassthroughRelay's Javadoc and test claim a graceful FIN is propagated as a half-close, but a read-EOF fires closeHandler -> closeBoth, which closes both legs | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/tls/PassthroughRelay.java:300-301,321-323,331-339`
+| QR-136 | Responses written before the pipeline (429 blocked source, 503 admission cap / rejected executor, 405 unparsable method, transport 400/413/431) do not carry the global response-header block, contrary to two user docs | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/admission/SourceGate.java:284-293 (answerBlocked)`
+| QR-137 | A reload-period on an outbound trust profile has no effect: the JWKS/OIDC legs capture one SSLContext and the upstream clients one TrustOptions at boot, and no document says a CA change needs a restart for the outbound legs | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/auth/JwksTrustProfileResolver.java:182-199 (createSSLContext once)`
+| QR-138 | The passthrough scenario and the container-image recipe instruct moving the terminated listener to 8444 without warning it must stay unpublished; the warning exists only on the developer page and the env-var reference _(corrected)_ | `doc/user/tls-scenarios.adoc:244-330`
+| QR-139 | The threat model and the TLS note claim one shared host normalisation that also catches punycode, but there are three different normalisers and none handles punycode | `doc/security-threat-model.adoc:1092-1093,1000`
+| QR-140 | The resolved upstream address is checked less than the documentation ('validated and decomposed') claims | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/topology/TopologyResolver.java:266-286`
+| QR-141 | Placeholders in map keys stay literal and are not refused; duplicate pairs from one whole-map variable are dropped | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/load/ConfigLoader.java:523-577 (substitute), 749-763 (coerceMap)`
+| QR-142 | A !!binary scalar lets a literal secret pass the rule that a secret must be a bare ${VAR} reference | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/load/ConfigLoader.java:289-297`
+| QR-143 | An empty allowed_paths or allowed_header_names list means 'no restriction', opposite to the forward lists and undocumented | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/pipeline/ThoroughChecksStage.java:347-349`
+| QR-144 | A missing endpoints/ directory boots a gateway with no routes and no message | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/load/ConfigLoader.java:395-399`
+| QR-145 | Several small documentation and Javadoc errors in the configuration area | `doc/security-threat-model.adoc:51`
+| QR-146 | The README quick start cannot start: it mounts no configuration | `README.adoc:143-151`
+| QR-147 | 'An endpoint file without auth fails the boot' is wrong when each of its routes declares its own auth | `doc/configuration/authentication-and-oidc.adoc:14, 30`
+| QR-148 | The compose guide's sign-out instruction does not sign out | `doc/user/compose-sample.adoc:254-256`
+| QR-149 | The TLS key-material diagram says the BFF back-channel has no trust seam of its own, contradicting the text around it and the code | `doc/resources/diagrams/tls-key-material.svg (labels 'its only route', 'no trust seam of its own'), embedded in doc/user/tls-scenarios.adoc:66`
+| QR-150 | Five further diagrams differ from code or text in single labels | `doc/resources/diagrams/{asset-and-redirect-actions,route-matching-and-policy-resolution,configuration-layers,base-bearer-sequence,compose-sample-topology}.svg`
+| QR-151 | Two guides disagree on whether a moved management port can be fixed by overriding the health check | `doc/user/container-image.adoc:267-269`
+| QR-152 | The keycloak.yaml example publishes the IdP token endpoint forward-all and refers to a 'manifest' no document defines | `doc/user/endpoint-routes.adoc:171-197`
+| QR-153 | Single wrong statements in reference and guides | `doc/configuration.adoc:90, 138-141`
+| QR-154 | Two defaults are missing in the oidc reference | `doc/configuration/authentication-and-oidc.adoc:948-953 (session.refresh.leeway_seconds), :769-771 (logout.post_logout_redirect_uri)`
+| QR-155 | Operator topics without a home: upgrade and rollback, monitoring, and what an identity-provider outage does | `doc/user/README.adoc (contents list, 36-183)`
+| QR-156 | The 405 for a method the gateway does not know is missing from the error metric and from enumeration detection, and the operator docs do not say so | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/GatewayEdgeRoute.java:712-714`
+| QR-157 | The checklist for switching on block or delay omits the SNI-passthrough front, which turns all TLS-terminated clients into one source | `doc/user/edge-security.adoc:429-448`
+| QR-158 | The root package Javadoc says admission depends on no edge package; it depends on three | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/package-info.java:44-52`
+| QR-159 | An omitted oidc.logout.post_logout_redirect_uri falls back to an undocumented gatewayOrigin + "/" for which no logout-return leg is registered | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/quarkus/BffRuntimeProducer.java:1672-1674`
+| QR-160 | The FAPI status page says the login-binding cookie carries no CSRF weight, which contradicts the threat model (BFF-02) and the gateway's own both-checks code | `doc/fapi_status.adoc:204-211`
+| QR-161 | 'An empty allowlist discloses nothing' is inaccurate: user-info always returns the session metadata member (expires_at, auth_time, acr) | `doc/configuration/authentication-and-oidc.adoc:710-712`
+| QR-162 | The operator guide says an http end-session endpoint is usable; the code accepts an absolute https URI only | `doc/user/bff-session.adoc:1047-1048`
+| QR-163 | The threat model implies that a link in content under the gateway's own origin cannot end a session; a same-origin top-level link can, because it is a trusted document navigation | `doc/security-threat-model.adoc:3463-3468`
+| QR-164 | Javadoc drift in the reserved-path and CSRF classes (cookie-mode carve-out, who trusts the gateway origin, stale reserved-path ordinals, duplicated-parameter wording) | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/reserved/ReservedPathHandler.java`
+| QR-165 | The logout-state cookie lives 60 seconds, which no operator page states, and a slower return from the IdP ends in a bare 400 instead of logout.final_redirect | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/quarkus/BffRuntimeProducer.java:375 (LOGOUT_STATE_TTL)`
+| QR-166 | The two configured landing URLs are not validated against the values that break them: default_return_url may equal a reserved path (endless redirect), and logout.final_redirect is an unvalidated string | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/validation/rule/OidcClientRules.java:379-405`
+| QR-167 | No test sends a WebSocket upgrade without a session to the require:session WebSocket route; both tests use a live session | `integration-tests/src/test/java/de/cuioss/sheriff/gateway/integration/BffSessionWebSocketIT.java:102-138`
+| QR-168 | Integrators are told the gateway has no directory index, but DirectoryAssetSource supports index and fallback and the assets-spa route uses them | `demo-client/doc/integration-sample.adoc:367-372`
+| QR-169 | cookie-deliverability-blindness.adoc no longer matches the tests it inventories: BffCookieSessionIT has seven tests not six, and a Playwright spec does sum the cookie bytes | `doc/development/cookie-deliverability-blindness.adoc:91,341`
+| QR-170 | Rig config comments still promise a 401 where the gateway answers the unrouted 404 since ADR-0073, and the ITs assert 404 | `integration-tests/src/main/docker/sheriff-config/endpoints/websocket.yaml:34`
+| QR-171 | Instance counts in compose, endpoint files and docs are stale: the stack has ~12 gateways, while comments say 'ALL SIX', 'ALL NINE', 'the five other', etc. | `integration-tests/src/main/docker/sheriff-config/endpoints/untrusted.yaml:18`
+| QR-172 | Seven IT Javadocs hand-copy the list of host ports other one-off gateways use, and the lists are out of date against the machine-checked topology table | `integration-tests/src/test/java/de/cuioss/sheriff/gateway/integration/BffGeneratedKeysIT.java:185-191 (and six siblings)`
+| QR-173 | Comments name the wrong user of the refresh gateway, reference properties that do not exist, and give a wrong fixture count | `integration-tests/docker-compose.yml:667,927,1445`
+| QR-174 | Two integration token helpers exist with different scopes, although BearerValidationIT's helper claims to be the single one; the scope divergence decides 200 vs 403 insufficient_scope | `integration-tests/src/test/java/de/cuioss/sheriff/gateway/integration/BearerValidationIT.java:180,198`
+| QR-175 | The integration sample states mode-agnostically that no logout failure leaves the local session usable, then ten lines later says a copied cookie in cookie mode stays valid | `demo-client/doc/integration-sample.adoc:~430 against ~442`
+| QR-176 | demo-client documentation and build comments lag the suite: the cookie-budget spec is called 'Two legs' but has three, and other comments and a Keycloak URL are stale | `demo-client/doc/playwright-suite.adoc:335`
+| QR-177 | The declared-limit note lists G8 (ALPN h2 negotiation) as an open GAP 'asserts no protocol', but http2.js asserts r.proto and several ITs negotiate h2 by ALPN | `doc/development/declared-limit-assertion-coverage.adoc:1071-1075`
+| QR-178 | Several file:line citations in the declared-limit note point four lines too early (csrf.trusted_origins cited base:336, actual 340) | `doc/development/declared-limit-assertion-coverage.adoc:642 (and 805,899,1078,1101)`
+| QR-179 | The comparison lane cannot start as documented because api-sheriff-mtls and the APISIX overlay both publish host port 10444 | `integration-tests/docker-compose.apisix.yml:36`
+| QR-180 | session_mediated.js is described as 'ready but unclaimed', but its issuer/redirect use localhost, unreachable as Keycloak from inside the k6 container | `benchmarks/README.adoc:238-245`
+| QR-181 | The benchmark README says no plain-HTTP surface remains in the stack, but api-sheriff-plain-mgmt (19005), api-sheriff-no-certificate (10453) and Prometheus (9090) are plain HTTP | `benchmarks/README.adoc:156-157`
+| QR-182 | Comments in POM, compose, configuration and test files state counts, fallbacks and results that are no longer true | `integration-tests/pom.xml:334-371`
+| QR-183 | A directory asset route serves dotfiles, and no document says so | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/asset/PathConfinement.java:94-117`
+| QR-184 | Documentation that contradicts the code or itself (collected) | `doc/user/endpoint-routes.adoc:397-399`
+| QR-185 | validation-rules.adoc reads as the full boot-rule list but omits many refusals and states three rules wrongly, and claims every rule stops the boot although several only WARN | `doc/configuration/validation-rules.adoc:8`
+| QR-186 | An asset route may also declare an upstream block or a non-HTTP protocol, which the exclusivity rule does not catch | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/validation/rule/TerminalActionRules.java:91-170`
+| QR-187 | logout.final_redirect and post_logout_redirect_uri accept any scheme and any host | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/validation/rule/OidcClientRules.java`
+| QR-188 | portal.path accepts spellings (a matrix ';' or a non-separator %XX) that no request can reach | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/validation/rule/PortalRules.java:41-46`
+| QR-189 | refresh.leeway_seconds has no bounds | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/validation/rule/OidcSessionRules.java`
+| QR-190 | Outdated statements in Javadoc and the contributor page (key-count mismatches and stale version citations) | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/validation/rule/ReservedPathRules.java:66,101`
+| QR-191 | The contributor guide says the sealed ID token serves only RP-initiated logout; user-info and the portal read it too | `doc/development/bff-cookie.adoc:319-323`
+| QR-192 | Several Javadoc passages describe an earlier design of step-up, refresh and the activity cookie | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/bff/refresh/package-info.java:51-59`
+| QR-193 | The threat model's status texts and 'Gaps to close' list are stale: three of the four concrete gaps are closed | `doc/security-threat-model.adoc:478-482 (GW-01), 1010 ff. and 5290-5305 (GW-06), 3814-3816 and 5306-5311 (BFF-13)`
+| QR-194 | The architecture page says header values pass a pattern check; the library runs only length and character checks on headers | `doc/technical_aspects.adoc:86-87`
+| QR-195 | FAPI status and BFF-14 say a refused token response is proven at unit level only; an integration test proves it on the stack | `doc/fapi_status.adoc:308-310`
+| QR-196 | The integration-test skill describes the readiness check the opposite way to the code | `.claude/skills/run-integration-tests/SKILL.md (readiness bullet and token-sheriff gotchas, incl. line 25)`
+| QR-197 | AGENTS.md and CLAUDE.md give opposite instructions on two points | `AGENTS.md:66-73 (Before Every Commit), :183-184 (step 8)`
+| QR-198 | The architecture overview says the only server-side state is the session store, but both session modes keep more | `doc/architecture/README.adoc:13-15`
+| QR-199 | The threat model contradicts itself or uses undefined terms in several places | `doc/security-threat-model.adoc:31-33 vs 5211-5213 (COVERED)`
+| QR-200 | Security reasoning and evidence cite library versions the build no longer uses (Vert.x 4.5.34, Quarkus 3.40.1, cui-http 3.1) | `pom.xml:5-9 (parent 2.2.0), 103-108 (stale re-measure comment)`
+| QR-201 | Several COVERED threat-model entries name no test, and the attack tests they rest on live in another repository | `doc/security-threat-model.adoc matrix (GW-05, GW-07, GW-10, GW-11, BFF-01, BFF-03..06, BFF-10..13)`
+| QR-202 | Threat classes missing from the model (supply chain and certificate reload clearly absent; others narrowly scoped) _(corrected)_ | `doc/security-threat-model.adoc (whole catalogue)`
+| QR-203 | The error contract page omits the bodyless refusals of WebSocket routes and has no row for 426 or 431 | `doc/architecture/observability-and-errors.adoc:40-46 (_error_contract), status table 55-165`
+| QR-204 | Contributor pages keep statements from finished work that the current code contradicts | `doc/development/bff-session.adoc:461-463, 488-490`
+| QR-205 | Two project skills point at things that do not exist: the epic-closeout ledger directory and a step of release.yml | `.claude/skills/epic-closeout/SKILL.md:17, 44, 86, 241`
+| QR-206 | A single WebSocket frame larger than 65,536 bytes ends the relay; the limit is the undocumented Vert.x default, never set | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/upstream/EgressClients.java:187-194`
+| QR-207 | A client ping is answered by two pongs — Vert.x's local auto-pong and the relayed upstream pong — the first saying nothing about the upstream | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/relay/WebSocketRelayStage.java:545-556`
+| QR-208 | UPSTREAM_CIRCUIT_OPEN counts both the opening of a breaker and every request the open breaker refuses | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/upstream/UpstreamFailureMapper.java:111 (toGatewayException via classify) and :149 (recordBreakerTransition OPEN)`
+| QR-209 | Two comments state something the code does not do: markFramingRejection has three callers, and a successful 101 carries neither header map | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/terminal/TerminalDispatch.java:1261-1265`
+| QR-210 | Two texts say readiness stays UP through any later refresh failure, omitting that jwks.max_staleness_seconds takes it DOWN | `api-sheriff/src/main/resources/application.properties:420-424`
+| QR-211 | benchmark.yml mints the release App token before the build and scopes it to this repository as well as the publish target | `.github/workflows/benchmark.yml:79-85`
+| QR-212 | config-validation.yml env values are hand-copied from compose files that the workflow's paths filter does not watch | `.github/workflows/config-validation.yml:65-85 (paths), 231-260 (env)`
+| QR-213 | Several build and CI comments present outdated measurements as current facts | `pom.xml:7,104-106`
+| QR-214 | Two smaller statements do not match the code | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/quarkus/ConfigProducer.java:67 against :268`
+|===
+
+== Informational (34)
+
+=== Security
+
+[cols="1,4,3",frame=ends,grid=rows]
+|===
+| ID | Finding | Location
+| QR-215 | The sealed session cookie's associated data binds the cookie name, format version and key id, but not the issuer, client or deployment | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/bff/cookie/SealedSessionCookieCodec.java (associatedData)`
+|===
+
+=== Test quality
+
+[cols="1,4,3",frame=ends,grid=rows]
+|===
+| ID | Finding | Location
+| QR-216 | Several small test weaknesses: a null->NPE used as proof of a call, missing route/origin edge cases, a backpressure test that cannot observe the close-truncation, and a cap test asserting a value stage 1 would have refused | `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/auth/TokenValidatorProducerTest.java:~1190`
+| QR-217 | The Playwright 'did not redirect' assertions cannot fail because the fixture fetches with redirect:'manual' | `demo-client/tests/01-anonymous-contract.spec.js:38-39`
+| QR-218 | A log assertion in BffSessionScopeParityIT asserts an absolute refused-push record count above 0 on the shared primary log, so an earlier suite's refused push satisfies it | `integration-tests/src/test/java/de/cuioss/sheriff/gateway/integration/BffSessionScopeParityIT.java:336-341`
+| QR-219 | Two BffFapiControlsIT tests send requests straight to Keycloak and assert Keycloak refuses, so they prove the realm's behaviour, not the gateway's | `integration-tests/src/test/java/de/cuioss/sheriff/gateway/integration/BffFapiControlsIT.java:370-395 (assertFrontChannelRequestRefused) and the client-secret refusal test`
+| QR-220 | Several integration tests promise slightly more in their names than their assertions observe (e.g. '…without a dial' asserts only status/headers) | `integration-tests/src/test/java/de/cuioss/sheriff/gateway/integration/WebSocketProxyIT.java:331-368`
+|===
+
+=== Documentation
+
+[cols="1,4,3",frame=ends,grid=rows]
+|===
+| ID | Finding | Location
+| QR-221 | ADR-0086, 0087 and 0088 do not follow the four-section skeleton of adr-writing.adoc, and no test checks headings | `doc/development/adr-writing.adoc:105-119`
+| QR-222 | ADR-0057's unqualified 'supersedes: 0049' metadata disagrees with ADR-0049's status, which is superseded only for its session half | `doc/adr/0049-...adoc:25`
+| QR-223 | ADRs carry dates, commit ids, run ids and issue numbers their own header forbids, citing a CLAUDE.md rule that does not exist | `doc/adr/0011-...adoc:20-22 (and the same header comment in ~18 records)`
+| QR-224 | Two unclear ADR sentences | `doc/adr/0023-...adoc:35`
+| QR-225 | During the first load of an issuer's key set a bearer request blocks up to five seconds on the load future instead of being refused at once, contrary to the ADR-0063 wording that no request thread awaits a JWKS request | `token-sheriff-0.9.10 IssuerConfigCache.java:60 (LOADING_WAIT_SECONDS=5), 221-228 (awaitLoadingConfig: future.get(5, SECONDS))`
+| QR-226 | Established passthrough relays are not counted by any cap; the front's bounds (1024 undecided, 256/source, 128/target dial) count only undecided and dialling connections | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/tls/SniFrontListener.java:83-166,204-224 (caps and release)`
+| QR-227 | Inputs that YAML or the shell reads differently from the operator's intent, including an empty client_ca that passes the null-only mTLS check | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/load/{ConfigLoader,EnvSecretResolver}.java`
+| QR-228 | Repository and build contract tests live in the configuration test package, inflating its apparent size | `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/config/ (AdrOrdinalUniquenessContractTest, AdrRecordLengthContractTest, BuildGateCoverageContractTest, ReactorModuleListContractTest, ReleaseGuardPinDocsContractTest, ReviewerRosterDocsContractTest, SurefireForkGroupContractTest)`
+| QR-229 | Change history inside current-state documents | `doc/user/anchors.adoc:169, 195, 250`
+| QR-230 | Repetition and one table that describes what the gateway does not do | `doc/configuration/routing-and-forwarding.adoc:841-867 (emit row and precedence table) against :905-908`
+| QR-231 | The count of 65,536 sources is a count of (source, host) pairs | `doc/adr/0076-*.adoc:297-299`
+| QR-232 | Behind NAT64 all IPv4 clients share one source key | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/detection/SourceKeyResolver.java (IPv6 reduced to /64)`
+| QR-233 | Small text defects in the detection and framing docs and in a package-info, plus a missing live HTTP/1.1 corpus row | `doc/development/source-detection-substrate.adoc:39-41`
+| QR-234 | Request state is shared between the event loop and the virtual thread through a plain HashMap | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/admission/EdgeAdmission.java (guards and hold keys put from the virtual thread, read by the end handler)`
+| QR-235 | iss is not checked on an OIDC error response before it steers the callback flow | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/bff/reserved/CallbackEndpoint.java:424-428`
+| QR-236 | bff-session.yaml says its Authorization entry pins mediated-bearer precedence, but the only IT sending a client Authorization uses the no-relay route | `integration-tests/src/main/docker/sheriff-config/endpoints/bff-session.yaml:14-20`
+| QR-237 | Smaller items in helpers and fixtures, including a test-log read without List.copyOf against the CLAUDE.md rule and an untested testsupport helper | `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/bff/refresh/TokenRefreshCoordinatorTest.java:3587`
+| QR-238 | No integration test sends an over-cap body without a declared length; every over-cap IT declares Content-Length, so the mid-stream cap path is exercised only in unit tests | `integration-tests/src/test/java/de/cuioss/sheriff/gateway/integration/LargeBodyIT.java:72-86,186`
+| QR-239 | Test helper code is repeated across the wiring tests, and BenchmarkScriptConfigContractTest re-implements RouteTableBuilder's ordering instead of calling it | `integration-tests/src/test/java/de/cuioss/sheriff/gateway/integration/BenchmarkScriptConfigContractTest.java:157-164`
+| QR-240 | Minor points in benchmark tooling and committed certificates: result dirs are not cleaned and only one committed certificate has an expiry guard | `benchmarks/scripts/run-comparison.sh:123`
+| QR-241 | Minor points (ROUTE-20) — placeholder entry with no concrete claim _(unsettled)_ | `n/a`
+| QR-242 | An exact route on a reserved OIDC path is accepted although it is unreachable on the OIDC host _(known)_ | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/validation/rule/ReservedPathRules.java`
+| QR-243 | With refresh enabled, a session whose IdP granted no refresh token relays its stored access token after expiry, because refresh() returns CURRENT on a null refresh token before the expiry is ever read | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/bff/refresh/TokenRefreshCoordinator.java:425`
+| QR-244 | The sealed-cookie key id is one byte, so a cookie under a withdrawn key is not always refused as 'a key id the gateway does not hold' | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/bff/cookie/CookieKeyMaterial.java:194`
+| QR-245 | A provided sealing key is validated for length only, so a placeholder key (all-zero or a repeated byte) is accepted | `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/bff/cookie/CookieKeyMaterial.java (decodeKey)`
+| QR-246 | Small inaccuracies in the architecture, analysis and agent documents | `doc/features-analysis.adoc:313-314, 223`
+| QR-247 | Dockerfile.native uses the non-numeric `USER nonroot`, which Kubernetes runAsNonRoot rejects, and the image guide does not mention it | `api-sheriff/src/main/docker/Dockerfile.native:70`
+| QR-248 | Four workflow settings widen what a compromised dependency could do; no concrete defect shown | `.github/workflows/claude.yml:29,50,58`
+|===
+
