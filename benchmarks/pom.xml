@@ -80,9 +80,6 @@
         <k6.results.dir>${project.build.directory}/benchmark-results</k6.results.dir>
         <k6.output.dir>${k6.results.dir}/k6</k6.output.dir>
 
-        <!-- Benchmark history directory for trend analysis -->
-        <benchmark.history.dir>${k6.results.dir}/history</benchmark.history.dir>
-
         <!-- The build-generated execution manifest: which k6 goals the resolved -Pbenchmark model
              runs, which are suppressed by which property, and which scripts are wired to no goal.
              It is what .github/workflows/benchmark.yml gates on, replacing the hand-maintained

@@ -112,11 +112,15 @@ jobs:
             api-sheriff/benchmarks/integration/history
         continue-on-error: true
 
+      # Seeds the history where the report generator reads and archives it by default, inside the
+      # directory that is deployed below. The clean belongs here and not to the benchmark run: it
+      # would delete the seeded files.
       - name: Prepare Historical Data for Benchmarks
         run: |
+          ./mvnw --no-transfer-progress clean -pl benchmarks -Pbenchmark
           python3 benchmarks/scripts/benchmark-pages.py prepare-history \
             --previous-pages-dir previous-pages/api-sheriff/benchmarks \
-            --output-dir "${GITHUB_WORKSPACE}/benchmark-history"
+            --integration-results benchmarks/target/benchmark-results/gh-pages-ready
 
       - name: Run Integration Benchmarks with k6
         id: run-benchmarks
@@ -127,8 +131,7 @@ jobs:
           # here. Maven still fails fast on the goals that do run, so the coverage step below
           # remains what proves which goals actually produced a result.
           echo "Running k6 integration benchmarks with native Quarkus..."
-          ./mvnw --no-transfer-progress clean verify -pl benchmarks -Pbenchmark \
-            -Dbenchmark.history.dir="${GITHUB_WORKSPACE}/benchmark-history/integration"
+          ./mvnw --no-transfer-progress verify -pl benchmarks -Pbenchmark
 
           # Verify artifacts were generated
           echo "Integration benchmark artifacts generated:"
