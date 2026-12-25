@@ -6,7 +6,7 @@ workstream: WS-02
 > Staged plan spec — one shippable unit of work, implemented through `/land-spec` (runbook lane).
 > This spec is SELF-SUFFICIENT: the emitted command is a one-line pointer and carries no brief.
 > The full text, proof and recommendation of every finding named below is in
-> `doc/quality-report/findings.adoc` under the heading `=== QR-NNN` (on `main` since `f77c0834`).
+> `.plan/orchestrator/quality-report-2026-12/archive/quality-report/findings.adoc` under the heading `=== QR-NNN` (the review reports, archived in this epic).
 > See `persona-plan-orchestrator/standards/orchestration-model.md` for the tier and hand-off contract.
 
 ## Objective
@@ -94,10 +94,10 @@ Findings carried: 38 (3 HIGH, 9 MEDIUM, 23 LOW, 3 INFO). This is a deliberately 
 - OBSERVED: QR-002 — Three documented security_filter limits (max_header_count, max_query_params, allowed_content_types) are accepted per route but never enforced at request time — confirmed by the adversarial verification of the review at `1547a67d`; read at `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/assembly/SecurityPostures.java` § `QR-002`
 - OBSERVED: QR-004 — Anchor coverage is certified on a normalised prefix but the runtime matches the raw prefix, so a trailing- or missing-slash covering route leaves the bare namespace to a broader public route — confirmed by the adversarial verification of the review at `1547a67d`; read at `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/validation/rule/AnchorRules.java` § `QR-004`
 - OBSERVED: QR-005 — A blank asset.directory boots and serves the process working directory, which in the shipped image holds the config and certificate mounts — confirmed by the adversarial verification of the review at `1547a67d`; read at `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/validation/rule/TerminalActionRules.java` § `QR-005`
-- OBSERVED: all 38 findings listed under Deliverables carry a verification verdict (confirmed, corrected, known or unsettled, flagged per item where not confirmed) recorded at `1547a67d` — read at `doc/quality-report/findings.adoc` § `QR-NNN` and `doc/quality-report/method-and-coverage.adoc`
-- OBSERVED: `f77c0834` differs from `1547a67d` only by the files under `doc/quality-report/` — read at `doc/quality-report/` § `git diff --stat 1547a67d f77c0834` (eight files, all under that directory)
+- OBSERVED: all 38 findings listed under Deliverables carry a verification verdict (confirmed, corrected, known or unsettled, flagged per item where not confirmed) recorded at `1547a67d` — read at `.plan/orchestrator/quality-report-2026-12/archive/quality-report/findings.adoc` § `QR-NNN` and `.plan/orchestrator/quality-report-2026-12/archive/quality-report/method-and-coverage.adoc`
+- OBSERVED: `f77c0834` differs from `1547a67d` only by the eight report files, which have since been moved into this epic's `archive/quality-report/` — read at `git diff --stat 1547a67d f77c0834`
 - HYPOTHESIS: each finding still reproduces at the head the plan starts from — confirm/refute at the first file and symbol each finding names in its Deliverables line (verify-at-outline)
-- HYPOTHESIS: the recommendation recorded for each finding is the right fix — confirm/refute at `doc/quality-report/findings.adoc` § `QR-NNN` Recommendation against the implementing source (verify-at-outline)
+- HYPOTHESIS: the recommendation recorded for each finding is the right fix — confirm/refute at `.plan/orchestrator/quality-report-2026-12/archive/quality-report/findings.adoc` § `QR-NNN` Recommendation against the implementing source (verify-at-outline)
 
 ## Expected Surface
 

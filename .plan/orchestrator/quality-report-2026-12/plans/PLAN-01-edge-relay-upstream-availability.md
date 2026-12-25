@@ -6,7 +6,7 @@ workstream: WS-01
 > Staged plan spec — one shippable unit of work, implemented through `/land-spec` (runbook lane).
 > This spec is SELF-SUFFICIENT: the emitted command is a one-line pointer and carries no brief.
 > The full text, proof and recommendation of every finding named below is in
-> `doc/quality-report/findings.adoc` under the heading `=== QR-NNN` (on `main` since `f77c0834`).
+> `.plan/orchestrator/quality-report-2026-12/archive/quality-report/findings.adoc` under the heading `=== QR-NNN` (the review reports, archived in this epic).
 > See `persona-plan-orchestrator/standards/orchestration-model.md` for the tier and hand-off contract.
 
 ## Objective
@@ -95,10 +95,10 @@ Findings carried: 34 (8 HIGH, 8 MEDIUM, 14 LOW, 4 INFO). This is a deliberately 
 - OBSERVED: QR-018 — Every WebSocket session leaks one slot of quarkus.http.limits.max-connections; after 4096 sessions the gateway refuses every new connection until restart — confirmed by the adversarial verification of the review at `1547a67d`; read at `api-sheriff/src/main/resources/application.properties` § `QR-018`
 - OBSERVED: QR-019 — Releasing an upstream exchange closes the pooled HTTP/1.1 connection by reference, even when the exchange has fully completed and the connection is back in the pool serving another caller — confirmed by the adversarial verification of the review at `1547a67d`; read at `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/upstream/DispatchStage.java` § `QR-019`
 - OBSERVED: QR-020 — Every upstream gets at most five concurrent HTTP/1.1 connections (an undocumented, unconfigurable Vert.x default); five slow readers take the upstream away from everyone and open its breaker — confirmed by the adversarial verification of the review at `1547a67d`; read at `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/upstream/EgressClients.java` § `QR-020`
-- OBSERVED: all 34 findings listed under Deliverables carry a verification verdict (confirmed, corrected, known or unsettled, flagged per item where not confirmed) recorded at `1547a67d` — read at `doc/quality-report/findings.adoc` § `QR-NNN` and `doc/quality-report/method-and-coverage.adoc`
-- OBSERVED: `f77c0834` differs from `1547a67d` only by the files under `doc/quality-report/` — read at `doc/quality-report/` § `git diff --stat 1547a67d f77c0834` (eight files, all under that directory)
+- OBSERVED: all 34 findings listed under Deliverables carry a verification verdict (confirmed, corrected, known or unsettled, flagged per item where not confirmed) recorded at `1547a67d` — read at `.plan/orchestrator/quality-report-2026-12/archive/quality-report/findings.adoc` § `QR-NNN` and `.plan/orchestrator/quality-report-2026-12/archive/quality-report/method-and-coverage.adoc`
+- OBSERVED: `f77c0834` differs from `1547a67d` only by the eight report files, which have since been moved into this epic's `archive/quality-report/` — read at `git diff --stat 1547a67d f77c0834`
 - HYPOTHESIS: each finding still reproduces at the head the plan starts from — confirm/refute at the first file and symbol each finding names in its Deliverables line (verify-at-outline)
-- HYPOTHESIS: the recommendation recorded for each finding is the right fix — confirm/refute at `doc/quality-report/findings.adoc` § `QR-NNN` Recommendation against the implementing source (verify-at-outline)
+- HYPOTHESIS: the recommendation recorded for each finding is the right fix — confirm/refute at `.plan/orchestrator/quality-report-2026-12/archive/quality-report/findings.adoc` § `QR-NNN` Recommendation against the implementing source (verify-at-outline)
 
 ## Expected Surface
 

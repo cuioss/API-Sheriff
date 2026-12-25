@@ -1,0 +1,94 @@
+= Verified as Claimed
+:toc: left
+:toclevels: 2
+:toc-title: Contents
+:sectnums:
+:source-highlighter: highlight.js
+
+A review that lists only defects misleads by omission: it leaves the reader unable to tell a control that
+was checked and found sound from one that was never looked at. This document records the security-relevant
+guarantees that were *actively verified and found true*. It is the counterweight to
+link:findings.adoc[Findings] and link:security-review.adoc[Security review]: the gateway's core is sound,
+and the defects are concentrated at the edges and in configuration, not in the central design. Each item
+names how it was checked and, honestly, any finding that is its exception.
+
+== The core design holds
+
+* *Deny-by-default routing.* A request matching no route reaches no upstream, and a matched route always
+  writes out an authentication posture. Verified by reading the route table builder and by the gateway's
+  behaviour (an unmatched path is refused, not forwarded).
+* *Immutable, validate-once configuration.* Configuration is read once at boot, validated as a whole,
+  frozen into value objects, and never mutated at runtime; there is no runtime mutation API and no rule
+  language. The management port carries *no* mutation capability (its weakness is disclosure, NEW-A-01,
+  not control).
+* *Canonicalising path guard.* The guard decodes and rejects the traversal and separator classes it
+  targets -- `%2f`, `%5c`, and a raw `;` are refused (`CanonicalPathGuardTest`, 8/8, run against the
+  exact-commit classes). _Exception:_ `%3B` slips through this guard (QR-003), and the guard's decoded
+  output is not re-encoded for the upstream (QR-011/QR-017); those are in Findings.
+
+== Boot fails closed
+
+Verified directly against the assembled gateway and by tracing the config pipeline:
+
+* A *plaintext (`http://`) JWKS URL is refused* at boot (observed: the gateway refused to build a cleartext
+  JWKS handler and exited non-zero).
+* A *missing JWKS file is refused* at boot (observed).
+* *`token_validation` is mandatory* -- its absence throws `CONFIG_INVALID` and aborts boot (QR-061 is the
+  *documentation* gap that the minimal examples omit it, not a failure of the control itself).
+* An *unset required environment variable* (`${NAME}`) fails closed with `MissingVariableException`.
+  _Exception:_ a *set-but-empty* variable does not (NEW-B-01) -- that is the one hole in an otherwise
+  fail-closed resolver.
+* *Out-of-range limits* (e.g. `max_header_count: 0`) are refused -- late, at edge assembly, but closed
+  (QR-064 is that the message names no file/key, not that it fails open).
+* An *incomplete `oidc` block* leaves `require:session` routes denying at request time rather than serving
+  insecurely.
+
+== Token validation is sound where it is implemented
+
+* Signature and algorithm validation are handled by token-sheriff: `alg:none`, an `RS256 -> HS256`
+  confusion, a `kid` outside the JWKS, and a *wrong issuer* are all rejected (wrong-issuer control observed
+  on the gateway). _Exceptions:_ the gateway never sets an expected token *type* and disables *audience*
+  validation when none is configured (QR-023/QR-040) -- so the signature is trusted but the type and
+  audience are not, which is CHAIN-5 in the security review.
+* An *expired or aged token is never relayed* -- full validation throws and the request is denied. The
+  gateway over-applies this (QR-014/QR-016 turn it into a 500 / a refresh that can never run), but it does
+  not fail *open*.
+
+== Egress and SSRF defences are implemented
+
+* *Upstream TLS verification is on by default* -- `verifyHost` enabled against the JVM default trust store
+  (traced in `EgressClients` / `EgressTlsConfig.defaults`). _Caveat:_ the `<default>` Quarkus TLS bucket is
+  audited as an outbound trust lever but no egress leg reads it (QR-024); the *actual* verification is on,
+  the documented lever is the no-op.
+* *The JWKS egress allowlist (threat model GW-05) is implemented*: the JWKS client refuses a URL resolving
+  to loopback, link-local, site-local, any-local, multicast or unique-local addresses except for
+  explicitly exempted hosts, and a `jwks.url` without a host is refused at boot (schema + client trace;
+  consistent with the gateway refusing a loopback JWKS during this review).
+
+== Headers and logs do not leak the obvious things
+
+* *Classic forwarded/provenance headers are stripped.* The client's `X-Forwarded-*`, `X-Real-IP`, vendor
+  client-IP aliases and their underscore twins are withheld from the upstream (`REQUEST_STRIP` +
+  `PROVENANCE_OVERRIDE` + separator folding, traced). _Exception:_ five *identity / method-override*
+  headers are not in any strip set (QR-065) -- the one gap, and half of CHAIN-1.
+* *Access logs do not leak the query string or allow log injection.* The fixed access-log pattern's `%R`
+  resolves to the request path truncated at `?`, with no URL-decoding -- so no query string and no
+  CRLF-injection vector reaches the log (verified by Quarkus/Vert.x library trace). This was chased as a
+  candidate new finding and came back hardened.
+
+== Engineering hygiene
+
+* *Tests are real, not mocked.* No Mockito, PowerMock or Hamcrest anywhere; no `@Disabled`; not one of
+  5,924 test methods is assertion-free; mutation testing kills 92% of seeded faults in rule building. (The
+  specific thin spots are in link:test-quality.adoc[Test quality].)
+* *The project's own gates are green* at this commit: CI (build, integration, E2E, Scorecard) passes and
+  the SonarCloud quality gate passes with 0 bugs, 0 vulnerabilities and 0 security hotspots at 95.9%
+  coverage. The findings in this review are things those gates are not shaped to catch (dead config keys,
+  decoded-path runtime behaviour, threat-model drift), not regressions they missed.
+
+== How to read this alongside the findings
+
+The pattern across both documents is consistent: *the gateway fails closed on the paths its authors
+tested, and fails open on a specific, enumerable set of edge, configuration and failure paths they did
+not.* Nothing here contradicts a finding; each exception is named and linked. Taken together they say the
+design is trustworthy and the work remaining is to close the enumerated gaps -- not to rebuild the core.

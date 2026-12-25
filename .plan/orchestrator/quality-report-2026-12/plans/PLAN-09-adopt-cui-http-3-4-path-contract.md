@@ -6,7 +6,7 @@ workstream: WS-01
 > Staged plan spec — one shippable unit of work, implemented through `/land-spec` (runbook lane).
 > This spec is SELF-SUFFICIENT: the emitted command is a one-line pointer and carries no brief.
 > The full text, proof and recommendation of every finding named below is in
-> `doc/quality-report/findings.adoc` under the heading `=== QR-NNN` (on `main` since `f77c0834`).
+> `.plan/orchestrator/quality-report-2026-12/archive/quality-report/findings.adoc` under the heading `=== QR-NNN` (the review reports, archived in this epic).
 > See `persona-plan-orchestrator/standards/orchestration-model.md` for the tier and hand-off contract.
 
 ## Objective
@@ -65,10 +65,10 @@ Findings carried: 11 (4 HIGH, 3 MEDIUM, 4 LOW). This is a deliberately large pla
 - OBSERVED: QR-011 — The gateway forwards the percent-decoded canonical path to the upstream without re-encoding, so %25/non-ASCII/%7C reach the upstream changed and an encoded space makes the request hang and ties up the upstream connection — confirmed by the adversarial verification of the review at `1547a67d`; read at `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/upstream/DispatchStage.java` § `QR-011`
 - OBSERVED: QR-012 — A WebSocket relay dials the upstream with the decoded canonical path; when that path is not a valid URI the Vert.x connect future never completes, leaking the admission permit and the established upstream socket — confirmed by the adversarial verification of the review at `1547a67d`; read at `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/terminal/TerminalDispatch.java` § `QR-012`
 - OBSERVED: QR-017 — A request path with a percent-encoded space (%20) poisons a pooled upstream HTTP/1.1 connection; five such requests take the whole upstream offline for about a minute — confirmed by the adversarial verification of the review at `1547a67d`; read at `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/upstream/DispatchStage.java` § `QR-017`
-- OBSERVED: all 11 findings listed under Deliverables carry a verification verdict (confirmed, corrected, known or unsettled, flagged per item where not confirmed) recorded at `1547a67d` — read at `doc/quality-report/findings.adoc` § `QR-NNN` and `doc/quality-report/method-and-coverage.adoc`
-- OBSERVED: `f77c0834` differs from `1547a67d` only by the files under `doc/quality-report/` — read at `doc/quality-report/` § `git diff --stat 1547a67d f77c0834` (eight files, all under that directory)
+- OBSERVED: all 11 findings listed under Deliverables carry a verification verdict (confirmed, corrected, known or unsettled, flagged per item where not confirmed) recorded at `1547a67d` — read at `.plan/orchestrator/quality-report-2026-12/archive/quality-report/findings.adoc` § `QR-NNN` and `.plan/orchestrator/quality-report-2026-12/archive/quality-report/method-and-coverage.adoc`
+- OBSERVED: `f77c0834` differs from `1547a67d` only by the eight report files, which have since been moved into this epic's `archive/quality-report/` — read at `git diff --stat 1547a67d f77c0834`
 - HYPOTHESIS: each finding still reproduces at the head the plan starts from — confirm/refute at the first file and symbol each finding names in its Deliverables line (verify-at-outline)
-- HYPOTHESIS: the recommendation recorded for each finding is the right fix — confirm/refute at `doc/quality-report/findings.adoc` § `QR-NNN` Recommendation against the implementing source (verify-at-outline)
+- HYPOTHESIS: the recommendation recorded for each finding is the right fix — confirm/refute at `.plan/orchestrator/quality-report-2026-12/archive/quality-report/findings.adoc` § `QR-NNN` Recommendation against the implementing source (verify-at-outline)
 - HYPOTHESIS: cui-http 3.4 ships a canonical-path result that exposes the validated wire form beside the decoded form, a validate-only mode for already-decoded input, matrix-parameter rejection and header-name folding — confirm/refute at the cui-http 3.4 release notes and `cui-http-core/src/main/java/de/cuioss/http/security/pipeline/URLPathValidationPipeline.java` § `validate` (verify-at-outline)
 
 ## Expected Surface

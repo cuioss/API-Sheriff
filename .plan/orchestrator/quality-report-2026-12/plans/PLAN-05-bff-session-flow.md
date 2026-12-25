@@ -6,7 +6,7 @@ workstream: WS-03
 > Staged plan spec — one shippable unit of work, implemented through `/land-spec` (runbook lane).
 > This spec is SELF-SUFFICIENT: the emitted command is a one-line pointer and carries no brief.
 > The full text, proof and recommendation of every finding named below is in
-> `doc/quality-report/findings.adoc` under the heading `=== QR-NNN` (on `main` since `f77c0834`).
+> `.plan/orchestrator/quality-report-2026-12/archive/quality-report/findings.adoc` under the heading `=== QR-NNN` (the review reports, archived in this epic).
 > See `persona-plan-orchestrator/standards/orchestration-model.md` for the tier and hand-off contract.
 
 ## Objective
@@ -86,10 +86,10 @@ Findings carried: 28 (2 HIGH, 5 MEDIUM, 16 LOW, 5 INFO). This is a deliberately 
 
 - OBSERVED: QR-014 — User-info and the signed-in portal answer 500 once the session's stored ID token has expired, although the session is still live, because the claim seam re-validates the stored ID token (expiry included) on every read — confirmed by the adversarial verification of the review at `1547a67d`; read at `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/quarkus/BffRuntimeProducer.java` § `QR-014`
 - OBSERVED: QR-016 — A session whose access token expired more than ~60 s ago can never refresh: the near-expiry check fully validates the stored access token to read exp, the validator throws, and the session route fails until the session times out — confirmed by the adversarial verification of the review at `1547a67d`; read at `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/quarkus/BffRuntimeProducer.java` § `QR-016`
-- OBSERVED: all 28 findings listed under Deliverables carry a verification verdict (confirmed, corrected, known or unsettled, flagged per item where not confirmed) recorded at `1547a67d` — read at `doc/quality-report/findings.adoc` § `QR-NNN` and `doc/quality-report/method-and-coverage.adoc`
-- OBSERVED: `f77c0834` differs from `1547a67d` only by the files under `doc/quality-report/` — read at `doc/quality-report/` § `git diff --stat 1547a67d f77c0834` (eight files, all under that directory)
+- OBSERVED: all 28 findings listed under Deliverables carry a verification verdict (confirmed, corrected, known or unsettled, flagged per item where not confirmed) recorded at `1547a67d` — read at `.plan/orchestrator/quality-report-2026-12/archive/quality-report/findings.adoc` § `QR-NNN` and `.plan/orchestrator/quality-report-2026-12/archive/quality-report/method-and-coverage.adoc`
+- OBSERVED: `f77c0834` differs from `1547a67d` only by the eight report files, which have since been moved into this epic's `archive/quality-report/` — read at `git diff --stat 1547a67d f77c0834`
 - HYPOTHESIS: each finding still reproduces at the head the plan starts from — confirm/refute at the first file and symbol each finding names in its Deliverables line (verify-at-outline)
-- HYPOTHESIS: the recommendation recorded for each finding is the right fix — confirm/refute at `doc/quality-report/findings.adoc` § `QR-NNN` Recommendation against the implementing source (verify-at-outline)
+- HYPOTHESIS: the recommendation recorded for each finding is the right fix — confirm/refute at `.plan/orchestrator/quality-report-2026-12/archive/quality-report/findings.adoc` § `QR-NNN` Recommendation against the implementing source (verify-at-outline)
 
 ## Expected Surface
 

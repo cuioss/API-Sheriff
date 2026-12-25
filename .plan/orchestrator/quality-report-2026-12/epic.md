@@ -8,14 +8,14 @@ slug: quality-report-2026-12
 
 ## Vision
 
-The full code, test, documentation and security review at `1547a67d` (reports under `doc/quality-report/`,
-on `main` since `f77c0834`, PR #735) recorded 250 findings, none refuted by the adversarial verification:
+The full code, test, documentation and security review at `1547a67d` (reports archived in this epic under
+`archive/quality-report/`; first published under `doc/quality-report/` by PR #735, `f77c0834`) recorded 250 findings, none refuted by the adversarial verification:
 20 HIGH, 48 MEDIUM, 148 LOW, 34 INFO. This epic fixes them in API Sheriff. It is too large for one plan, so it
 is cut by code area into nine large plans, each fixing every finding of its area in one pull request through
 `/land-spec`. Done means every finding id is fixed, shown not reproducible, or handed to a named owner, and
 the threat model states only what a test proves.
 
-Source of every finding: `doc/quality-report/findings.adoc` § `QR-NNN`. Nothing is in production and the
+Source of every finding: `archive/quality-report/findings.adoc` § `QR-NNN` in this epic's tree. Nothing is in production and the
 project is pre-1.0, so breaking changes are free.
 
 ## Queue annotations
@@ -50,6 +50,10 @@ project is pre-1.0, so breaking changes are free.
 - 2026-12-25 — PLAN-09 staged as `parked`: its premise (the cui-http 3.4 API) does not exist yet.
 - 2026-12-25 — Token findings QR-022, QR-023, QR-040 go to `api-sheriff-tokensheriff-dedup` (operator: "Token
   findings: yes").
+- 2026-12-25 — The review reports live in this epic's tree under `archive/quality-report/` and are removed
+  from `doc/quality-report/` (operator: "When there is an orchestrator, the quality-report documents should
+  be moved into it (archive section)"). They are the epic's source material, not product documentation;
+  every spec cites the archived path.
 
 ## Open Defects
 
