@@ -261,7 +261,7 @@
   "credentials_config": {
     "workflow-integration-sonar": {
       "url": "https://sonarcloud.io",
-      "organization": "cuioss",
+      "organization": "cuioss-github",
       "project_key": "cuioss_API-Sheriff"
     }
   },
