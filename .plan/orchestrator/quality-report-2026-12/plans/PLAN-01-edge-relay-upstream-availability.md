@@ -132,7 +132,7 @@ Findings carried: 34 (8 HIGH, 8 MEDIUM, 14 LOW, 4 INFO). This is a deliberately 
 
 - Depends on: none
 - Overlaps with: other plans of this epic on `doc/security-threat-model.adoc` and `doc/LogMessages.adoc` (appends), and where named in the workstream charter.
-- Adjacent to: QR-022, QR-023 and QR-040 (token validation) are owned by the epic `api-sheriff-tokensheriff-dedup`, not by this epic.
+- Adjacent to: QR-022, QR-023 and QR-040 (token validation) and the fifteen session findings in code Token Sheriff 0.9.11 replaces are owned by the epic `api-sheriff-tokensheriff-dedup` (PLAN-05 there), not by this epic.
 
 ## Hand-Off Command
 

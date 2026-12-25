@@ -24,7 +24,7 @@ project is pre-1.0, so breaking changes are free.
 - PLAN-02 — 15 findings (1 HIGH, 7 MEDIUM, 6 LOW, 1 INFO), 3 deliverables.
 - PLAN-03 — 38 findings (3 HIGH, 9 MEDIUM, 23 LOW, 3 INFO), 4 deliverables.
 - PLAN-04 — 16 findings (1 HIGH, 2 MEDIUM, 10 LOW, 3 INFO), 3 deliverables.
-- PLAN-05 — 28 findings (2 HIGH, 5 MEDIUM, 16 LOW, 5 INFO), 5 deliverables.
+- PLAN-05 — 13 findings (3 MEDIUM, 6 LOW, 4 INFO), 3 deliverables. Gateway-owned session findings only; the other 15 moved to `api-sheriff-tokensheriff-dedup` PLAN-05.
 - PLAN-06 — 17 findings (1 HIGH, 5 MEDIUM, 9 LOW, 2 INFO), 4 deliverables.
 - PLAN-07 — 45 findings (3 MEDIUM, 33 LOW, 9 INFO), 4 deliverables.
 - PLAN-08 — 43 findings (3 MEDIUM, 33 LOW, 7 INFO), 5 deliverables. Prefer after PLAN-01..06.
@@ -54,6 +54,11 @@ project is pre-1.0, so breaking changes are free.
   from `doc/quality-report/` (operator: "When there is an orchestrator, the quality-report documents should
   be moved into it (archive section)"). They are the epic's source material, not product documentation;
   every spec cites the archived path.
+- 2026-12-25 — PLAN-05 re-cut against Token Sheriff's epic `client-framework-aspects` (operator): fifteen of
+  its 28 findings sit in gateway code that Token Sheriff 0.9.11 replaces (QR-014, QR-016, QR-042, QR-057,
+  QR-062, QR-082, QR-102, QR-109, QR-121, QR-159, QR-161, QR-165, QR-191, QR-192, QR-243). They moved to
+  `api-sheriff-tokensheriff-dedup` PLAN-05 as acceptance checks of the session-module adoption. This epic now
+  carries 232 findings in its own plans.
 
 ## Open Defects
 
