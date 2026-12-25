@@ -277,6 +277,9 @@ public final class WebSocketRelayStage {
         // first would otherwise reach a leg with no frame handler during the asynchronous client upgrade.
         // RelaySession.start() resumes it once every handler is installed.
         upstreamWs.pause();
+        // The upgrade replaces the HTTP connection, and with it the handler that gives the connection's
+        // slot under quarkus.http.limits.max-connections back.
+        UpgradedConnectionClose.retain(ctx.request().connection());
         ctx.request().toWebSocket()
                 .onSuccess(clientWs -> {
                     // Likewise for the client leg: its first frame may already be in flight.

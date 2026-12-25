@@ -38,10 +38,10 @@ import org.junit.jupiter.api.Test;
  * depends on — the exact wiring whose absence would let that regression pass while proving nothing.
  * <p>
  * The failure mode this test exists for is silent, and it is the reason a descriptor assertion is
- * warranted at all. {@code WebSocketProxyIT}'s exhaustion test opens ten sequential relays and
- * asserts they all succeed. Against a gateway running the shipped defaults — 2048 general permits and
- * 512 relay permits — ten relays succeed <em>whether or not</em> the relay ever returns a permit,
- * because ten never approaches either cap. So an overlay that is never mounted, a compose service
+ * warranted at all. {@code WebSocketProxyIT}'s exhaustion test opens twenty sequential relays and
+ * asserts they all succeed. Against a gateway running the shipped defaults — 2048 general permits,
+ * 512 relay permits and 4096 connections — twenty relays succeed <em>whether or not</em> the relay ever
+ * returns a permit or a connection slot, because twenty never approaches any of the caps. So an overlay that is never mounted, a compose service
  * that is never defined, or an {@code edge_hardening} block whose caps drift upward all leave a green
  * test that has stopped testing anything. No black-box assertion inside the IT itself can see that:
  * the wire looks identical either way.
@@ -75,6 +75,9 @@ class WsAdmissionActivationWiringTest {
      * lockstep with the {@code test.ws.admission.port} failsafe system property in {@code pom.xml}.
      */
     private static final String WS_ADMISSION_PORT_PREFIX = "10447:";
+
+    /** The connection cap ({@code quarkus.http.limits.max-connections}) as an environment entry. */
+    private static final String CONNECTION_CAP_VARIABLE = "QUARKUS_HTTP_LIMITS_MAX_CONNECTIONS=";
 
     /**
      * Both caps must stay below {@link WebSocketProxyIT#LOW_CAP_SEQUENTIAL_UPGRADES}, the number of
@@ -193,6 +196,30 @@ class WsAdmissionActivationWiringTest {
         List<String> mounts = ((List<?>) volumes).stream().map(String::valueOf).toList();
         assertTrue(mounts.contains(WS_ADMISSION_OVERLAY_MOUNT),
                 "the ws-admission instance must overlay ONLY gateway.yaml with the low-cap variant, was: " + mounts);
+    }
+
+    @Test
+    @DisplayName("the ws-admission instance declares a connection cap the sequential upgrades exceed")
+    void composeDeclaresAnExhaustibleConnectionCap() throws Exception {
+        // Arrange
+        @SuppressWarnings("unchecked")
+        Map<String, Object> wsAdmission = (Map<String, Object>) composeServices().get(WS_ADMISSION_SERVICE);
+        Object environment = wsAdmission.get("environment");
+        assertInstanceOf(List.class, environment, "the ws-admission instance must declare its environment as a list");
+
+        // Act
+        int connectionCap = ((List<?>) environment).stream().map(String::valueOf)
+                .filter(entry -> entry.startsWith(CONNECTION_CAP_VARIABLE))
+                .map(entry -> Integer.parseInt(entry.substring(CONNECTION_CAP_VARIABLE.length())))
+                .findFirst().orElseThrow(() -> new AssertionError("the ws-admission instance must declare "
+                + CONNECTION_CAP_VARIABLE + " — without it the shipped 4096 connections apply"));
+
+        // Assert — at or above the upgrade count a leaked connection slot is never noticed; at or below
+        // the held requests the general-budget control would be refused by the wrong cap.
+        assertTrue(connectionCap < WebSocketProxyIT.LOW_CAP_SEQUENTIAL_UPGRADES,
+                "the connection cap must stay below the sequential upgrades the regression drives, was: " + connectionCap);
+        assertTrue(connectionCap >= 2 * WebSocketProxyIT.LOW_CAP_ADMISSION_CAP,
+                "the connection cap must leave admission the shipped headroom, was: " + connectionCap);
     }
 
     @SuppressWarnings("unchecked")

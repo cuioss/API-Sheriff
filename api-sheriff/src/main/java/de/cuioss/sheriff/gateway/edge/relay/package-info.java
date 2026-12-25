@@ -28,7 +28,8 @@
  * <strong>Contents.</strong> {@link de.cuioss.sheriff.gateway.edge.relay.ResponseStage} with its
  * package-private {@code UpstreamSetCookieFilter},
  * {@link de.cuioss.sheriff.gateway.edge.relay.GrpcStatusMapper} and
- * {@link de.cuioss.sheriff.gateway.edge.relay.WebSocketRelayStage}.
+ * {@link de.cuioss.sheriff.gateway.edge.relay.WebSocketRelayStage} with its package-private
+ * {@code UpgradedConnectionClose}.
  * <p>
  * <strong>Dependencies.</strong> This package may depend on
  * {@link de.cuioss.sheriff.gateway.edge.end} and {@link de.cuioss.sheriff.gateway.edge.upstream}

@@ -823,7 +823,8 @@ services:
   # large for a test to exhaust — proving the WebSocket relay returns its permits at teardown would
   # need thousands of sequential upgrades. This instance reuses the SAME native image and overlays a
   # gateway.yaml whose edge_hardening block shrinks the caps to single digits (admission_cap 8,
-  # websocket_relay_cap 2), turning that proof into a handful of connections. It is separate because
+  # websocket_relay_cap 2), turning that proof into a handful of connections; the connection cap is
+  # shrunk to 16 below for the same proof about connection slots. It is separate because
   # an 8-request admission budget cannot serve the rest of the IT suite; published on 10447.
   api-sheriff-ws-admission:
     image: "api-sheriff:distroless"
@@ -842,6 +843,11 @@ services:
       - QUARKUS_CONFIG_LOCATIONS=/app/certificates/benchmark-idp-trust.properties
       - QUARKUS_LOG_FILE_ENABLED=true
       - LOG_FILE_PATH=/logs/quarkus-ws-admission.log
+      # A connection cap the exhaustion regression can reach as well: it opens more WebSockets one
+      # after the other than this, so an upgraded connection that keeps its slot after it closed fails
+      # the run. Twice admission_cap, the shipped ratio, so ApiSheriff-148 stays silent and the held
+      # requests of the negative control fit below it.
+      - QUARKUS_HTTP_LIMITS_MAX_CONNECTIONS=16
       # Terminate directly on the public port (no passthrough front on this instance).
       - QUARKUS_HTTP_SSL_CERTIFICATE_FILES=/app/certificates/localhost.crt
       - QUARKUS_HTTP_SSL_CERTIFICATE_KEY_FILES=/app/certificates/localhost.key
