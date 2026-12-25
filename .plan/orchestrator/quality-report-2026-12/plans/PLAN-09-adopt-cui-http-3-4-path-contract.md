@@ -1,0 +1,128 @@
+# PLAN-09: Adopt the cui-http 3.4 canonical-path contract
+
+epic: quality-report-2026-12
+workstream: WS-01
+
+> Staged plan spec — one shippable unit of work, implemented through `/land-spec` (runbook lane).
+> This spec is SELF-SUFFICIENT: the emitted command is a one-line pointer and carries no brief.
+> The full text, proof and recommendation of every finding named below is in
+> `doc/quality-report/findings.adoc` under the heading `=== QR-NNN` (on `main` since `f77c0834`).
+> See `persona-plan-orchestrator/standards/orchestration-model.md` for the tier and hand-off contract.
+
+## Objective
+
+Replace the gateway's hand-rolled path denylist and its decode-then-forward handling with the cui-http 3.4 canonical-path contract: route on the decoded form, forward the validated wire form, never validate an already-decoded value a second time, and let the library reject matrix parameters and folded header names. This closes the %3B route-authorisation escape and the percent-decoding defects on the HTTP, WebSocket and asset paths. PARKED until cui-http 3.4 is on Maven Central.
+
+Findings carried: 11 (4 HIGH, 3 MEDIUM, 4 LOW). This is a deliberately large plan (plan profile `consolidating`, operator decision 2026-12-25): many findings of one code area are fixed in one pull request.
+
+## Deliverables
+
+1. **Canonical path: route on decoded, forward the validated wire form.** Fix every finding listed here, highest severity first; each fix carries the regression test named in the Standing Constraints.
+   - QR-003 (HIGH) — An encoded %3B passes the canonical-path guard and reaches the upstream as a live ';', so a request authorised by a broader public route carries a protected path to the upstream — at api-sheriff/src/main/java/de/cuioss/sheriff/gateway/pipeline/CanonicalPathGuard.java:42-65
+   - QR-011 (HIGH) [verdict: corrected] — The gateway forwards the percent-decoded canonical path to the upstream without re-encoding, so %25/non-ASCII/%7C reach the upstream changed and an encoded space makes the request hang and ties up the upstream connection — at api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/upstream/DispatchStage.java:592-602 (upstreamRequestUri); api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/request/EdgeRequests.java:206-234; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/pipeline/BasicChecksStage.java:158
+   - QR-012 (HIGH) — A WebSocket relay dials the upstream with the decoded canonical path; when that path is not a valid URI the Vert.x connect future never completes, leaking the admission permit and the established upstream socket — at api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/terminal/TerminalDispatch.java:533-539,576; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/relay/WebSocketRelayStage.java:246-260; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/upstream/EgressClients.java:187-194; vertx-co
+   - QR-017 (HIGH) — A request path with a percent-encoded space (%20) poisons a pooled upstream HTTP/1.1 connection; five such requests take the whole upstream offline for about a minute — at api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/upstream/DispatchStage.java:592-602,896-908; edge/upstream/EgressClients.java:174; edge/request/EdgeRequests.java:228-234
+   - QR-047 (MEDIUM) [verdict: corrected] — A route whose security_filter diverges the SecurityConfiguration re-validates the already-decoded canonical path, rejecting ordinary URLs with a space, umlaut, percent or pipe — at api-sheriff/src/main/java/de/cuioss/sheriff/gateway/pipeline/ThoroughChecksStage.java:155-178 (guard at 175), 230-245 (reRunPipelines validates canonicalPath)
+   - QR-073 (LOW) [verdict: known] — The claim that a client cannot remove the header its trusted proxy appends is stated as fact in four places, but some buggy front proxies let the client do exactly that — at api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/admission/SourceKeys.java:67-68; detection/SourceKeyResolver.java:63-64; forward/ForwardedClientResolution.java:50-51; doc/configuration/routing-and-forwarding.adoc:902-903
+   - Skills: pm-dev-java:java-core, pm-dev-java:java-quarkus, pm-dev-java:java-security, pm-dev-java-cui:cui-http
+   - Persona: security-expert
+2. **Asset confinement and portal path on the single-decode contract.** Fix every finding listed here, highest severity first; each fix carries the regression test named in the Standing Constraints.
+   - QR-052 (MEDIUM) — Assets whose names contain a space, a non-ASCII letter or a percent sign cannot be served because the path is decoded once and then validated again as if still encoded — at api-sheriff/src/main/java/de/cuioss/sheriff/gateway/asset/PathConfinement.java:94-117; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/terminal/TerminalDispatch.java:293-300
+   - QR-188 (LOW) — portal.path accepts spellings (a matrix ';' or a non-separator %XX) that no request can reach — at api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/validation/rule/PortalRules.java:41-46; api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/validation/rule/ReservedPathRules.java
+   - Skills: pm-dev-java:java-core, pm-dev-java:java-quarkus, pm-dev-java:java-security, pm-dev-java-cui:cui-http
+   - Persona: implementer
+3. **Header-name folding, header-value pattern check and forwarded-header statements.** Fix every finding listed here, highest severity first; each fix carries the regression test named in the Standing Constraints.
+   - QR-035 (MEDIUM) — A client can smuggle an underscore spelling of an operator's set_headers name to the upstream — at api-sheriff/src/main/java/de/cuioss/sheriff/gateway/forward/ForwardPolicyStage.java:338-348
+   - QR-130 (LOW) — ADR-0003 presents stripping an unmanaged forwarded-header family as a gateway capability in one place and calls it unimplemented and unsupported in others — at doc/adr/0003-...adoc:36 against :88-90,132,165
+   - QR-194 (LOW) — The architecture page says header values pass a pattern check; the library runs only length and character checks on headers — at doc/technical_aspects.adoc:86-87; cui-http 3.2 HTTPHeaderValidationPipeline.createStages (lines 134-152)
+   - Skills: pm-dev-java:java-core, pm-dev-java:java-quarkus, pm-dev-java:java-security, pm-dev-java-cui:cui-http, pm-documents:ref-asciidoc, pm-documents:ref-documentation
+   - Persona: security-expert
+
+**Done when:**
+
+- For every HIGH and MEDIUM finding listed, a regression test fails at `f77c0834` and passes at the head; it has a positive and a negative case.
+- For every LOW and INFO finding listed, the named behaviour or statement is corrected, with a test where the finding is about behaviour.
+- A finding that does not reproduce at the head is reported in the landing message with the file and line that shows it, and is not silently dropped.
+- `verify -Ppre-commit` and `verify` are green through the executor, and the tree carries no unattributed gate churn.
+- The pull request's open Sonar read at the head lists zero new-code issues and zero hotspots left to review, with the rules left open named. A failed read is recorded as `unknown`, never as `0`.
+- The landing message lists every finding id of this spec with one of: fixed (commit), not reproducible (evidence), deferred (reason and owner).
+
+## Standing Constraints
+
+- Pre-1.0 rules of `CLAUDE.md` apply: no deprecation, no backward compatibility, remove instead of keeping.
+- Fail closed: where a fix must choose between refusing at boot or request time and continuing in a wider posture, it refuses.
+- No new dependency and no dependency version change without the operator's explicit approval.
+- Build through the executor only (`plan-marshall:build-maven:maven run`).
+- Tests: JUnit 5, AAA, CUI generators (`@GeneratorsSource` preferred), no Mockito, PowerMock or Hamcrest; every behavioural fix has a positive and a negative test.
+- New INFO/WARN/ERROR log lines use `LogRecord` and are documented in `doc/LogMessages.adoc`; no secret or token value is logged.
+- A change of behaviour updates the page that states it in the same pull request, including the matching entry of `doc/security-threat-model.adoc`.
+- The pull request stays under 150 changed files. If the work would exceed that, finish the highest severities, stop, and report the remaining finding ids as deferred in the landing message.
+- Sonar: an open finding is fixed in a pushed commit, or dismissed only on the operator's selection, recorded as `operator-selected: {issue-key}: {reason}` and transmitted through `plan-marshall:workflow-integration-sonar:sonar_rest transition`. An `undecidable` read blocks the merge.
+
+## Claim Labels
+
+- OBSERVED: QR-003 — An encoded %3B passes the canonical-path guard and reaches the upstream as a live ';', so a request authorised by a broader public route carries a protected path to the upstream — confirmed by the adversarial verification of the review at `1547a67d`; read at `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/pipeline/CanonicalPathGuard.java` § `QR-003`
+- OBSERVED: QR-011 — The gateway forwards the percent-decoded canonical path to the upstream without re-encoding, so %25/non-ASCII/%7C reach the upstream changed and an encoded space makes the request hang and ties up the upstream connection — confirmed by the adversarial verification of the review at `1547a67d`; read at `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/upstream/DispatchStage.java` § `QR-011`
+- OBSERVED: QR-012 — A WebSocket relay dials the upstream with the decoded canonical path; when that path is not a valid URI the Vert.x connect future never completes, leaking the admission permit and the established upstream socket — confirmed by the adversarial verification of the review at `1547a67d`; read at `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/terminal/TerminalDispatch.java` § `QR-012`
+- OBSERVED: QR-017 — A request path with a percent-encoded space (%20) poisons a pooled upstream HTTP/1.1 connection; five such requests take the whole upstream offline for about a minute — confirmed by the adversarial verification of the review at `1547a67d`; read at `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/upstream/DispatchStage.java` § `QR-017`
+- OBSERVED: all 11 findings listed under Deliverables carry a verification verdict (confirmed, corrected, known or unsettled, flagged per item where not confirmed) recorded at `1547a67d` — read at `doc/quality-report/findings.adoc` § `QR-NNN` and `doc/quality-report/method-and-coverage.adoc`
+- OBSERVED: `f77c0834` differs from `1547a67d` only by the files under `doc/quality-report/` — read at `doc/quality-report/` § `git diff --stat 1547a67d f77c0834` (eight files, all under that directory)
+- HYPOTHESIS: each finding still reproduces at the head the plan starts from — confirm/refute at the first file and symbol each finding names in its Deliverables line (verify-at-outline)
+- HYPOTHESIS: the recommendation recorded for each finding is the right fix — confirm/refute at `doc/quality-report/findings.adoc` § `QR-NNN` Recommendation against the implementing source (verify-at-outline)
+- HYPOTHESIS: cui-http 3.4 ships a canonical-path result that exposes the validated wire form beside the decoded form, a validate-only mode for already-decoded input, matrix-parameter rejection and header-name folding — confirm/refute at the cui-http 3.4 release notes and `cui-http-core/src/main/java/de/cuioss/http/security/pipeline/URLPathValidationPipeline.java` § `validate` (verify-at-outline)
+
+## Expected Surface
+
+- OBSERVED: `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/asset/PathConfinement.java`
+- OBSERVED: `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/validation/rule/PortalRules.java`
+- OBSERVED: `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/validation/rule/ReservedPathRules.java`
+- OBSERVED: `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/admission/SourceKeys.java`
+- OBSERVED: `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/relay/WebSocketRelayStage.java`
+- OBSERVED: `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/request/EdgeRequests.java`
+- OBSERVED: `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/terminal/TerminalDispatch.java`
+- OBSERVED: `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/upstream/DispatchStage.java`
+- OBSERVED: `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/upstream/EgressClients.java`
+- OBSERVED: `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/forward/ForwardPolicyStage.java`
+- OBSERVED: `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/pipeline/BasicChecksStage.java`
+- OBSERVED: `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/pipeline/CanonicalPathGuard.java`
+- OBSERVED: `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/pipeline/ThoroughChecksStage.java`
+- OBSERVED: `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/asset/PathConfinementTest.java`
+- OBSERVED: `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/config/validation/rule/PortalRulesTest.java`
+- OBSERVED: `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/config/validation/rule/ReservedPathRulesTest.java`
+- OBSERVED: `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/edge/admission/SourceKeysTest.java`
+- OBSERVED: `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/edge/relay/WebSocketRelayStageTest.java`
+- OBSERVED: `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/edge/terminal/`
+- OBSERVED: `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/edge/upstream/DispatchStageTest.java`
+- OBSERVED: `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/edge/upstream/EgressClientsTest.java`
+- OBSERVED: `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/forward/ForwardPolicyStageTest.java`
+- OBSERVED: `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/pipeline/BasicChecksStageTest.java`
+- OBSERVED: `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/pipeline/CanonicalPathGuardTest.java`
+- OBSERVED: `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/pipeline/ThoroughChecksStageTest.java`
+- OBSERVED: `doc/configuration/routing-and-forwarding.adoc`
+- OBSERVED: `doc/technical_aspects.adoc`
+- HYPOTHESIS: `doc/LogMessages.adoc` [append]
+- HYPOTHESIS: `doc/security-threat-model.adoc` [append]
+- OBSERVED: `pom.xml`
+- OBSERVED: `api-sheriff/pom.xml`
+
+## Dependencies and Sequencing
+
+- Depends on: none
+- External dependency: cui-http 3.4 on Maven Central, delivered by the cui-http epic `cui-http-3-4-gateway-contract` (PLAN-01 and PLAN-02 there, then the 3.4 release). This row stays `parked` until then; the version change it needs is a dependency change the operator approves.
+- Overlaps with: PLAN-01 and PLAN-02 on the dispatch and asset files; run after both have landed.
+- Adjacent to: QR-022, QR-023 and QR-040 (token validation) are owned by the epic `api-sheriff-tokensheriff-dedup`, not by this epic.
+
+## Hand-Off Command
+
+```text
+/land-spec .plan/orchestrator/quality-report-2026-12/plans/PLAN-09-adopt-cui-http-3-4-path-contract.md
+```
+
+Append `effort=<level>` to name the effort. The queue row's lane is `runbook`.
+
+## Write-Boundary
+
+The plan implementing this spec touches only its own repository source and tests. It creates and edits
+NO file under `.plan/orchestrator/` other than its own `inbox/{sender}-{seq}` message. The orchestrator
+owns every other ledger write. The plan reports its outcome through its PR and its inbox message. See
+`persona-plan-orchestrator/standards/orchestration-model.md` § Ledger Write-Boundary.

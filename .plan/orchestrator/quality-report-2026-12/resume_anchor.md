@@ -1,0 +1,1 @@
+Decomposed 2026-12-25: 9 large plans staged for /land-spec (lane runbook), PLAN-01..08 staged, PLAN-09 parked until cui-http 3.4 is on Maven Central. NEXT: /plan-orchestrator next slug=quality-report-2026-12 (suggested first pair: PLAN-01 + PLAN-03). On cui-http 3.4 release: re-ground PLAN-09 (cleanup), then queue --transition PLAN-09 --status staged.

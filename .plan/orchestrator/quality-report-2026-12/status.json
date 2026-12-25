@@ -1,0 +1,37 @@
+{
+  "kind": "orchestrator",
+  "title": "Fix the findings of the 2026-12 quality report",
+  "phase": "orchestrating",
+  "workstreams": [
+    {
+      "id": "WS-01",
+      "slug": "request-data-path",
+      "status": "active"
+    },
+    {
+      "id": "WS-02",
+      "slug": "configuration",
+      "status": "active"
+    },
+    {
+      "id": "WS-03",
+      "slug": "identity-tls-session",
+      "status": "active"
+    },
+    {
+      "id": "WS-04",
+      "slug": "operations",
+      "status": "active"
+    },
+    {
+      "id": "WS-05",
+      "slug": "verification-and-documentation",
+      "status": "active"
+    }
+  ],
+  "metadata": {
+    "parallelization_scope": "2",
+    "plan_profile": "consolidating"
+  },
+  "created": "2026-12-25T10:38:05Z"
+}
