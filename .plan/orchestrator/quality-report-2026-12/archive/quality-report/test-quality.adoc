@@ -1,0 +1,115 @@
+= Test Quality
+:toc: left
+:toclevels: 2
+:toc-title: Contents
+:sectnums:
+:source-highlighter: highlight.js
+
+The brief asks three pointed questions about the tests: are they real content tests or just coverage;
+are generators used everywhere and correctly; and is there a positive *and* a negative test for each
+behaviour. This document answers them with evidence, then lists where the suite is genuinely thin. The
+per-finding detail is in link:findings.adoc[Findings] (the `QR-nnn` ids below).
+
+== Short answer
+
+The suite is, for the most part, *real*. Across 5,924 test methods not one is assertion-free, there is no
+Mockito / PowerMock / Hamcrest anywhere, nothing is `@Disabled`, and mutation testing kills most seeded
+faults in the security-critical packages (92% in rule building). The AAA structure and the
+positive/negative pairing the standards ask for are followed widely.
+
+The weakness is specific and it is the one that matters most for a security gateway: *a declared control
+is sometimes asserted by no test that would fail if the control were removed.* That is exactly the
+condition the project's own rule warns about -- "a configuration key that parses is not a configuration
+key that acts". It is how three HIGH findings (QR-002, QR-004, QR-005) survived a green, 95.9%-coverage
+suite. Coverage proves a line ran; it does not prove an assertion depended on it.
+
+== Are the tests real, or just coverage?
+
+Mostly real. The evidence for "real":
+
+* *Assertions are present.* A call-graph scan (depth 4) of all 5,924 test methods found none without an
+  assertion. 63 methods assert only `assertDoesNotThrow` / `assertNotNull`; nearly every one is the
+  accept-path twin of a matching test that asserts a rejection -- i.e. deliberate positive/negative
+  pairing, not a coverage filler.
+* *Mutation testing* (PIT 1.31.1, each package's own unit tests, equivalents not pruned) kills the large
+  majority of seeded faults in the security packages: rule building 92.2%, CSRF/pending 89.5%,
+  routing/forwarding 86.4%, pipeline 84.5%, logout 84.4%, detection 82.7%, cookie/session 82.1%, TLS
+  parsing 81.8%. A kill means a test actually depends on the mutated logic.
+
+The evidence for "sometimes only coverage" -- the part to act on:
+
+* *Declared limits with no load-bearing assertion.* The per-route `security_filter` limits
+  `max_header_count`, `max_query_params` and `allowed_content_types` parse, bind, and are covered by
+  tests that assert the request is *accepted* -- but nothing asserts the limit *rejects*, because at
+  runtime nothing enforces them (QR-002). Delete the keys and no test goes red. `allowed_content_types`
+  is enforced nowhere at all (fail-open). This is the single most important test-quality finding because
+  the green suite actively hid a dead control.
+* *Assertions pinned to the wrong side of a boundary.* Count limits are tested only at `limit + 1`, never
+  at `limit` and `limit - 1`, so an off-by-one in the comparison would pass (QR-104); the mutation run
+  confirms it -- `BasicChecksStage:164/169` boundary mutants survive. The GW-03 "protected headers" test
+  asserts two of the nine header names the entry's own example lists (QR-059).
+* *Concurrency asserted single-threaded.* The one-refresh-per-window guard uses a compare-and-set but is
+  tested on a single thread, so the CAS could be a plain set and the test would pass (QR-105).
+* *Behaviours covered only indirectly.* WebSocket back-pressure and binary-frame relay can be broken
+  without any test failing (QR-060, QR-122, QR-123); the drain-on-shutdown ordering had no test that
+  observed an in-flight request being cut (QR-050, now reproduced on the assembled gateway).
+
+== Are generators used everywhere, and correctly?
+
+Partly. The CUI generator library is used *well where it is used* -- 104 of 291 api-sheriff test files
+use it -- but its reach is uneven and the preferred form is rare:
+
+* *`@GeneratorsSource` is under-used.* The standards name it the preferred parameterised source, yet
+  api-sheriff has 31 uses against 375 `@ValueSource`, 136 `@MethodSource`, 129 `@EnumSource` and 49
+  `@CsvSource`. In the pipeline, auth and TLS test packages, 0 of 45 `@ParameterizedTest` methods draw
+  from `@GeneratorsSource` (QR-106) -- the adversarial-input surface that would benefit most from
+  generated boundary and attack values is driven by hand-picked literals.
+* *Integration-tests use no generators at all* -- 0 of 123 files -- and benchmarks 1 of 3. For the
+  integration suite that is partly expected (fixed-scenario IT), but the attack-shaped IT cases
+  (path/header adversarial inputs) would be stronger generated.
+
+Correctness of use where present: good. No misuse of fixed seeds defeating the generator was found; the
+generator-backed value-object and boundary tests in the core packages are sound.
+
+== Positive and negative tests?
+
+Generally yes, and this is a visible strength: the 63 accept-only assertions pair with refusing tests,
+and the rule/validation suites test both the allowed and the refused shape of a rule. The gaps are
+asymmetric coverage, not a missing discipline:
+
+* A refusal is tested but the matching *accept* at the boundary is not, or vice-versa (QR-104 tests only
+  `limit + 1`).
+* A negative case that the threat model claims is covered is not written at all: there is no test that
+  sends an *expired* or *HMAC-confused* bearer token to a bearer route (QR-058); the nearest test uses a
+  future-dated, valid token. The control is sound in code, but the assertion that would catch a
+  regression is missing, and the threat model marks it COVERED.
+
+== Mutation survivors worth a test
+
+Most survivors are equivalent mutants (log calls, redundant guards, key-wiping writes) and need no
+action. These survivors point at a *real* unpinned behaviour and are worth a targeted test:
+
+[cols="2,3",frame=ends,grid=rows]
+|===
+| Location | What is unpinned
+
+| `CookieSessionBinding.derivedIdentity:512-514` | The salt, login time and subject can be removed from the derived identity without a test failing.
+| `CookieKeyMaterial:169/197/215` | The domain-separation labels can be removed -- key separation is not asserted.
+| `SealedSessionCookieCodec:568` | The inflate bound (decompression-bomb guard) is not pinned.
+| `BasicChecksStage:164/169` | Count limits are not asserted at the exact boundary (see QR-104).
+| `ForwardPolicyStage.asciiHexDigit:851-858` | The hex-letter branch of percent-decoding is never exercised.
+| `InMemorySessionStore:209/218/229` | Store eviction / bound behaviour partly unpinned.
+| `TcpPeerGate.Cidr:128/159` | CIDR match boundaries not pinned.
+| `ClientHelloSniParser` (many: `:205/243/251/279/297/327/366/377`) | The TLS SNI parser's length and bounds checks are not pinned at their exact boundaries. It fails closed (a bounds slip yields "not SNI"), so this is coverage depth, not a known bypass -- but it is a parser of attacker bytes and deserves boundary tests.
+| `EdgeRules.coversEntireSpace:228..240` | The `0.0.0.0/0` whole-address-space trusted-proxy refusal (ADR-0044) is not boundary-pinned.
+| `PortalRules` / `TerminalActionRules` (encoded-separator, backslash, external-location refusals) | Overlapping guards each individually removable -- one guard's removal is masked by another, so neither is independently pinned.
+|===
+
+== Integration-test suite notes
+
+The integration suite is substantial (123 files, 29 referencing the shared container fixtures) and the IT
+build is green. The test-quality findings there are about *signal*, not coverage: a benchmark score of
+`0` passes as healthy for `requests_per_second` and `error_rate` because the aggregator cannot tell
+"zero measured" from "healthy" (QR-077); an unauthenticated baseline is not isolated to one protocol
+(QR-075); and a readiness/boot-ordering assumption in the run-integration-tests guidance is the opposite
+of what `GatewayReadinessCheck` actually does (QR-196). See link:findings.adoc[Findings] for each.
