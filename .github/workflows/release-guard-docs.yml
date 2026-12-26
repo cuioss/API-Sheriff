@@ -2,21 +2,21 @@
 # version-changed guard is the release decision" says about the central guard tied to the guard the
 # release actually runs.
 #
-# WHAT IT CHECKS. That section describes the guard at a pin, and the guard lives in
-# cuioss/cuioss-organization, not here. Three of the values it states can only be read there:
-#   * the nested action pin — the `guard` job of reusable-maven-release.yml, AT the SHA the `release`
-#     job of release.yml pins, runs .github/actions/release-guard at a SHA; every short SHA the doc
-#     cites for that action must be a prefix of it;
-#   * the two reason lines the doc quotes — read out of release-guard.py AT the action SHA: its print
+# WHAT IT CHECKS. The guard lives in cuioss/cuioss-organization, not here. It is found the way the
+# release finds it: the `release` job of release.yml pins reusable-maven-release.yml at a SHA, and the
+# `guard` job of that workflow, AT that SHA, pins .github/actions/release-guard. Three things the
+# section states are compared with release-guard.py AT the action SHA:
+#   * the two reason lines the doc quotes — read out of the script: its print
 #     f-string, the verdict a refusal assigns and one reason f-string per refusal, each bounded by
 #     its own quotes; rendered together, with <version> for each placeholder, each line must occur in
 #     that section verbatim, as the whole of a backtick-quoted span;
+#   * the check order — the doc quotes the two lines in the order decide() checks the conditions;
 #   * the refusal set — every refusal decide() can return must be one of those two, or one the
 #     `release` job's own `if:` keeps out (named in UNREACHED_REFUSALS with the top-level clause of
 #     that condition that does so).
 # Both refs must be full commit SHAs, ending at the line end or a comment.
-# The fourth value, the reusable-workflow pin itself, is checked offline by
-# ReleaseGuardPinDocsContractTest in api-sheriff, which runs in every Maven build.
+# The doc cites neither pin, so a new cuioss-organization version whose guard still behaves as
+# described passes without an edit of the doc.
 #
 # WHY A WORKFLOW AND NOT A TEST. The Maven build is offline by design; fetching another repository's
 # sources at a pin is a network call it must not make. This job makes exactly two read-only fetches
@@ -44,7 +44,7 @@ permissions:
 
 jobs:
   check-guard-docs:
-    name: Guard pins and reason lines cited in release-process.adoc
+    name: Guard behaviour described in release-process.adoc
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -63,7 +63,7 @@ jobs:
 
       # Every finding is reported as an ::error:: annotation before the step fails, so one run names
       # every drifted value rather than only the first.
-      - name: Check the cited guard pins and reason lines against cuioss-organization
+      - name: Check the described guard behaviour against cuioss-organization
         shell: python
         run: |
           import re
@@ -110,7 +110,7 @@ jobs:
           # whose lines are indented deeper -- so a step condition, an env value or a comment holding the
           # same text does not count.
           JOB_IF = re.compile(r"(?m)^    if:[ \t]*(?:[>|][-+]?[ \t]*\n((?:      .*(?:\n|$))+)|(\S.*)$)")
-          # The section the quoted lines and the action pin must appear in -- from its anchor up to the
+          # The section the quoted lines must appear in -- from its anchor up to the
           # next heading (with that heading's own anchor, if it has one).
           SECTION_ANCHOR = "[#guard-refusal-predicates]"
           NEXT_HEADING = re.compile(r"(?m)^(?:\[#[^\]\n]+\]\n)?==+ ")
@@ -200,19 +200,6 @@ jobs:
           ) if reusable else None
 
           if action_sha:
-              cited = re.findall(r"cuioss/cuioss-organization/\.github/actions/release-guard@([0-9a-f]{7,40})\b", doc)
-              if not re.search(r"cuioss/cuioss-organization/\.github/actions/release-guard@[0-9a-f]{7,40}\b", section):
-                  finding(f"{SECTION} cites no cuioss/cuioss-organization/.github/actions/release-guard@<sha> pin")
-              cited += re.findall(r"`release-guard\.py` at `([0-9a-f]{7,40})`", doc)
-              cited += re.findall(r"the current pin `([0-9a-f]{7,40})`", doc)
-              for sha in cited:
-                  if not action_sha.startswith(sha):
-                      finding(
-                          f"{DOC} cites the release-guard action at {sha}, but reusable-maven-release.yml@{workflow_sha}"
-                          f" runs it at {action_sha}. Re-check {SECTION} against release-guard.py at the new pin"
-                          " before updating the cited SHA."
-                      )
-
               guard_script = fetch(action_sha, GUARD_SCRIPT)
               if guard_script is not None:
                   log_line = LOG_LINE.search(guard_script)
@@ -223,6 +210,7 @@ jobs:
                           " be rendered from it. Re-read the script and correct the quoted lines."
                       )
                   checked_refusals = set()
+                  quoted_at = {}
                   for label, template in REASON_TEMPLATES:
                       reason = template.search(guard_script)
                       if reason is None:
@@ -236,7 +224,9 @@ jobs:
                           continue
                       line = rendered_line(log_line.group(2), log_line.group(1), reason.group(1))
                       # Bounded by the backticks the doc quotes it in, so text added inside them fails.
-                      if f"`{line}`" not in section:
+                      if f"`{line}`" in section:
+                          quoted_at[f'f"{reason.group(1)}"'] = section.index(f"`{line}`")
+                      else:
                           finding(
                               f"{SECTION} does not quote {line!r} verbatim, the line release-guard.py@{action_sha}"
                               f" logs for the {label!r} refusal. Correct the quoted line there."
@@ -248,6 +238,13 @@ jobs:
                       finding(
                           f"release-guard.py@{action_sha}: no refusal can be read out of decide(), so the refusal set"
                           f" {SECTION} describes cannot be checked. Re-read the script."
+                      )
+                  # The section says which condition is checked first, and quotes the lines in that order.
+                  positions = [quoted_at[refusal] for refusal in refusals if refusal in quoted_at]
+                  if positions != sorted(positions):
+                      finding(
+                          f"release-guard.py@{action_sha}: decide() checks the refusal conditions in another order than"
+                          f" {SECTION} describes. Correct the order there, and what the section concludes from it."
                       )
                   for refusal in refusals:
                       if refusal in checked_refusals:
@@ -265,6 +262,6 @@ jobs:
               sys.exit(1)
           print(
               f"release.yml pins reusable-maven-release.yml@{workflow_sha}, whose guard job runs"
-              f" release-guard@{action_sha}; every pin {DOC} cites matches, and both reason lines it quotes"
-              f" are the lines release-guard.py at that pin renders for a {log_line.group(1)}."
+              f" release-guard@{action_sha}; both reason lines {DOC} quotes are the lines release-guard.py at that"
+              f" pin renders for a {log_line.group(1)}, in the order it checks them."
           )
