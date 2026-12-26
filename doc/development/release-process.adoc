@@ -457,16 +457,14 @@ central guard refuses at all.
 a second answer, and the local copy is the one that drifts out of sync. Do not add a caller-local
 version comparison.
 
-*What this section says about the guard holds for two pins, and must be re-checked when either
-moves.* The `uses:` of `release.yml`'s `release` job (currently line 132) pins
-`cuioss/cuioss-organization/.github/workflows/reusable-maven-release.yml@d8e540b` (v0.51.0), and
-that workflow's `guard` job runs `cuioss/cuioss-organization/.github/actions/release-guard@27cb9fd`
-(v0.51.0). The check order and the reason lines quoted above are those of that action's
-`release-guard.py` at `27cb9fd`. A moved pin does not go unnoticed: `ReleaseGuardPinDocsContractTest`
-fails the build when the workflow pin cited here is not the one the `release` job uses, and
-link:../../.github/workflows/release-guard-docs.yml[`release-guard-docs.yml`] fetches the
-cuioss-organization sources at both pins on every pull request into `main` that touches `release.yml`
-or this document, failing when the cited action pin or a quoted reason line no longer matches them.
+*What this section says about the guard is checked against the guard the release runs.* The `release`
+job of `release.yml` pins cuioss-organization's `reusable-maven-release.yml`, whose `guard` job pins the
+`release-guard` action. On every pull request into `main` that touches `release.yml` or this document,
+link:../../.github/workflows/release-guard-docs.yml[`release-guard-docs.yml`] follows those two pins and
+reads the action's `release-guard.py`. It fails when a reason line quoted above is no longer the one the
+script logs, when the script checks the two conditions in another order, or when it can refuse a merge for a
+reason this section does not name. The pins are deliberately not repeated here: a new cuioss-organization
+version that leaves the guard alone then needs no edit of this document.
 
 *The `paths:` filter is a prefilter, never the decision.* It matches *every* edit to
 `.github/project.yml` -- `name`, `description`, `maven-build`, `sonar`, `pages`, `github-automation`,
@@ -555,9 +553,9 @@ existed. The signature is the same for either refusal.
 before "already tagged", so a guard stuck on "changed" would have passed the first check and logged
 the tag reason -- `release.current-version changed to 0.1.1, but a tag for 0.1.1 already exists` --
 instead. On that line the control proves the guard *refused*, and refused on the version check.
-The run executed the guard at the earlier action pin `b94a4a9`; `decide`'s check order and both
-reason strings are unchanged at the current pin `27cb9fd`, and the diff between the two is
-formatting only.
+The run executed the guard at the action pin `b94a4a9`. The control carries over to the guard the
+release runs today as long as `decide`'s check order and both reason strings are those described in
+<<guard-refusal-predicates>>, which `release-guard-docs.yml` checks.
 
 *The caveat, undiminished:* a guard permanently stuck on "unchanged" logs exactly the same line and
 renders exactly the same four rows. Such a guard refuses this merge for entirely the wrong reason and
