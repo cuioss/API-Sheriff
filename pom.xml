@@ -60,6 +60,8 @@
     </issueManagement>
 
     <properties>
+        <!-- OpenSSF Scorecard finds the SonarCloud analysis only by this entry in the own pom -->
+        <sonar.host.url>https://sonarcloud.io</sonar.host.url>
         <version.token-sheriff>0.9.10</version.token-sheriff>
         <version.json-schema-validator>3.0.9</version.json-schema-validator>
         <version.jackson-annotations>2.23</version.jackson-annotations>
