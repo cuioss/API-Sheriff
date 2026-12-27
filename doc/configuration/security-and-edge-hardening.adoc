@@ -61,7 +61,11 @@ Every refusal of this block raised before the trust boundary is answered as the 
 | Optional path allowlist; see *`allowed_paths`* below.
 
 | `allowed_header_names` / `blocked_header_names`
-| Optional header-name allow/block lists.
+| Optional header-name allow/block lists. A name is compared with letter case ignored and with `_`
+  read as `-`: a blocked `X-User-Id` also rejects `X_User_Id`, and an allowed `X-Request-Id` also
+  admits `X_Request_Id`. Of the link:routing-and-forwarding.adoc#_forward[`forward`] header lists,
+  `headers_deny` folds the same way, while `headers_allow` compares the exact header name, letter
+  case aside: an allowed `X-Request-Id` does not forward `X_Request_Id`.
 
 | `allowed_content_types`
 | Optional `Content-Type` allowlist for request bodies.
@@ -71,13 +75,19 @@ Every refusal of this block raised before the trust boundary is answered as the 
   the gateway-wide baseline (the run that produces the canonical path), and again post-route under the
   route's own configuration when it diverges from the baseline. Only the post-route run is switched
   off by `profile: minimal`. A percent-encoded path separator (`%2F`, `%5C`) and a `..` segment that
-  ends the path are refused under every profile.
+  ends the path are refused under every profile. A path (matrix) parameter -- a `;` in any path
+  segment, written literally or as `%3B` / `%3b` -- is refused `400` unless the *gateway-wide*
+  `security_defaults.profile` is `lenient`; no separate key admits it, and a route's own `lenient`
+  on any other gateway does not. See link:#_the_lenient_profile[What `lenient` admits in a path].
 
 | (header-value safety -- no key)
 | Under `strict` and `paranoid`, a header value carrying a percent-encoded line break (`%0D`, `%0A`)
   is refused `400`. The pre-route floor applies the *gateway-wide* profile, so a route's own
   `lenient` does not lift it. The usual legitimate carrier is a `Referer` whose URL holds the text of a
-  multi-line form field.
+  multi-line form field. Under the same two profiles a header value that *starts with* `javascript:`
+  or `vbscript:` (letter case and leading spaces and tabs ignored) is refused `400` as well. The
+  check cannot tell a script URI from free text, so `JavaScript: The Good Parts` in a title header is
+  refused too; the same text later in a value (`?next=javascript:...`, `text/javascript`) is admitted.
 |===
 
 *The framework body-size floor.* `quarkus.http.limits.max-body-size` is the floor every
@@ -152,7 +162,7 @@ identical to `strict` on every limit. All lengths are in *characters*.
 cookie carve-out below; no separate cookie name, value or count limit is applied.
 
 Non-length validators: `strict` normalizes Unicode, fails on suspicious patterns, and rejects double
-encoding, control characters and extended ASCII; `lenient` inverts each of those. Comparison is
+encoding, control characters, extended ASCII and path parameters; `lenient` inverts each of those. Comparison is
 case-insensitive under every preset. No preset permits null bytes. The extended-ASCII choice alone can
 be overridden gateway-wide -- see link:#_the_extended_ascii_override[The extended-ASCII override].
 
@@ -674,7 +684,10 @@ set has exactly four members:
 
 | `lenient`
 | The relaxed posture, backed by `SecurityConfiguration.lenient()`. Even this preset never permits
-  null bytes, and path traversal is blocked regardless of configuration.
+  null bytes, and path traversal is blocked regardless of configuration. As the gateway-wide profile
+  it is the only one that admits a `;` in a request path, which lets a request select another route
+  than the one an upstream that strips path parameters then serves: read
+  link:#_the_lenient_profile[What `lenient` admits in a path] before selecting it.
 
 | `minimal`
 | A *partial* disable of the per-route validation. It is not an off switch -- see
@@ -845,6 +858,94 @@ re-run.
 *Blast radius.* `true` admits non-ASCII header values on *every* route. Check first that upstreams do
 not compare header values byte-for-byte against ASCII allowlists, and that anything logging or
 re-emitting header values handles non-ASCII safely.
+
+[[_the_lenient_profile]]
+=== What `lenient` admits in a path
+
+`security_defaults.profile: lenient` admits a path (matrix) parameter. This section states what
+that means for route selection and authentication, because the consequence is a route-authorisation
+bypass the profile accepts.
+
+*What is admitted.* A `;` in any path segment, written literally (`/admin;x`) or percent-encoded
+(`/admin%3Bx`, `/admin%3bx`). Only the *gateway-wide* profile admits it, because the path is judged
+before a route is selected:
+
+[cols="2,3"]
+|===
+| Configuration | A request path carrying a `;`
+
+| `security_defaults.profile` is `strict` or `paranoid`, or the block is omitted
+| Refused `400` before route selection. A route declaring `profile: lenient` admits nothing.
+
+| `security_defaults.profile` is `minimal`
+| Refused `400` before route selection: a gateway-wide `minimal` takes the `strict` limits.
+
+| `security_defaults.profile` is `lenient`, the selected route resolves to `lenient` -- by
+  inheritance or by its own declaration, with or without limit keys of its own -- or to `minimal`
+| Admitted.
+
+| `security_defaults.profile` is `lenient`, the selected route resolves to `strict` or `paranoid`
+| Refused after route selection, by that route's re-check of the path. The refusal is answered as
+  the uniform `404` (see <<_uniform_not_found>>), or `400` with `uniform_not_found: false`.
+|===
+
+No key admits the `;` on its own, and none refuses it on a `lenient` gateway other than a route's
+tighter profile.
+
+*What the gateway does with it.* Nothing: it neither strips nor interprets the parameter. Route
+selection, the selected route's authentication, `allowed_paths` and the reserved paths all match the
+path as written, parameter included: `/admin;x` is not under the prefix `/admin`, `/bff/login;x` is
+not the reserved `/bff/login`, and an `allowed_paths` placeholder (`{id}`) matches a segment together
+with its parameter. The upstream receives the path with the parameter. A `%3B` arrives there as a
+live `;`, because the gateway forwards the decoded path.
+
+*The consequence.* A back end that strips path parameters before it resolves a path -- Servlet
+containers do -- serves `/admin` for `/admin;x`. The gateway matched another path, so the request
+took a broader route, and with it that route's authentication, or none:
+
+[source,yaml]
+----
+# gateway.yaml
+security_defaults:
+  profile: lenient
+
+# endpoints/app.yaml -- both routes forward to the same Servlet application
+routes:
+  - id: admin
+    match: { path_prefix: /admin }
+    auth: { require: bearer }
+  - id: site
+    match: { path_prefix: / }
+    auth: { require: none }
+----
+
+`GET /admin/users` selects `admin` and needs a token. `GET /admin;x/users` does not start with the
+segment `admin`, selects `site`, needs no token, and is forwarded as `/admin;x/users`, for which the
+application serves `/admin/users`. `lenient` accepts this bypass; `strict`, `paranoid` and `minimal`
+as the gateway-wide profile refuse the request.
+
+*Who needs it.* An upstream that reads matrix parameters (JAX-RS `@MatrixParam`, Spring
+`@MatrixVariable`), and an upstream that rewrites URLs with `;jsessionid=`. A session id carried in
+the path reaches every log and metric that records request paths.
+
+*What limits it.*
+
+* Stay on `strict` unless an upstream needs path parameters.
+* On a `lenient` gateway, declare `security_filter: { profile: strict }` on every route that does
+  not need them, the broad and the public routes first: in the example, `strict` on `site` closes
+  the bypass.
+* Let no public route enclose a protected path.
+* Have the upstream enforce its own authorisation. The gateway cannot see which path the upstream
+  resolves.
+
+*How to see it.* A refused request is counted as `MATRIX_PARAMETER_DETECTED` in
+`sheriff_security_events_total{failure_type}`. An admitted one leaves no such trace.
+
+The paths the gateway itself serves never carry a path parameter: the boot refuses one in a reserved
+OIDC path and in `portal.path` under every profile. A path a client is sent to -- a `redirect`
+location, a portal `catalog.entry`, a login return URL, a rewritten upstream `Location` -- may carry
+one only on a `lenient` gateway. Rationale and rejected alternatives:
+link:../adr/0024-Inbound_filter_modes_minimal_is_a_partial_disable_retaining_the_body_cap_and_path_allowlist_and_is_refused_on_authenticated_and_BFF_routes.adoc[ADR-0024].
 
 [[_the_minimal_mode]]
 === The `minimal` mode

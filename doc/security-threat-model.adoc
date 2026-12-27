@@ -48,10 +48,11 @@ deliberately leave to the application. Attribution below reflects a 2026-07-17 s
 of the local `cui-http` and `TokenSheriff` trees; the statements that depend on the `TokenSheriff`
 version were re-checked against the 0.9.9 source (the 0.9.8 to 0.9.9 delta was audited change by change; ADR-0082 and
 ADR-0074 record the verdicts; the build has since moved to 0.9.10). The versions this project resolves are
-`cui-http` 3.3 -- managed by `cui-java-bom` through `cui-quarkus-parent`, with no override in this
-repository; 3.3 is the release whose `strict` preset refuses line breaks in parameter values and
-percent-encoded line breaks in header values (see <<gw-03>>), and a percent-encoded path separator
-(see <<gw-01>>) -- and `TokenSheriff` 0.9.10, read from the `version.token-sheriff` property in
+`cui-http` 3.4 -- managed by `cui-java-bom` through `cui-quarkus-parent`, with no override in this
+repository. Its `strict` preset refuses line breaks in parameter values and percent-encoded line
+breaks in header values (see <<gw-03>>), and a percent-encoded path separator (see <<gw-01>>); since
+3.4 its `strict` and `paranoid` presets also refuse a path (matrix) parameter, which only `lenient`
+admits (see <<gw-01>>), and a header value that starts with `javascript:` or `vbscript:` -- and `TokenSheriff` 0.9.10, read from the `version.token-sheriff` property in
 the root `pom.xml`, which is the authoritative source this number mirrors. Its JWKS-loader and
 client-configuration builders both carry the hostname-verification passthrough the gateway binds its
 two identity-provider back-channels through (see <<gw-06>>).
@@ -59,7 +60,10 @@ two identity-provider back-channels through (see <<gw-06>>).
 *`cui-http` (inbound filtering + forwarded resolution) provides:* per-component path
 canonicalization returning a *normalized* path (`URLPathValidationPipeline` -- decodes
 percent-encoding, collapses `..`/dot-segments and duplicate slashes, rejects
-traversal/`%00`/overlong/backslash *unconditionally*); header name/value CR/LF/NUL rejection
+traversal/`%00`/overlong/backslash *unconditionally*); the *path (matrix) parameter policy* (a `;`
+in a path segment, literal or as `%3B` / `%3b`, refused as `MATRIX_PARAMETER_DETECTED` under
+`strict`, `paranoid` and the library defaults, admitted under `lenient`; `/..;/` refused under every
+configuration); header name/value CR/LF/NUL rejection
 (`CharacterValidationStage`, unconditional); length limits (`LengthValidationStage`) and
 collection-count configuration (`SecurityConfiguration.maxParameterCount` / `maxHeaderCount`,
 enforced by the gateway's `BasicChecksStage`); the forwarded-header trust engine
@@ -71,7 +75,8 @@ IIS-CVE databases + encoding/traversal generators) shipped in its *test-jar*.
 *`cui-http` deliberately does NOT provide* (gateway/web-server owns): request-level *framing*
 / smuggling defence (CL vs TE, chunked, HEAD-with-body, hop-by-hop `Connection` abuse) --
 explicitly "infrastructure layer"; a *streaming* body-size limiter (the `BODY` pipeline is
-removed; `max_body_bytes` must be a gateway stream counter); *matrix-param (`;`) handling*;
+removed; `max_body_bytes` must be a gateway stream counter); *stripping or interpreting a path
+parameter* (an admitted `;` is returned in the canonical path as written);
 an *encoded-slash policy that holds under every preset* (`strict` and `paranoid` refuse `%2f`,
 `lenient` decodes it to `/`); and the *TCP-peer gate* (the resolver
 trusts headers, not the socket -- it never sees the peer address). It also does not reject
@@ -405,11 +410,44 @@ RBAC/JWT bypass). Systematized by Orange Tsai, "Breaking Parser Logic" (Black Ha
 backslash rejected unconditionally). The gateway's residual job is the *invariant*: route,
 the `allowed_methods` verb gate, auth selection, `allowed_paths` matching, *and* the upstream
 remainder all consume that *same* canonical output -- byte-identical -- never the raw
-request-URI. Two things cui-http leaves to the gateway and this control must add: an
+request-URI. One thing cui-http leaves to the gateway and this control must add: an
 *encoded-slash policy* (cui-http refuses `%2f` under `strict` and `paranoid` but decodes it to a
-structural `/` under `lenient`; the gateway refuses it under every profile, before routing) and
-*matrix-param (`;`) handling* (not touched by cui-http). Route lookup and the router's match therefore read the same canonical path,
+structural `/` under `lenient`; the gateway's canonical-path guard refuses it under every profile,
+before routing). Route lookup and the router's match therefore read the same canonical path,
 which closes the raw-vs-normalized divergence class.
+
+*Path (matrix) parameters are owned by cui-http, per profile.* A back end that strips path
+parameters serves `/admin` for `/admin;x`, while a gateway that matched the path as written selected
+the route of another path. cui-http's path pipeline judges the decoded path, so the `;` and its
+`%3B` / `%3b` spellings get one answer, and the gateway keeps no check of its own:
+
+* Under a gateway-wide `strict` or `paranoid`, and under a gateway-wide `minimal`, which takes the
+  `strict` limits, the pre-route floor (`BasicChecksStage`) refuses the request `400` before a route
+  is selected. A route's own `lenient` admits nothing, because the floor runs under the gateway-wide
+  profile.
+* Under a gateway-wide `lenient` the floor admits the path. A route that resolves to `strict` or
+  `paranoid` refuses it in its post-route re-run (`ThoroughChecksStage`); a route that resolves to
+  `lenient` or `minimal` admits it, and the upstream receives the parameter, a `%3B` as a live `;`.
+
+*Accepted residual risk: the `lenient` bypass.* On a `lenient` gateway the desync of this entry is
+open for path parameters by decision (operator decision of 2026-12-27,
+link:adr/0024-Inbound_filter_modes_minimal_is_a_partial_disable_retaining_the_body_cap_and_path_allowlist_and_is_refused_on_authenticated_and_BFF_routes.adoc[ADR-0024]):
+`/admin;x` selects a public route enclosing `/admin`, and an upstream that strips the parameter
+serves the protected resource without that resource's authentication. `lenient` exists for upstreams
+that need matrix parameters or `;jsessionid=` URLs, and the gateway cannot know which path such an
+upstream resolves. The limits: `lenient` is never the default and must be declared gateway-wide; a
+route declaring `strict` or `paranoid` on such a gateway still refuses the `;`; the paths the gateway
+serves itself (reserved OIDC paths, `portal.path`) are refused at boot with a `;` under every
+profile and match by exact equality, so `/bff/login;x` is never the login endpoint; `/..;/` is
+refused under every configuration; a refused request is counted as `MATRIX_PARAMETER_DETECTED`. The
+operator-facing statement, with the mitigations, is link:configuration/security-and-edge-hardening.adoc#_the_lenient_profile[What `lenient` admits in a path].
+`GatewayEdgePathParameterTest` pins every row over a live edge with a protected `/admin` route
+beside a public `/` route: the three spellings refused `400` with no upstream contact under `strict`,
+`paranoid` and `minimal`; admitted and forwarded with the live `;` under `lenient`; refused on a
+`lenient` gateway by a route declaring `strict` or `paranoid`; admitted there by a `lenient` route
+that declares a limit and by a `minimal` route; refused on a `strict` gateway although the route
+declares `lenient`. `SecurityProfileModeIT` sends the same spellings to the native image under
+`strict`.
 
 *Exact routes consume the same canonical path.* A `match.path` route compares its declared path
 against that canonical output as an un-normalized string, and a prefix route matches it on a segment
@@ -464,8 +502,8 @@ evade a `query_deny: [token]`. A percent-escape counts only when both digits are
 digits, so an escape spelled with full-width digits (`%７４oken`) is malformed rather than decoded to
 `token`: such a name has no decoded form and crosses neither a positive- nor a negative-list (CWE-20).
 The one byte the forward path does *not* pass verbatim is a raw
-`;`: the edge and the forward lists split pairs on `&` only while `cui-http` admits a raw `;` under
-every profile, so `?x=1;token=abc` is one pair `x` to the gateway but two to an upstream that also
+`;`: the edge and the forward lists split pairs on `&` only while `cui-http` admits a raw `;` in a
+query under every profile, so `?x=1;token=abc` is one pair `x` to the gateway but two to an upstream that also
 splits on `;` -- a `token` no list judged (HTTP parameter smuggling, CWE-235). The forward path
 therefore writes every raw `;` in a forwarded name or value as `%3B`, on every route; the decoded
 meaning is unchanged, so the validated form still equals the forwarded form at the decoded level.
@@ -483,11 +521,14 @@ normalized path, and anchor prefixes are normalized before the disjointness chec
 below is the outstanding hardening item (see Gaps). The query half above is delivered and tested and
 does not hold this entry at PARTIAL.
 
-*Assertion.* For every encoded-traversal / encoded-slash / mixed-encoding / trailing-slash /
-matrix-param variant of a protected path: the request is either rejected at B2 or is
+*Assertion.* For every encoded-traversal / encoded-slash / mixed-encoding / trailing-slash
+variant of a protected path, under every profile, and for every matrix-param variant under a
+gateway-wide `strict`, `paranoid` or `minimal`: the request is either rejected at B2 or is
 routed, authorized, and forwarded against the *same* canonical path -- never authorized as
 public and dispatched to a protected upstream. Upstream request-count = 0 on every bypass
-attempt. A configuration whose anchor namespace is left uncovered while a broader route encloses it
+attempt. For a matrix-param variant under a gateway-wide `lenient` the assertion is not made: the
+request is routed and forwarded on the path as written, parameter included, which is the accepted
+residual risk above. A configuration whose anchor namespace is left uncovered while a broader route encloses it
 fails the boot, and the same configuration with a prefix route at the anchor prefix boots
 (`AnchorRulesTest.AnchorNamespaceAndFloor`, rule 4b -- including the partial-coverage case, where an anchored
 route on a sub-path only is not coverage). The same pair holds with the enclosing route declared
@@ -2558,7 +2599,9 @@ backslash rule above, as `//attacker.com`. The rewrite therefore applies *the re
 review* to the candidate path and to the computed mapping alike, relaying the header unchanged rather
 than mapping it: no leading `//`, no percent-encoded `/` or `\` (`%2F`, `%5C`, either case), no
 dot-segment (`.`, `..` or their `%2E` spellings), and nothing the cui-http pipeline refuses -- a
-literal backslash, double encoding, a null byte, a malformed escape, a path past the length cap. The
+literal backslash, double encoding, a null byte, a malformed escape, a path past the length cap. A
+matrix parameter (a `;` in the path, literal or as `%3B` / `%3b`) is refused unless the gateway-wide
+profile is `lenient`: the mapping would otherwise name a gateway path the gateway answers `400`. The
 encoded-slash arm additionally closes a confinement hole the dot-segment test alone cannot see, since
 that test splits on the literal `/`: `/app1/a%2f..%2f..%2fadmin` is one segment to it and decodes
 outside the match key. The refusal is never a normalization -- the value is emitted to the browser,
@@ -2569,7 +2612,13 @@ cannot form an authority.
 *Control -- one refusal set, not two.* "The refusal set of the boot review" above is a shared
 implementation rather than a maintained agreement: both paths call
 `http.LocationPathReview.refusalReason`, so the boot review of a configured target and the per-request
-rewrite of an upstream one cannot drift apart. The BFF return URL a login, a session widening or a
+rewrite of an upstream one cannot drift apart. The review takes one input, the path-parameter policy,
+and it is the gateway's, never a route's: a path a client will request (a `redirect` location, a
+portal `catalog.entry`, a BFF return URL and `oidc.login.default_return_url`, a rewritten upstream
+`Location`) may carry a `;` only where `security_defaults.profile` is `lenient`, so the gateway
+never emits a target it would refuse; a path the gateway itself serves (the reserved OIDC paths,
+`portal.path`) is refused with a `;` under every profile. Every other refusal is the same under
+both policies. The BFF return URL a login, a session widening or a
 step-up lands on (`PendingAuthorizationRecord.sameOrigin`, <<bff-02>>) reads the same review, so it
 has no normalisation of its own either. That class is also where the split between the library
 and this project's own tests is decided, and the split is empirical rather than stylistic. cui-http's
@@ -2578,7 +2627,7 @@ and this project's own tests is decided, and the split is empirical rather than 
 values this gateway must refuse rather than fix, because the value is emitted verbatim and the client
 resolves the string it receives. The pipeline is consulted for whether it *threw*, never for the value
 it returns, and those spellings keep their own tests. The tests for a percent-encoded separator and for
-a `..` segment stand as well, although cui-http 3.3 refuses both under `strict`: the first also covers
+a `..` segment stand as well, although cui-http refuses both under `strict`: the first also covers
 the query of a configured target, and the second is one half of the dot-segment rule.
 `LocationPathReviewTest.CuiHttpCoverageBoundary` asserts both groups directly, so a cui-http upgrade
 that moves a spelling from one to the other turns up as a failing test instead of a silent change.
@@ -5217,7 +5266,7 @@ outstanding hardening work (next section).
 |===
 | ID | Control (short) | Owner | Status
 
-| <<gw-01>> | One canonical path for routing+auth+forward (+ matrix/encoded-slash); the query validated in the raw form it is forwarded in, forward lists matched on the decoded name | cui-http (canonical path, parameter pipelines) + gateway pipeline invariant + ADR-0047 | PARTIAL
+| <<gw-01>> | One canonical path for routing+auth+forward (+ encoded-slash under every profile; a path parameter refused unless the gateway-wide profile is `lenient`, where the bypass is an accepted residual risk); the query validated in the raw form it is forwarded in, forward lists matched on the decoded name | cui-http (canonical path, path-parameter policy, parameter pipelines) + gateway pipeline invariant + ADR-0024 + ADR-0047 | PARTIAL
 | <<gw-02>> | Reject ambiguous HTTP framing; nothing behind a rejected request is processed; a bodyless method never carries a body upstream on any protocol; a declared length frames the forwarded body exactly; an upstream request whose inbound body failed is reset and its connection not reused, reported as the client-attributed `INBOUND_BODY_ABORTED`, which the route's circuit breaker records as neutral, neither a failure nor a success | Gateway (`FramingGate`, `ConnectionRetirement`, `ResponseEnds`, `DispatchStage`, `UpstreamCircuitBreaker`) + HTTP transport (cui-http out of scope) | PARTIAL (pinned for HTTP/1.1 and HTTP/2, the h2->h1 declared-length framing included; the upstream reset is pinned against an HTTP/1.1 upstream only)
 | <<gw-03>> | Header CR/LF reject; `strict` refuses a query value decoding to CR/LF; per-direction gateway-owned never-forward sets; hop-by-hop cannot strip framing/trust | cui-http (CR/LF) + gateway (`SecurityProfile.STRICT`, `ConnectionHeaders`, ADR-0037) | PARTIAL
 | <<gw-04>> | TCP-peer forwarded gate over every resolver input, `X-Proxy*` included; regenerate; CIDR validation; breadth warned beyond one provisioned network (chosen `/16` / `/48` residual, same rules for an environment-supplied range); the whole forwarding-name equivalence class withheld under every forward mode; the provenance and URL-override class withheld for every peer, re-admittable only by a `headers_allow` naming it; no forwarded scheme, host, port or prefix honoured | cui-http resolver + ADR-0003 + ADR-0044 + gateway (peer gate, `ForwardPolicyStage` resolver-input mask, trust-all rejection, `ApiSheriff-102`, `ConnectionHeaders`) | COVERED
@@ -5276,9 +5325,11 @@ down. Closing them is the whole point of this exercise. Each is a small, additiv
 . *GW-01 -- make the single-canonical-path invariant explicit and tested.* cui-http
   already hands back a canonical path; the gateway's job is to route, verb-gate, auth-select,
   `allowed_paths`-match, and forward on *that same* value (never the raw URI), plus decide the
-  encoded-slash policy for every profile and handle matrix `;` params (cui-http leaves the second
-  open, and the first under its `lenient` preset). Assertion: an
-  encoded-traversal/encoded-slash/matrix-param corpus proves no authorize-as-public /
+  encoded-slash policy for every profile (cui-http leaves it open under its `lenient` preset). The
+  matrix `;` parameter is no longer part of this gap: cui-http 3.4 refuses it under `strict`,
+  `paranoid` and a gateway-wide `minimal`, `GatewayEdgePathParameterTest` proves it over a live edge,
+  and under a gateway-wide `lenient` the bypass is an accepted, documented residual risk. Assertion: an
+  encoded-traversal/encoded-slash corpus proves no authorize-as-public /
   dispatch-to-protected divergence (upstream count = 0). Dominant gateway CVE class; the
   direct fix for the code-review raw-vs-normalized finding.
 . *GW-02 -- pin the upstream reset against an HTTP/2 upstream.* Every framing clause is pinned

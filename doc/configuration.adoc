@@ -562,7 +562,8 @@ oidc:                              # only used by the BFF variants (2 and 3)
   login:
     path: /bff/login               # gateway-owned login-initiation entry point (reserved path)
     default_return_url: /          # post-login landing when a login carries no usable target;
-                                   #   same-origin with redirect_uri (boot-checked); default /
+                                   #   same-origin with redirect_uri (boot-checked); default /.
+                                   #   A ';' in its path boots only under profile: lenient
   user_info:
     path: /bff/session             # gateway-served curated identity view (reserved path)
     allowed_claims: [sub, name, email]   # operator allowlist; empty (default) discloses nothing
@@ -793,8 +794,8 @@ refused by the schema.
   renders the page, `HEAD` answers the same headers with an empty body, any other method is `405`
   with `Allow: GET, HEAD`. Boot refusals, each `ApiSheriff-200` at `/portal/path`:
 +
-* not canonical (a `//`, a dot segment, a `?` or `#`, a percent-encoded separator, or anything the
-  URL path review refuses);
+* not canonical (a `//`, a dot segment, a `?` or `#`, a matrix parameter `;`, a percent-encoded
+  character, or anything the URL path review refuses), under every security profile;
 * equal to a reserved OIDC path (callback, logout, logout return, back-channel logout, user-info,
   login, step-up, client JWKS), compared host-independently;
 * equal to the exact `match.path` of an *enabled* endpoint's route.
@@ -867,7 +868,9 @@ the schema.
   The schema requires a single leading `/`, no `//` anywhere, no backslash and no control character.
   The validator also refuses, with `ApiSheriff-200` at `/endpoint/catalog/entry` and without echoing
   the value, a percent-encoded `/` or `\`, and a path part (before the first `?` or `#`) that the URL
-  path review refuses. A query or fragment is allowed. Following the link is an ordinary request.
+  path review refuses. A matrix parameter in the path part (a `;`, literal or as `%3B`) is refused
+  unless `security_defaults.profile` is `lenient`, since every other gateway answers the link `400`
+  (see link:configuration/security-and-edge-hardening.adoc#_the_lenient_profile[What `lenient` admits in a path]). A query or fragment is allowed. Following the link is an ordinary request.
 
 | `order`
 | *Optional* integer. The sort key. Entries are listed by `order` ascending, an entry without `order`

@@ -32,10 +32,14 @@ with the canonical request path, ahead of the route table. A request that spells
 value as configured therefore never reaches the reserved endpoint. The canonical path such a request
 resolves to stays unreserved and falls through to the route table.
 
-The claim covers the configured spelling, not every request. A value with a matrix parameter is
-still matched by a request that encodes the `;` as `%3B`. The canonical-path guard reads the raw
-path. The registry matches the decoded one. That encoded URL is not the one an operator registers,
-so the refusal rests on the configured spelling alone.
+The claim covers the configured spelling. One refusal no longer rests on it alone: a value with a
+matrix parameter (`;`). Whether a request with a `;` in its path reaches reserved dispatch depends
+on the gateway-wide security profile
+(link:0024-Inbound_filter_modes_minimal_is_a_partial_disable_retaining_the_body_cap_and_path_allowlist_and_is_refused_on_authenticated_and_BFF_routes.adoc[ADR-0024]).
+Under `strict`, `paranoid` and a gateway-wide `minimal` the path pipeline refuses the `;` in its
+literal and its `%3B` spelling alike, so no spelling of the configured URL reaches the endpoint.
+Under `lenient` every spelling does. The boot refuses the value under every profile all the same;
+the table below gives the reason.
 
 *The decision: the boot refuses a reserved path its configured spelling cannot reach.*
 
@@ -85,12 +89,17 @@ in either URI is admitted, while an escape that decodes to a refused character (
 | A browser reads `/\host` and `/<TAB>/host` as `//host`.
 
 | A `//` inside the path, or a dot segment
-| The canonical request path has neither, so the configured spelling never equals it. This is the
-  canonical-path review `portal.path` is held to, reused.
+| The canonical request path has neither, so the configured spelling never equals it. This and the
+  two rows below are one review, shared with `portal.path` (`PortalRules.canonicalPathRefusal`).
 
-| A matrix parameter (`;`)
-| The canonical-path guard refuses every request whose raw path carries a `;`. A request for the
-  configured URL is answered `400`.
+| A matrix parameter (`;`), under every security profile
+| A path the gateway itself serves never carries one. Under `strict`, `paranoid` and a gateway-wide
+  `minimal` the pre-route path check refuses every request whose path carries a `;`, literal or as
+  `%3B`, so a request for the configured URL is answered `400`. Under `lenient` the request would
+  reach the endpoint, but a hop that strips path parameters, in front of the gateway or at the
+  identity provider that compares a registered URI, resolves another path than the one the gateway
+  matches by exact equality. The refusal does not follow the profile, so a reserved endpoint does
+  not appear or disappear with a change of `security_defaults.profile`.
 
 | A percent-encoded character (`%`)
 | The edge decodes the request path once before it matches. It refuses a second encoding layer, so no

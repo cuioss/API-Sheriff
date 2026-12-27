@@ -80,6 +80,21 @@ path appends the pairs in the same order, rewriting every raw `;` in a forwarded
 pair (CWE-235;
 link:../adr/0047-The_security_filter_validates_the_raw_query_it_forwards.adoc#semicolon-exception[ADR-0047]).
 
+*A `;` in the path follows another rule than a `;` in the query.* The pre-route floor validates the
+path with `cui-http`'s path pipeline under the gateway-wide profile. That pipeline refuses a path
+(matrix) parameter -- a `;` in any segment, literal or as `%3B` / `%3b` -- under `strict` and
+`paranoid`, and under a gateway-wide `minimal`, which takes the `strict` limits; the request is
+answered `400` before a route is selected. Under a gateway-wide `lenient` the pipeline admits it,
+and a route that resolves to `strict` or `paranoid` refuses it in its post-route re-run. The
+gateway keeps no check of its own for it: the canonical-path guard behind the floor refuses the
+percent-encoded separators `%2F` and `%5C` alone. The two rules differ under `lenient`. A `;` in the
+query is still forwarded as `%3B` on every route, so the upstream cannot split a pair on it. A `;`
+in the path is forwarded live, `%3B` included, because the gateway forwards the decoded path and
+does not strip the parameter; an upstream that strips path parameters then serves another path than
+the one the gateway routed (see
+link:../configuration/security-and-edge-hardening.adoc#_the_lenient_profile[What `lenient` admits in a path]
+and link:../security-threat-model.adoc#gw-01[GW-01]).
+
 Path allowlisting is enforced at the gateway from the route's `allowed_paths`. Which client headers
 and query parameters reach the upstream is answered later by the route's `forward` block (see
 link:routing-and-forwarding.adoc#_forward_policy[Forward Policy] and
