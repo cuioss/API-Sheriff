@@ -102,42 +102,26 @@ class SecurityProfileTest {
 
     @ParameterizedTest
     @EnumSource(value = SecurityProfile.class, names = {MODE_STRICT, MODE_PARANOID})
-    @DisplayName("Should refuse decoded line breaks in parameter values under every tightened mode")
-    void shouldRefuseLineBreaksInParameterValues(SecurityProfile profile) {
-        // Arrange - cui-http admits decoded CR/LF in every one of its presets, paranoid() included,
-        // so a mode sold as a tightening that took its preset verbatim would be LOOSER than STRICT
-        // on this one axis. Both tightened modes must therefore switch it off.
-        SecurityConfiguration upstream = upstreamPresetOf(profile);
-
-        // Act
+    @DisplayName("Should refuse line breaks in parameter values and headers under every tightened mode")
+    void shouldRefuseLineBreaks(SecurityProfile profile) {
+        // Arrange + Act - the refusal comes from the cui-http preset, so this is the guard that notices
+        // when a later cui-http admits line breaks again
         SecurityConfiguration tightened = profile.preset();
 
         // Assert
-        assertTrue(upstream.allowLineBreaksInParameterValues(),
-                ("the premise of this guard is that the cui-http preset backing %s admits line breaks;"
-                        + " upstream has changed and the deviation may no longer be needed").formatted(profile));
         assertFalse(tightened.allowLineBreaksInParameterValues(),
                 "%s refuses a url-parameter value that decodes to CR or LF".formatted(profile));
-        assertNotEquals(upstream, tightened,
-                "the deviation is real: the cui-http preset backing %s admits line breaks".formatted(profile));
+        assertFalse(tightened.allowEncodedLineBreaksInHeadersAndCookies(),
+                "%s refuses a header value that carries a percent-encoded CR or LF".formatted(profile));
     }
 
     @ParameterizedTest
     @EnumSource(value = SecurityProfile.class, names = {MODE_STRICT, MODE_PARANOID})
-    @DisplayName("Should equal its cui-http preset in every component but the line-break flag")
-    void shouldEqualUpstreamPresetExceptLineBreakFlag(SecurityProfile profile) {
-        // Arrange
-        SecurityConfiguration upstream = upstreamPresetOf(profile);
-
-        // Act - put the one deviating component back to the upstream value
-        SecurityConfiguration reseeded = SecurityConfigurations
-                .builderSeededFrom(profile.preset())
-                .allowLineBreaksInParameterValues(upstream.allowLineBreaksInParameterValues())
-                .build();
-
-        // Assert
-        assertEquals(upstream, reseeded,
-                "allowLineBreaksInParameterValues is the only component %s changes".formatted(profile));
+    @DisplayName("Should map every tightened mode onto its unmodified cui-http preset")
+    void shouldEqualUpstreamPreset(SecurityProfile profile) {
+        // Act + Assert
+        assertEquals(upstreamPresetOf(profile), profile.preset(),
+                "%s is backed by the cui-http preset of the same name".formatted(profile));
     }
 
     @ParameterizedTest
@@ -146,7 +130,7 @@ class SecurityProfileTest {
     void shouldCacheTightenedPreset(SecurityProfile profile) {
         // Act + Assert
         assertSame(profile.preset(), profile.preset(),
-                "%s's derived policy is built once, not per call".formatted(profile));
+                "%s's policy is one constant, not built per call".formatted(profile));
     }
 
     @Test

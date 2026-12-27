@@ -22,6 +22,7 @@ import java.util.Optional;
 
 import de.cuioss.http.security.config.SecurityConfiguration;
 import de.cuioss.http.security.core.HttpSecurityValidator;
+import de.cuioss.http.security.exceptions.UrlSecurityException;
 import de.cuioss.http.security.monitoring.SecurityEventCounter;
 import de.cuioss.http.security.pipeline.PipelineFactory;
 import org.junit.jupiter.api.DisplayName;
@@ -223,11 +224,12 @@ class LocationPathReviewTest {
      * The control that makes {@link LocalRefusals} non-vacuous, and the executable record of why this
      * class does not simply call the library and stop.
      * <p>
-     * The {@code cui-http} {@code URL_PATH} pipeline is a <em>canonicalizer</em>: for each spelling
-     * below it returns a fixed value rather than throwing. A caller that judges an <strong>emitted</strong>
-     * value cannot use that fixed value — the browser receives the original — so delegating these would
-     * admit them. Should a future {@code cui-http} start refusing one, this test goes red and the
-     * matching local test can be retired deliberately instead of drifting into redundancy unnoticed.
+     * The {@code cui-http} {@code URL_PATH} pipeline is a <em>canonicalizer</em>: for each spelling of
+     * the first test below it returns a fixed value rather than throwing. A caller that judges an
+     * <strong>emitted</strong> value cannot use that fixed value — the browser receives the original —
+     * so delegating these would admit them. The second test holds the spellings the library refuses as
+     * well. Should a {@code cui-http} upgrade move a spelling from one group to the other, one of the
+     * two goes red, so the boundary changes deliberately and never unnoticed.
      */
     @Nested
     @DisplayName("cui-http coverage boundary")
@@ -238,14 +240,10 @@ class LocationPathReviewTest {
 
         @ParameterizedTest(name = "library normalizes {0}, review refuses it")
         @ValueSource(strings = {
-                "/%5Cattacker.com",
-                "/%2f%2fattacker.com",
-                "/a/x%2fy",
                 "/a/./b",
                 "/%2E/b",
-                "/svc/v1/..",
                 "//evil.example"})
-        @DisplayName("the library admits every spelling the local tests refuse")
+        @DisplayName("the library admits spellings the local tests refuse")
         void libraryAdmitsWhatTheLocalTestsRefuse(String path) {
             assertAll(
                     () -> assertDoesNotThrow(() -> pipeline.validate(path),
@@ -255,16 +253,31 @@ class LocationPathReviewTest {
                             () -> "'" + path + "' must still be refused by the review"));
         }
 
+        @ParameterizedTest(name = "library and review both refuse {0}")
+        @ValueSource(strings = {
+                "/%5Cattacker.com",
+                "/%2f%2fattacker.com",
+                "/a/x%2fy",
+                "/a/../b",
+                "/a/%2e%2e/b",
+                "/svc/v1/.."})
+        @DisplayName("the library refuses an encoded separator and a '..' segment as well")
+        void libraryRefusesToo(String path) {
+            assertAll(
+                    () -> assertThrows(UrlSecurityException.class, () -> pipeline.validate(path),
+                            () -> "the cui-http URL_PATH pipeline refuses '" + path + "' under its strict preset"),
+                    () -> assertTrue(LocationPathReview.refusalReason(path).isPresent(),
+                            () -> "'" + path + "' is refused by the review on its own terms"));
+        }
+
         @Test
         @DisplayName("the library's canonical output is never what the review would emit")
         void libraryOutputDiffersFromTheReviewedValue() {
-            Optional<String> canonical = assertDoesNotThrow(() -> pipeline.validate("/%5Cattacker.com"));
+            Optional<String> canonical = assertDoesNotThrow(() -> pipeline.validate("//evil.example"));
 
-            assertAll(
-                    () -> assertTrue(canonical.isPresent(), "the pipeline returns a canonical value"),
-                    () -> assertTrue(canonical.orElseThrow().contains("\\"),
-                            () -> "the canonical form decodes %5C to a literal backslash (" + canonical
-                                    + "); emitting it would hand the browser the very value the review refuses"));
+            assertEquals(Optional.of("/evil.example"), canonical,
+                    "the canonical form names a path on this origin, while a browser that receives the"
+                            + " reviewed value itself goes to another one");
         }
     }
 }

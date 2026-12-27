@@ -71,31 +71,29 @@ import lombok.experimental.UtilityClass;
  *
  * <h2>What the pipeline covers, and what it provably does not</h2>
  *
- * The pipeline is a <em>canonicalizer</em>: for the traversal family it throws only when the result
- * would escape above the root, and otherwise <em>fixes the value and returns it</em>. Measured
- * against {@code cui-http} 3.0 with every preset ({@code lenient}, {@code defaults}, {@code strict},
- * {@code paranoid}) and with {@code blockedPathPatterns} populated:
+ * The pipeline is a <em>canonicalizer</em>: some spellings it refuses, others it <em>fixes and
+ * returns</em>. Measured against {@code cui-http} 3.3 with the {@code strict} preset:
  * <ul>
- *   <li><strong>It refuses</strong> — and these are the classes the hand-written tests below it never
+ *   <li><strong>It refuses</strong> — and these are classes the hand-written tests below never
  *       caught: {@code DOUBLE_ENCODING} ({@code /%252F%252Fevil.example}), traversal reached through
  *       double encoding ({@code /a/%252f..%252fadmin}), {@code INVALID_CHARACTER} (a literal
  *       {@code \}, a raw space, any control character), {@code NULL_BYTE_INJECTION},
  *       {@code UNICODE_NORMALIZATION_CHANGED}, overlong UTF-8 sequences, {@code PATH_TOO_LONG}, and
  *       a {@code ..} run that escapes above the root ({@code /a/../../b}).</li>
+ *   <li><strong>It refuses as well, though the tests below come first:</strong> a percent-encoded
+ *       separator ({@code /a/x%2fy}, {@code /%5Cattacker.com}) and a {@code ..} segment that stays
+ *       inside the root ({@code /a/../b}, {@code /svc/v1/..}). {@link #refusalReason} keeps its own
+ *       tests for them: the first is also applied to values that are no path (see
+ *       {@link #carriesEncodedSeparator}), and the second is one half of the dot-segment rule.</li>
  *   <li><strong>It admits</strong>, by design, every spelling below — each one normalized away rather
- *       than refused, which is why {@link #refusalReason} keeps its own tests for them:
+ *       than refused, which is why {@link #refusalReason} needs its own tests for them:
  *       <ul>
- *         <li>a percent-encoded separator with no traversal in it — {@code /a/x%2fy} becomes
- *             {@code /a/x/y}, {@code /%5Cattacker.com} becomes {@code /\attacker.com},
- *             {@code /%2f%2fattacker.com} becomes {@code /attacker.com};</li>
  *         <li>a single-dot segment — {@code /a/./b} becomes {@code /a/b}, {@code /%2E/b} becomes
  *             {@code /b};</li>
- *         <li>a {@code ..} run that stays inside the root — {@code /svc/v1/..} becomes {@code /svc};</li>
  *         <li>a leading {@code //} — {@code //evil.example} becomes {@code /evil.example}.</li>
  *       </ul>
  *       Each of those is a value this gateway must <em>refuse</em> rather than fix, because it is
- *       emitted verbatim: {@code /%5Cattacker.com} reaches the browser unchanged, and the WHATWG URL
- *       Standard parses {@code \} as {@code /} in the special schemes, so it names a foreign
+ *       emitted verbatim: {@code //evil.example} reaches the browser unchanged and names a foreign
  *       authority (CWE-601). Delegating those to the pipeline would admit them.</li>
  * </ul>
  *
@@ -160,14 +158,14 @@ public class LocationPathReview {
      *       <em>origin</em> once something decodes it (CWE-601); the encoded slash hides a traversal
      *       from the dot-segment test below, which splits on the literal {@code /} only, so
      *       {@code /a%2f..%2f..%2fadmin} is a single segment carrying no dot segment at all. The
-     *       pipeline decodes both spellings and admits the result, so this test cannot be delegated
-     *       to it.</li>
+     *       pipeline refuses both spellings under its {@code strict} preset too; the test stands here
+     *       because {@link #carriesEncodedSeparator} is also applied to more than a path.</li>
      *   <li><strong>No dot segment.</strong> A {@code .} or {@code ..} segment in either its literal
      *       or its {@code %2e} spelling. A dot segment is refused rather than resolved for the same
      *       reason the value is not canonicalized at all: the client resolves the string it receives,
      *       so a mapping carrying {@code ..} lands wherever the client's resolution puts it. The
-     *       pipeline resolves a {@code .} segment away and admits a {@code ..} run that stays inside
-     *       the root, so this test cannot be delegated to it either.</li>
+     *       pipeline refuses a {@code ..} segment but resolves a {@code .} segment away, so this test
+     *       cannot be delegated to it.</li>
      *   <li><strong>The {@code cui-http} pipeline.</strong> Everything the library does own —
      *       double encoding, escaping traversal, illegal and control characters, null bytes, unicode
      *       normalization changes, and the length cap.</li>
