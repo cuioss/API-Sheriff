@@ -118,6 +118,23 @@ class BasicChecksStageTest {
         assertEquals(EventType.SECURITY_FILTER_VIOLATION, thrown.getEventType());
     }
 
+    @ParameterizedTest(name = "refuses a header value carrying {0}")
+    @ValueSource(strings = {"%0D%0A", "%0d", "%0a"})
+    @DisplayName("strict refuses a percent-encoded line break in a header value, lenient admits it")
+    void refusesEncodedLineBreakInHeaderUnderStrict(String lineBreak) {
+        // Arrange — the shape a browser sends in a Referer after a form with a text area
+        String value = "https://client.example/form?text=a" + lineBreak + "b";
+        BasicChecksStage lenientStage = stageWithoutCookieCarveOut(SecurityConfiguration.lenient());
+
+        // Act
+        GatewayException thrown = assertThrows(GatewayException.class,
+                () -> strictStage.process(requestWithHeader("Referer", value)));
+
+        // Assert
+        assertEquals(EventType.SECURITY_FILTER_VIOLATION, thrown.getEventType());
+        assertDoesNotThrow(() -> lenientStage.process(requestWithHeader("Referer", value)));
+    }
+
     @Test
     @DisplayName("accepts a legitimate path and records the single canonical path")
     void acceptsLegitimatePath() {

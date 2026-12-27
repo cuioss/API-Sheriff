@@ -48,9 +48,10 @@ deliberately leave to the application. Attribution below reflects a 2026-07-17 s
 of the local `cui-http` and `TokenSheriff` trees; the statements that depend on the `TokenSheriff`
 version were re-checked against the 0.9.9 source (the 0.9.8 to 0.9.9 delta was audited change by change; ADR-0082 and
 ADR-0074 record the verdicts; the build has since moved to 0.9.10). The versions this project resolves are
-`cui-http` 3.1 -- managed by `cui-java-bom` through `cui-quarkus-parent`, with no override in this
-repository; 3.1 is the release carrying the parameter-value line-break switch the `strict` profile
-sets (see <<gw-03>>) -- and `TokenSheriff` 0.9.10, read from the `version.token-sheriff` property in
+`cui-http` 3.3 -- managed by `cui-java-bom` through `cui-quarkus-parent`, with no override in this
+repository; 3.3 is the release whose `strict` preset refuses line breaks in parameter values and
+percent-encoded line breaks in header values (see <<gw-03>>), and a percent-encoded path separator
+(see <<gw-01>>) -- and `TokenSheriff` 0.9.10, read from the `version.token-sheriff` property in
 the root `pom.xml`, which is the authoritative source this number mirrors. Its JWKS-loader and
 client-configuration builders both carry the hostname-verification passthrough the gateway binds its
 two identity-provider back-channels through (see <<gw-06>>).
@@ -71,7 +72,8 @@ IIS-CVE databases + encoding/traversal generators) shipped in its *test-jar*.
 / smuggling defence (CL vs TE, chunked, HEAD-with-body, hop-by-hop `Connection` abuse) --
 explicitly "infrastructure layer"; a *streaming* body-size limiter (the `BODY` pipeline is
 removed; `max_body_bytes` must be a gateway stream counter); *matrix-param (`;`) handling*;
-an *encoded-slash policy* (`%2f` is decoded to `/`); and the *TCP-peer gate* (the resolver
+an *encoded-slash policy that holds under every preset* (`strict` and `paranoid` refuse `%2f`,
+`lenient` decodes it to `/`); and the *TCP-peer gate* (the resolver
 trusts headers, not the socket -- it never sees the peer address). It also does not reject
 `0.0.0.0/0`/`::/0` (the gateway's configuration validator does).
 
@@ -404,9 +406,9 @@ backslash rejected unconditionally). The gateway's residual job is the *invarian
 the `allowed_methods` verb gate, auth selection, `allowed_paths` matching, *and* the upstream
 remainder all consume that *same* canonical output -- byte-identical -- never the raw
 request-URI. Two things cui-http leaves to the gateway and this control must add: an
-*encoded-slash policy* (cui-http decodes `%2f` to a structural `/`; the gateway decides
-reject-vs-accept and applies it before routing) and *matrix-param (`;`) handling* (not
-touched by cui-http). Route lookup and the router's match therefore read the same canonical path,
+*encoded-slash policy* (cui-http refuses `%2f` under `strict` and `paranoid` but decodes it to a
+structural `/` under `lenient`; the gateway refuses it under every profile, before routing) and
+*matrix-param (`;`) handling* (not touched by cui-http). Route lookup and the router's match therefore read the same canonical path,
 which closes the raw-vs-normalized divergence class.
 
 *Exact routes consume the same canonical path.* A `match.path` route compares its declared path
@@ -733,12 +735,11 @@ trust headers.
 
 *Line breaks in query-parameter values under `strict`.* A parameter value that decodes to CR or LF
 is forwarded to an upstream that may splice it into a log line, a header or another line-oriented
-protocol. `cui-http` admits decoded CR, LF and TAB in parameter values under every preset by default
--- a form-data textarea carve-out -- so the gateway's `strict` profile turns that carve-out off:
-`SecurityProfile.STRICT` is the `cui-http` strict preset with exactly one component changed
-(`allowLineBreaksInParameterValues(false)`), and a value carrying `%0D` or `%0A` is refused `400`
-before it reaches the upstream -- answered as the unrouted `404` to an untrusted caller while
-`security_defaults.uniform_not_found` is on (<<gw-16>>). `lenient` keeps the library default, and `minimal` runs no
+protocol. The `strict` and `paranoid` presets of `cui-http` refuse a value carrying `%0D` or `%0A`, and
+the gateway's profiles of the same names use them unchanged: the request is answered `400`
+before it reaches the upstream -- as the unrouted `404` to an untrusted caller while
+`security_defaults.uniform_not_found` is on (<<gw-16>>). The same presets refuse a percent-encoded CR or
+LF in a header value, on the pre-route floor. `lenient` admits both, and `minimal` runs no
 parameter validation at all; both are documented as such (see
 link:configuration/security-and-edge-hardening.adoc#_query_validation_raw_form[the configuration reference]). Because the
 filter now judges the raw form it forwards (<<gw-01>>), the refusal covers exactly the bytes the
@@ -2572,16 +2573,15 @@ rewrite of an upstream one cannot drift apart. The BFF return URL a login, a ses
 step-up lands on (`PendingAuthorizationRecord.sameOrigin`, <<bff-02>>) reads the same review, so it
 has no normalisation of its own either. That class is also where the split between the library
 and this project's own tests is decided, and the split is empirical rather than stylistic. cui-http's
-`URL_PATH` pipeline is a *canonicalizer*: for the traversal family it throws only when the result
-would escape above the root, and otherwise returns a fixed value. It therefore *admits* -- by
-normalising them away -- `/%5Cattacker.com`, `/a/x%2fy`, `/%2f%2fattacker.com`, `/a/./b`, a `..` run
-that stays inside the root, and a leading `//`. Every one of those is a value this gateway must
-refuse rather than fix, because it is emitted verbatim and the client resolves the string it
-receives. The pipeline is consulted for whether it *threw*, never for the value it returns, and the
-spellings above keep their own tests. `LocationPathReviewTest.CuiHttpCoverageBoundary` asserts that
-boundary directly -- that the library admits each spelling and that the review refuses it anyway --
-so a future cui-http that starts refusing one turns the redundancy into a failing test instead of
-silent duplication.
+`URL_PATH` pipeline is a *canonicalizer*: some spellings it refuses, others it fixes and returns. It
+*admits* -- by normalising them away -- a single-dot segment (`/a/./b`) and a leading `//`. Both are
+values this gateway must refuse rather than fix, because the value is emitted verbatim and the client
+resolves the string it receives. The pipeline is consulted for whether it *threw*, never for the value
+it returns, and those spellings keep their own tests. The tests for a percent-encoded separator and for
+a `..` segment stand as well, although cui-http 3.3 refuses both under `strict`: the first also covers
+the query of a configured target, and the second is one half of the dot-segment rule.
+`LocationPathReviewTest.CuiHttpCoverageBoundary` asserts both groups directly, so a cui-http upgrade
+that moves a spelling from one to the other turns up as a failing test instead of a silent change.
 
 *Control -- the answer is not stored.* A redirect answer is an ordinary cacheable response, and `301`
 and `308` are cacheable by default under RFC 9111 §4.2.2 heuristic freshness. Because the redirect is
@@ -5276,7 +5276,8 @@ down. Closing them is the whole point of this exercise. Each is a small, additiv
 . *GW-01 -- make the single-canonical-path invariant explicit and tested.* cui-http
   already hands back a canonical path; the gateway's job is to route, verb-gate, auth-select,
   `allowed_paths`-match, and forward on *that same* value (never the raw URI), plus decide the
-  encoded-slash policy and handle matrix `;` params (both left open by cui-http). Assertion: an
+  encoded-slash policy for every profile and handle matrix `;` params (cui-http leaves the second
+  open, and the first under its `lenient` preset). Assertion: an
   encoded-traversal/encoded-slash/matrix-param corpus proves no authorize-as-public /
   dispatch-to-protected divergence (upstream count = 0). Dominant gateway CVE class; the
   direct fix for the code-review raw-vs-normalized finding.

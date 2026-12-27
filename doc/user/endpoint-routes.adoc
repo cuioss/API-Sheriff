@@ -275,9 +275,9 @@ mounted behind `/api/orders` -- sends the browser off the gateway namespace, and
   pipeline, the same library the inbound request filter uses. It is consulted only for *whether it
   rejected* the path; the canonical value it returns is discarded, because the `Location` is emitted
   to the browser and a confinement proved against a normalised string the browser never sees would
-  bound nothing. That is also why the dot-segment and encoded-separator refusals above are not left to
-  the library: it *normalises* those spellings away -- `/a/x%2fy` becomes `/a/x/y`, `/a/./b` becomes
-  `/a/b`, `/%5Cattacker.com` becomes `/\attacker.com` -- rather than rejecting them.
+  bound nothing. That is also why the refusals of a `.` segment and of a leading `//` are not left to
+  the library: it *normalises* those spellings away -- `/a/./b` becomes `/a/b`, `//evil.example`
+  becomes `/evil.example` -- rather than rejecting them.
 * The query and fragment are *not* covered by that refusal: they are carried verbatim, and a separator
   after the `?` or `#` cannot form an authority, so `Location: /app1/orders/login?next=%2Fhome` still
   maps to `/api/orders/login?next=%2Fhome`.

@@ -70,7 +70,14 @@ Every refusal of this block raised before the trust boundary is answered as the 
 | Traversal, encoding, character and pattern checks. Run in the *non-skippable pre-route floor* under
   the gateway-wide baseline (the run that produces the canonical path), and again post-route under the
   route's own configuration when it diverges from the baseline. Only the post-route run is switched
-  off by `profile: minimal`.
+  off by `profile: minimal`. A percent-encoded path separator (`%2F`, `%5C`) and a `..` segment that
+  ends the path are refused under every profile.
+
+| (header-value safety -- no key)
+| Under `strict` and `paranoid`, a header value carrying a percent-encoded line break (`%0D`, `%0A`)
+  is refused `400`. The pre-route floor applies the *gateway-wide* profile, so a route's own
+  `lenient` does not lift it. The usual legitimate carrier is a `Referer` whose URL holds the text of a
+  multi-line form field.
 |===
 
 *The framework body-size floor.* `quarkus.http.limits.max-body-size` is the floor every
@@ -205,8 +212,8 @@ Legitimate values are not refused for their encoding: a space (`%20` or `+`), `M
 encoded colon and a literal `%` sent as `%25` pass. A value that *decodes* to `<`, `>` or `"` is judged
 by the decoded-form rules and injection patterns; output encoding remains the upstream's job.
 
-*Line breaks in parameter values.* `strict` refuses a value decoding to CR or LF (`%0D`, `%0A`) -- the
-one point where it is stricter than `cui-http`'s own strict preset. `lenient` admits them. `minimal`
+*Line breaks in parameter values.* `strict` and `paranoid` refuse a value decoding to CR or LF (`%0D`,
+`%0A`). `lenient` admits them. `minimal`
 does not run url-parameter validation and forwards the raw pairs verbatim.
 
 *Known residual false positive under `strict`.* Injection patterns match the *decoded* value, so a
