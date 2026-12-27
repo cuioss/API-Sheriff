@@ -30,6 +30,7 @@ import java.util.List;
 
 import de.cuioss.sheriff.gateway.config.load.ConfigError;
 import de.cuioss.sheriff.gateway.config.model.OidcConfig;
+import de.cuioss.sheriff.gateway.config.model.SecurityDefaultsConfig;
 import de.cuioss.sheriff.gateway.config.validation.ConfigValidator;
 import de.cuioss.test.generator.junit.EnableGeneratorController;
 import org.jspecify.annotations.Nullable;
@@ -95,6 +96,36 @@ class OidcClientRulesTest {
             List<ConfigError> errors = validateDefault(REDIRECT_URI, value);
 
             assertHasError(errors, POINTER, "is not same-origin with redirect_uri");
+        }
+
+        /**
+         * The default return URL is a path the browser will request, so a matrix parameter in it
+         * follows the gateway-wide profile. The spellings are literals on purpose.
+         */
+        @ParameterizedTest(name = "profile {0}, redirect_uri {1}: {2} refused={3}")
+        @CsvSource(nullValues = "-", value = {
+                "strict,https://gateway.example.com/callback,/app;v=1/home,true",
+                "strict,https://gateway.example.com/callback,/app%3Bv=1/home,true",
+                "strict,https://gateway.example.com/callback,https://gateway.example.com/app;v=1,true",
+                "strict,-,/app;v=1/home,true",
+                "paranoid,https://gateway.example.com/callback,/app;v=1/home,true",
+                "minimal,https://gateway.example.com/callback,/app;v=1/home,true",
+                "lenient,https://gateway.example.com/callback,/app;v=1/home,false",
+                "lenient,https://gateway.example.com/callback,/app%3Bv=1/home,false",
+                "lenient,https://gateway.example.com/callback,https://gateway.example.com/app;v=1,false",
+                "lenient,-,/app;v=1/home,false",
+                "lenient,https://gateway.example.com/callback,//evil.example/app;v=1,true"})
+        @DisplayName("Should admit a matrix parameter only where the gateway-wide profile is lenient")
+        void shouldFollowTheGatewayProfileForAMatrixParameter(String profile, @Nullable String redirectUri,
+                String value, boolean expectedRefused) {
+            OidcConfig oidc = OidcConfig.builder().redirectUri(redirectUri)
+                    .login(new OidcConfig.Login(null, value)).build();
+
+            List<ConfigError> errors = validator.validate(validGateway().oidc(oidc)
+                    .securityDefaults(SecurityDefaultsConfig.builder().profile(profile).build()).build(),
+                    List.of(), topologyWith());
+
+            assertEquals(expectedRefused, refused(errors), () -> profile + " " + value + ", got: " + errors);
         }
 
         @Test

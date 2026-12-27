@@ -25,6 +25,7 @@ import java.util.Objects;
 import de.cuioss.sheriff.gateway.bff.pending.BindingCookieCodec;
 import de.cuioss.sheriff.gateway.bff.pending.PendingAuthorizationRecord;
 import de.cuioss.sheriff.gateway.bff.pending.PendingAuthorizationStore;
+import de.cuioss.sheriff.gateway.http.PathParameterPolicy;
 import de.cuioss.sheriff.token.client.flow.AuthorizationCodeFlow;
 import de.cuioss.tools.logging.CuiLogger;
 import org.jspecify.annotations.Nullable;
@@ -96,6 +97,7 @@ public final class LoginFlow {
     private final PendingAuthorizationStore pendingStore;
     private final BindingCookieCodec bindingCookieCodec;
     private final String gatewayOrigin;
+    private final PathParameterPolicy pathParameters;
     private final String defaultReturnUrl;
     private final Clock clock;
 
@@ -108,6 +110,8 @@ public final class LoginFlow {
      * @param bindingCookieCodec the browser-binding cookie codec
      * @param gatewayOrigin      the gateway's own origin (the {@code redirect_uri} origin) used to
      *                           same-origin-validate the post-login return URL
+     * @param pathParameters     whether the gateway-wide security profile admits a matrix parameter
+     *                           ({@code ;}) in a request path, and so in a return URL
      * @param defaultReturnUrl   the resolved {@code oidc.login.default_return_url} ({@code /} when
      *                           unset): the post-login landing when no valid same-origin return URL
      *                           is supplied
@@ -115,11 +119,13 @@ public final class LoginFlow {
      *                           the pending store purges expired records at
      */
     public LoginFlow(AuthorizationInitiation authorization, PendingAuthorizationStore pendingStore,
-            BindingCookieCodec bindingCookieCodec, String gatewayOrigin, String defaultReturnUrl, Clock clock) {
+            BindingCookieCodec bindingCookieCodec, String gatewayOrigin, PathParameterPolicy pathParameters,
+            String defaultReturnUrl, Clock clock) {
         this.authorization = Objects.requireNonNull(authorization, "authorization");
         this.pendingStore = Objects.requireNonNull(pendingStore, "pendingStore");
         this.bindingCookieCodec = Objects.requireNonNull(bindingCookieCodec, "bindingCookieCodec");
         this.gatewayOrigin = Objects.requireNonNull(gatewayOrigin, "gatewayOrigin");
+        this.pathParameters = Objects.requireNonNull(pathParameters, "pathParameters");
         this.defaultReturnUrl = Objects.requireNonNull(defaultReturnUrl, "defaultReturnUrl");
         this.clock = Objects.requireNonNull(clock, "clock");
     }
@@ -162,7 +168,7 @@ public final class LoginFlow {
         Objects.requireNonNull(now, "now");
         AuthorizationCodeFlow.AuthorizationRedirect redirect = authorization.authorize(scopes);
         String returnUrl = requestedReturnUrl != null
-                && PendingAuthorizationRecord.sameOrigin(requestedReturnUrl, gatewayOrigin)
+                && PendingAuthorizationRecord.sameOrigin(requestedReturnUrl, gatewayOrigin, pathParameters)
                 ? requestedReturnUrl : defaultReturnUrl;
         // The requested set rides the pending record so the callback can fall back to it when the
         // issued access token carries no scope claim.

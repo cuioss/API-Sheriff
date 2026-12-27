@@ -45,6 +45,7 @@ import de.cuioss.sheriff.gateway.config.model.ResolvedUpstream;
 import de.cuioss.sheriff.gateway.config.model.SecurityFilterConfig;
 import de.cuioss.sheriff.gateway.config.model.SecurityHeadersConfig;
 import de.cuioss.sheriff.gateway.config.model.SecurityProfile;
+import de.cuioss.sheriff.gateway.http.PathParameterPolicy;
 import de.cuioss.sheriff.gateway.testsupport.ConfigFixtures;
 import de.cuioss.test.generator.Generators;
 import de.cuioss.test.generator.junit.EnableGeneratorController;
@@ -927,7 +928,7 @@ class RouteTest {
                 .effectiveForward(ForwardConfig.builder().headersAllow(List.of("Accept")).build())
                 .retryEnabled(true)
                 .notModifiedEnabled(true)
-                .locationRewriter(new LocationRewriter(upstream(), match.matchKey(), match.isExact()));
+                .locationRewriter(new LocationRewriter(upstream(), match.matchKey(), match.isExact(), PathParameterPolicy.REFUSE));
     }
 
     private static Route fullyResolvedAssetRoute() {

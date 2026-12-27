@@ -22,6 +22,7 @@ import java.util.Optional;
 
 import de.cuioss.http.security.config.SecurityConfiguration;
 import de.cuioss.http.security.core.HttpSecurityValidator;
+import de.cuioss.http.security.core.UrlSecurityFailureType;
 import de.cuioss.http.security.exceptions.UrlSecurityException;
 import de.cuioss.http.security.monitoring.SecurityEventCounter;
 import de.cuioss.http.security.pipeline.PipelineFactory;
@@ -61,8 +62,8 @@ class LocationPathReviewTest {
                 "/users/profile"})
         @DisplayName("admits an ordinary gateway path, including encodings that are not separators")
         void admitsOrdinaryPaths(String path) {
-            assertTrue(LocationPathReview.refusalReason(path).isEmpty(),
-                    () -> "'" + path + "' should be admitted, got: " + LocationPathReview.refusalReason(path));
+            assertTrue(LocationPathReview.refusalReason(path, PathParameterPolicy.REFUSE).isEmpty(),
+                    () -> "'" + path + "' should be admitted, got: " + LocationPathReview.refusalReason(path, PathParameterPolicy.REFUSE));
         }
     }
 
@@ -79,7 +80,7 @@ class LocationPathReviewTest {
         @ValueSource(strings = {"//evil.example", "//evil.example/path", "//"})
         @DisplayName("refuses a scheme-relative leading '//'")
         void refusesSchemeRelative(String path) {
-            assertTrue(LocationPathReview.refusalReason(path).orElse("").contains("scheme-relative"),
+            assertTrue(LocationPathReview.refusalReason(path, PathParameterPolicy.REFUSE).orElse("").contains("scheme-relative"),
                     () -> "expected a scheme-relative refusal for '" + path + "'");
         }
 
@@ -89,7 +90,7 @@ class LocationPathReviewTest {
                 "/a/x%2fy", "/a/%5c%2Fx", "/svc/v1/a%2f..%2f..%2fadmin"})
         @DisplayName("refuses a percent-encoded '/' or '\\' in either case spelling")
         void refusesEncodedSeparator(String path) {
-            assertTrue(LocationPathReview.refusalReason(path).orElse("").contains("percent-encoded"),
+            assertTrue(LocationPathReview.refusalReason(path, PathParameterPolicy.REFUSE).orElse("").contains("percent-encoded"),
                     () -> "expected an encoded-separator refusal for '" + path + "'");
         }
 
@@ -98,7 +99,7 @@ class LocationPathReviewTest {
                 "/a/../b", "/a/./b", "/a/..", "/a/.", "/%2e%2e/b", "/%2E/b", "/a/.%2e/b", "/svc/v1/items/.."})
         @DisplayName("refuses a dot segment in either its literal or its %2e spelling")
         void refusesDotSegment(String path) {
-            assertTrue(LocationPathReview.refusalReason(path).orElse("").contains("dot-segment"),
+            assertTrue(LocationPathReview.refusalReason(path, PathParameterPolicy.REFUSE).orElse("").contains("dot-segment"),
                     () -> "expected a dot-segment refusal for '" + path + "'");
         }
 
@@ -106,10 +107,10 @@ class LocationPathReviewTest {
         @DisplayName("treats only '.' and '..' as dot segments, not every segment containing a dot")
         void doesNotRefuseSegmentsThatMerelyContainDots() {
             assertAll(
-                    () -> assertTrue(LocationPathReview.refusalReason("/a/...").isEmpty(), "'...' is not a dot segment"),
-                    () -> assertTrue(LocationPathReview.refusalReason("/a/..b").isEmpty(), "'..b' is not a dot segment"),
-                    () -> assertTrue(LocationPathReview.refusalReason("/a/b..").isEmpty(), "'b..' is not a dot segment"),
-                    () -> assertTrue(LocationPathReview.refusalReason("/a/%2eb").isEmpty(),
+                    () -> assertTrue(LocationPathReview.refusalReason("/a/...", PathParameterPolicy.REFUSE).isEmpty(), "'...' is not a dot segment"),
+                    () -> assertTrue(LocationPathReview.refusalReason("/a/..b", PathParameterPolicy.REFUSE).isEmpty(), "'..b' is not a dot segment"),
+                    () -> assertTrue(LocationPathReview.refusalReason("/a/b..", PathParameterPolicy.REFUSE).isEmpty(), "'b..' is not a dot segment"),
+                    () -> assertTrue(LocationPathReview.refusalReason("/a/%2eb", PathParameterPolicy.REFUSE).isEmpty(),
                             "'%2eb' decodes to '.b', which is not a dot segment"));
         }
 
@@ -156,9 +157,9 @@ class LocationPathReviewTest {
                     () -> assertFalse(LocationPathReview.carriesEncodedSeparator(path),
                             () -> "'" + path + "' must not be caught by the local separator test, or the row"
                                     + " would not prove the delegation"),
-                    () -> assertTrue(LocationPathReview.refusalReason(path).orElse("").contains("cui-http"),
+                    () -> assertTrue(LocationPathReview.refusalReason(path, PathParameterPolicy.REFUSE).orElse("").contains("cui-http"),
                             () -> "expected a delegated refusal for '" + path + "', got: "
-                                    + LocationPathReview.refusalReason(path)));
+                                    + LocationPathReview.refusalReason(path, PathParameterPolicy.REFUSE)));
         }
 
         @Test
@@ -168,10 +169,95 @@ class LocationPathReviewTest {
             String overCap = "/" + "a".repeat(1024);
 
             assertAll(
-                    () -> assertTrue(LocationPathReview.refusalReason(atCap).isEmpty(),
+                    () -> assertTrue(LocationPathReview.refusalReason(atCap, PathParameterPolicy.REFUSE).isEmpty(),
                             "a 1024-character path is within the strict policy's cap"),
-                    () -> assertTrue(LocationPathReview.refusalReason(overCap).orElse("").contains("cui-http"),
+                    () -> assertTrue(LocationPathReview.refusalReason(overCap, PathParameterPolicy.REFUSE).orElse("").contains("cui-http"),
                             "a 1025-character path is refused by the length stage"));
+        }
+    }
+
+    /**
+     * The one dimension of the review that is an input: a path (matrix) parameter is refused under
+     * {@link PathParameterPolicy#REFUSE} and admitted under {@link PathParameterPolicy#ADMIT}, in the
+     * literal and in both percent-encoded spellings alike. Every other refusal is the same under both.
+     */
+    @Nested
+    @DisplayName("path-parameter policy")
+    class PathParameters {
+
+        @ParameterizedTest(name = "refuses {0}")
+        @ValueSource(strings = {
+                "/a;x=1/b",
+                "/a%3Bx=1/b",
+                "/a%3bx=1/b",
+                "/app;jsessionid=0A1B2C",
+                "/app/items;"})
+        @DisplayName("REFUSE refuses every spelling of the ';' in fixed text that names the matrix parameter")
+        void refusesEverySpellingUnderRefuse(String path) {
+            String reason = LocationPathReview.refusalReason(path, PathParameterPolicy.REFUSE).orElse("");
+
+            assertAll(path,
+                    () -> assertTrue(reason.contains("matrix parameter (';'"),
+                            () -> "the reason must tell an operator what is wrong, got: '" + reason + "'"),
+                    () -> assertFalse(reason.contains("MATRIX_PARAMETER_DETECTED"),
+                            () -> "the reason names the construct, not the library's failure type: " + reason),
+                    () -> assertFalse(reason.contains(path),
+                            () -> "the reason must not echo the reviewed value (CWE-117): " + reason));
+        }
+
+        @ParameterizedTest(name = "admits {0}")
+        @ValueSource(strings = {
+                "/a;x=1/b",
+                "/a%3Bx=1/b",
+                "/a%3bx=1/b",
+                "/app;jsessionid=0A1B2C",
+                "/app/items;"})
+        @DisplayName("ADMIT admits every spelling of the ';'")
+        void admitsEverySpellingUnderAdmit(String path) {
+            // Admitted on purpose: the caller's gateway answers a request for this path, because its
+            // gateway-wide profile is 'lenient' (ADR-0024). A ';' cannot name another origin.
+            assertEquals(Optional.empty(), LocationPathReview.refusalReason(path, PathParameterPolicy.ADMIT));
+        }
+
+        @ParameterizedTest(name = "still refuses {0}")
+        @ValueSource(strings = {
+                "//evil.example;x",
+                "/a;x/y%2fz",
+                "/a;x/%5Cevil.example",
+                "/a;x/../b",
+                "/a/..;/b",
+                "/a/%2e%2e;x/b",
+                "/a;x/./b",
+                "/a;x/%252Fb",
+                "/a;x/b%00"})
+        @DisplayName("ADMIT relaxes nothing but the ';': every other refusal stands beside one")
+        void keepsEveryOtherRefusalUnderAdmit(String path) {
+            assertTrue(LocationPathReview.refusalReason(path, PathParameterPolicy.ADMIT).isPresent(),
+                    () -> "'" + path + "' must be refused although its ';' is admitted");
+        }
+
+        @Test
+        @DisplayName("ADMIT keeps the 1024-character cap")
+        void keepsTheLengthCapUnderAdmit() {
+            String atCap = "/a;x/" + "a".repeat(1019);
+            String overCap = "/a;x/" + "a".repeat(1020);
+
+            assertAll(
+                    () -> assertEquals(Optional.empty(),
+                            LocationPathReview.refusalReason(atCap, PathParameterPolicy.ADMIT),
+                            "a 1024-character path is within the cap"),
+                    () -> assertTrue(LocationPathReview.refusalReason(overCap, PathParameterPolicy.ADMIT).isPresent(),
+                            "a 1025-character path is refused by the length stage"));
+        }
+
+        @Test
+        @DisplayName("the policy is ADMIT exactly for a configuration that admits path parameters")
+        void derivesThePolicyFromTheGatewayConfiguration() {
+            assertAll(
+                    () -> assertEquals(PathParameterPolicy.REFUSE, PathParameterPolicy.of(SecurityConfiguration.strict())),
+                    () -> assertEquals(PathParameterPolicy.REFUSE,
+                            PathParameterPolicy.of(SecurityConfiguration.paranoid())),
+                    () -> assertEquals(PathParameterPolicy.ADMIT, PathParameterPolicy.of(SecurityConfiguration.lenient())));
         }
     }
 
@@ -212,10 +298,10 @@ class LocationPathReviewTest {
         void scopesTheReviewToThePath() {
             assertAll(
                     () -> assertTrue(LocationPathReview.refusalReason(
-                                    LocationPathReview.pathPortion("/app/items?next=%2Fx")).isEmpty(),
+                                    LocationPathReview.pathPortion("/app/items?next=%2Fx"), PathParameterPolicy.REFUSE).isEmpty(),
                             "an encoded separator in the query is not the path's"),
                     () -> assertTrue(LocationPathReview.refusalReason(
-                                    LocationPathReview.pathPortion("/%2F%2Fevil.example?next=/app")).isPresent(),
+                                    LocationPathReview.pathPortion("/%2F%2Fevil.example?next=/app"), PathParameterPolicy.REFUSE).isPresent(),
                             "an encoded separator in the path is refused whatever follows it"));
         }
     }
@@ -249,7 +335,7 @@ class LocationPathReviewTest {
                     () -> assertDoesNotThrow(() -> pipeline.validate(path),
                             () -> "the cui-http URL_PATH pipeline normalizes '" + path + "' instead of refusing"
                                     + " it — that is why this review keeps its own test for the spelling"),
-                    () -> assertTrue(LocationPathReview.refusalReason(path).isPresent(),
+                    () -> assertTrue(LocationPathReview.refusalReason(path, PathParameterPolicy.REFUSE).isPresent(),
                             () -> "'" + path + "' must still be refused by the review"));
         }
 
@@ -266,8 +352,32 @@ class LocationPathReviewTest {
             assertAll(
                     () -> assertThrows(UrlSecurityException.class, () -> pipeline.validate(path),
                             () -> "the cui-http URL_PATH pipeline refuses '" + path + "' under its strict preset"),
-                    () -> assertTrue(LocationPathReview.refusalReason(path).isPresent(),
+                    () -> assertTrue(LocationPathReview.refusalReason(path, PathParameterPolicy.REFUSE).isPresent(),
                             () -> "'" + path + "' is refused by the review on its own terms"));
+        }
+
+        @ParameterizedTest(name = "library refuses {0} under strict and admits it once path parameters are admitted")
+        @ValueSource(strings = {
+                "/a;x=1/b",
+                "/a%3Bx=1/b",
+                "/a%3bx=1/b"})
+        @DisplayName("the library owns the path parameter: refused as MATRIX_PARAMETER_DETECTED, in either spelling")
+        void libraryOwnsThePathParameter(String path) {
+            HttpSecurityValidator admitting = PipelineFactory.createUrlPathPipeline(
+                    SecurityConfiguration.strict().withPathParameters(true), new SecurityEventCounter());
+
+            UrlSecurityException refusal = assertThrows(UrlSecurityException.class, () -> pipeline.validate(path),
+                    () -> "the cui-http URL_PATH pipeline refuses '" + path + "' under its strict preset");
+
+            assertAll(path,
+                    () -> assertEquals(UrlSecurityFailureType.MATRIX_PARAMETER_DETECTED, refusal.getFailureType(),
+                            "the review reads this type to report the matrix parameter in fixed text"),
+                    () -> assertEquals(Optional.of("/a;x=1/b"), assertDoesNotThrow(() -> admitting.validate(path)),
+                            "with path parameters admitted the library returns the ';' live and strips nothing"),
+                    () -> assertTrue(LocationPathReview.refusalReason(path, PathParameterPolicy.REFUSE).isPresent(),
+                            "the review needs no test of its own for the ';'"),
+                    () -> assertTrue(LocationPathReview.refusalReason(path, PathParameterPolicy.ADMIT).isEmpty(),
+                            "and admits it where the caller's policy does"));
         }
 
         @Test

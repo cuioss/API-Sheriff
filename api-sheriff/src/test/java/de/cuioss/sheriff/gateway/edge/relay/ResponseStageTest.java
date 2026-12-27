@@ -30,6 +30,7 @@ import de.cuioss.sheriff.gateway.config.model.ResolvedUpstream;
 import de.cuioss.sheriff.gateway.edge.end.ResponseEnd;
 import de.cuioss.sheriff.gateway.edge.upstream.DispatchStage;
 import de.cuioss.sheriff.gateway.http.GatewayCookies;
+import de.cuioss.sheriff.gateway.http.PathParameterPolicy;
 import de.cuioss.sheriff.gateway.routing.LocationRewriter;
 import de.cuioss.sheriff.gateway.testsupport.Awaits;
 import de.cuioss.sheriff.gateway.testsupport.ConfigFixtures;
@@ -223,7 +224,7 @@ class ResponseStageTest {
     class LocationRewrite {
 
         private final LocationRewriter rewriter =
-                new LocationRewriter(new ResolvedUpstream("https", "backend", 8443, "/svc/v1"), "/api", false);
+                new LocationRewriter(new ResolvedUpstream("https", "backend", 8443, "/svc/v1"), "/api", false, PathParameterPolicy.REFUSE);
 
         @ParameterizedTest
         @ValueSource(strings = {"Location", "location", "LOCATION"})

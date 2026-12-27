@@ -27,12 +27,19 @@ import de.cuioss.sheriff.gateway.events.GatewayException;
  * <p>
  * The GW-01 threat is a decoding split: the gateway authorizes one interpretation of a path while
  * the upstream dispatches a different one, letting a request slip past route/verb-gate/auth/whitelist
- * checks. The guard closes it by rejecting the two constructs that make a path multi-valued —
- * <strong>an encoded path separator</strong> ({@code %2f} / {@code %2F}, and the encoded backslash
- * {@code %5c} / {@code %5C}) and a <strong>matrix parameter</strong> ({@code ;}) — with a 400
- * {@link EventType#SECURITY_FILTER_VIOLATION}. The guard inspects the raw inbound path (before
+ * checks. The guard closes the half of it no security profile may open: it rejects <strong>an encoded
+ * path separator</strong> ({@code %2f} / {@code %2F}, and the encoded backslash {@code %5c} /
+ * {@code %5C}) with a 400 {@link EventType#SECURITY_FILTER_VIOLATION}, under every profile, because
+ * the {@code lenient} preset of cui-http admits both. The guard inspects the raw inbound path (before
  * normalization can hide the ambiguity) and additionally asserts that stage 1 recorded exactly one
  * {@link PipelineRequest#canonicalPath() canonical path}, which every later stage then consumes.
+ * <p>
+ * <strong>A path (matrix) parameter is not judged here.</strong> A {@code ;} in the path, written
+ * literally or as {@code %3B} / {@code %3b}, is decided by the cui-http URL-path pipeline that
+ * {@link BasicChecksStage} runs directly before this guard, under the gateway-wide security profile:
+ * {@code strict} and {@code paranoid} refuse both spellings as {@code MATRIX_PARAMETER_DETECTED},
+ * {@code lenient} admits both, as {@code SecurityConfiguration.lenient()} does (ADR-0024). A second
+ * test of the raw path here would give the two spellings two answers.
  *
  * @author API Sheriff Team
  * @since 1.0
@@ -41,14 +48,13 @@ public final class CanonicalPathGuard {
 
     private static final String ENCODED_SLASH = "%2f";
     private static final String ENCODED_BACKSLASH = "%5c";
-    private static final char MATRIX_PARAM = ';';
 
     /**
      * Rejects ambiguous path encodings and asserts the single-canonical-path invariant.
      *
      * @param request the in-flight request context; its canonical path must be set (stage 1)
      * @throws GatewayException with {@link EventType#SECURITY_FILTER_VIOLATION} on an encoded
-     *                          separator or a matrix parameter
+     *                          separator
      */
     public void process(PipelineRequest request) {
         Objects.requireNonNull(request, "request");
@@ -59,9 +65,6 @@ public final class CanonicalPathGuard {
         }
         if (lowered.contains(ENCODED_BACKSLASH)) {
             throw violation("encoded backslash %5c");
-        }
-        if (rawPath.indexOf(MATRIX_PARAM) >= 0) {
-            throw violation("matrix parameter ';'");
         }
         if (request.canonicalPath() == null) {
             throw new IllegalStateException("Canonical path guard requires the canonical path resolved at stage 1");

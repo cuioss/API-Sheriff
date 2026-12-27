@@ -97,6 +97,7 @@ import de.cuioss.sheriff.gateway.config.model.SecurityDefaultsConfig;
 import de.cuioss.sheriff.gateway.config.model.SecurityFilterConfig;
 import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.forward.TcpPeerGate;
+import de.cuioss.sheriff.gateway.http.PathParameterPolicy;
 import de.cuioss.sheriff.gateway.quarkus.SheriffMetrics;
 import de.cuioss.sheriff.gateway.routing.Route;
 import de.cuioss.sheriff.gateway.routing.RouteTable;
@@ -1261,7 +1262,7 @@ public class GatewayEdgeRouteBffWiringTest {
                     pendingStore, bindingCodec, ROOT_RETURN_TARGET, List.of(), Clock.systemUTC());
             LoginFlow loginFlow = new LoginFlow(scopes -> {
                 throw new AssertionError("engine authorize must not be reached");
-            }, pendingStore, bindingCodec, ORIGIN, ROOT_RETURN_TARGET, Clock.systemUTC());
+            }, pendingStore, bindingCodec, ORIGIN, PathParameterPolicy.REFUSE, ROOT_RETURN_TARGET, Clock.systemUTC());
             BackchannelLogoutEndpoint backchannel = new BackchannelLogoutEndpoint(new BackchannelLogoutReceiver(
                             rawToken -> {
                                 throw new AssertionError("engine verify must not be reached");
@@ -1272,7 +1273,7 @@ public class GatewayEdgeRouteBffWiringTest {
             UserInfoEndpoint userInfo = new UserInfoEndpoint(sessionBinding,
                     new ClaimAllowlistFilter(List.of("sub"), List.of("sub")),
                     session -> Map.of("sub", session.sub()));
-            LoginInitiationEndpoint login = new LoginInitiationEndpoint(loginFlow, sessionBinding, ORIGIN,
+            LoginInitiationEndpoint login = new LoginInitiationEndpoint(loginFlow, sessionBinding, ORIGIN, PathParameterPolicy.REFUSE,
                     engineFreeReturnTargetScopes());
 
             return new BffRuntime(sessionStage, new CsrfDefence(Set.of(ORIGIN)), stepUp, callback,
@@ -1506,16 +1507,19 @@ public class GatewayEdgeRouteBffWiringTest {
      * the {@code /keys} prefix. Each request is answered in one of three ways, told apart by the answer
      * itself — the key set, the stub upstream, or the {@code 400} of the pre-route floor.
      * <p>
-     * Two findings are pinned, under the {@code strict} and the {@code lenient} baseline alike:
+     * Two findings are pinned, each under the {@code strict} and the {@code lenient} baseline:
      * <ul>
      *   <li><strong>A path carrying a percent-encoded character is reached by no spelling.</strong> The
      *       request spelled as configured decodes to the canonical spelling, which is not reserved and
      *       is proxied; a spelling that would decode to the configured string is refused as double
      *       encoding.</li>
-     *   <li><strong>A path carrying a matrix parameter is not reached by the request spelled as
-     *       configured</strong>, which the canonical-path guard refuses. It <em>is</em> reached by the
-     *       spelling that percent-encodes the {@code ;}: the guard reads the raw path, and the registry
-     *       matches the decoded one.</li>
+     *   <li><strong>A path carrying a matrix parameter follows the gateway-wide profile, and its
+     *       spellings get one answer.</strong> Under {@code strict} the pre-route path check refuses
+     *       the {@code ;} written literally and as {@code %3B} / {@code %3b}, so no spelling reaches
+     *       the key set. Under {@code lenient} that check admits all three, the canonical path carries
+     *       a live {@code ;} and the registry matches it, so every spelling reaches the key set. The
+     *       boot refuses such a path under both profiles: it is matched by exact equality, and a hop
+     *       that strips path parameters would ask for another path (ADR-0089).</li>
      * </ul>
      * The paths and the request spellings are literals on purpose: each is the one spelling the claim
      * is about.
@@ -1608,18 +1612,19 @@ public class GatewayEdgeRouteBffWiringTest {
         @ParameterizedTest(name = "profile {0}: GET {1} is {2}")
         @CsvSource({
                 "strict,/keys/client;v=1,REFUSED",
-                "strict,/keys/client%3Bv=1,KEY_SET",
-                "strict,/keys/client%3bv=1,KEY_SET",
-                "lenient,/keys/client;v=1,REFUSED",
+                "strict,/keys/client%3Bv=1,REFUSED",
+                "strict,/keys/client%3bv=1,REFUSED",
+                "lenient,/keys/client;v=1,KEY_SET",
                 "lenient,/keys/client%3Bv=1,KEY_SET",
                 "lenient,/keys/client%3bv=1,KEY_SET"})
-        @DisplayName("a path with a matrix parameter: the configured spelling is refused, the spelling with the ';' percent-encoded reaches the key set")
-        void shouldReachAMatrixParameterPathOnlyWithTheSemicolonEncoded(String profile, String requestUri,
+        @DisplayName("a path with a matrix parameter: strict refuses every spelling of the ';', lenient lets every spelling reach the key set")
+        void shouldGiveEverySpellingOfAMatrixParameterPathTheAnswerOfTheProfile(String profile, String requestUri,
                 Answered expected) throws Exception {
             HttpServer front = startEdge(profile, MATRIX_PARAMETER_PATH);
 
             assertEquals(expected, answered(front, requestUri),
-                    "the canonical-path guard reads the raw path, the registry matches the decoded one");
+                    "the pre-route path check decides the ';' under the gateway-wide profile, and gives the "
+                            + "literal and the percent-encoded spelling one answer");
         }
 
         /**
@@ -2774,7 +2779,7 @@ public class GatewayEdgeRouteBffWiringTest {
         BindingCookieCodec bindingCodec = new BindingCookieCodec(PendingAuthorizationRecord.FIXED_TTL);
         Duration ttl = Duration.ofHours(1);
 
-        LoginFlow loginFlow = new LoginFlow(authorization, pendingStore, bindingCodec, ORIGIN, ROOT_RETURN_TARGET,
+        LoginFlow loginFlow = new LoginFlow(authorization, pendingStore, bindingCodec, ORIGIN, PathParameterPolicy.REFUSE, ROOT_RETURN_TARGET,
                 Clock.systemUTC());
 
         SessionAuthenticationStage sessionStage = stageLoginThroughFlow
@@ -2811,7 +2816,7 @@ public class GatewayEdgeRouteBffWiringTest {
                 new ClaimAllowlistFilter(List.of("sub"), List.of("sub")),
                 session -> Map.of("sub", session.sub()));
 
-        LoginInitiationEndpoint login = new LoginInitiationEndpoint(loginFlow, binding, ORIGIN,
+        LoginInitiationEndpoint login = new LoginInitiationEndpoint(loginFlow, binding, ORIGIN, PathParameterPolicy.REFUSE,
                 engineFreeReturnTargetScopes());
 
         return new BffRuntime(sessionStage, csrf, stepUp, callback, () -> logoutEndpoint(binding), backchannel,
@@ -2888,7 +2893,7 @@ public class GatewayEdgeRouteBffWiringTest {
      */
     private static StepUpEndpoint engineFreeStepUpEndpoint(SessionWidening widening, SessionBinding binding,
             StepUpCoordinator stepUp) {
-        return new StepUpEndpoint(widening, binding, engineFreeReturnTargetScopes(), ORIGIN, ROOT_RETURN_TARGET,
+        return new StepUpEndpoint(widening, binding, engineFreeReturnTargetScopes(), ORIGIN, PathParameterPolicy.REFUSE, ROOT_RETURN_TARGET,
                 new CsrfDefence(Set.of(ORIGIN)).withGatewayOrigin(ORIGIN), stepUp, new StepUpCompletionPage(ORIGIN));
     }
 
@@ -2898,7 +2903,7 @@ public class GatewayEdgeRouteBffWiringTest {
      * consume a resolved scope set.
      */
     private static ReturnTargetScopes engineFreeReturnTargetScopes() {
-        return new ReturnTargetScopes(new RouteTable(List.of()), ORIGIN, List.of());
+        return new ReturnTargetScopes(new RouteTable(List.of()), ORIGIN, PathParameterPolicy.REFUSE, List.of());
     }
 
     /**
@@ -2910,7 +2915,7 @@ public class GatewayEdgeRouteBffWiringTest {
             BindingCookieCodec bindingCodec) {
         return new SessionWidening((scopes, silent) -> {
             throw new AssertionError("engine widening authorize must not be reached");
-        }, pendingStore, bindingCodec, ORIGIN, ROOT_RETURN_TARGET, Clock.systemUTC());
+        }, pendingStore, bindingCodec, ORIGIN, PathParameterPolicy.REFUSE, ROOT_RETURN_TARGET, Clock.systemUTC());
     }
 
     private static LogoutEndpoint logoutEndpoint(SessionBinding binding) {

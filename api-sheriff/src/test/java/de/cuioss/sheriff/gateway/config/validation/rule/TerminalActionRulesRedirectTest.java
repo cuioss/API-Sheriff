@@ -41,6 +41,7 @@ import de.cuioss.sheriff.gateway.config.model.Require;
 import de.cuioss.sheriff.gateway.config.model.ResolvedTopology;
 import de.cuioss.sheriff.gateway.config.model.ResolvedUpstream;
 import de.cuioss.sheriff.gateway.config.model.RouteConfig;
+import de.cuioss.sheriff.gateway.config.model.SecurityDefaultsConfig;
 import de.cuioss.sheriff.gateway.config.model.TokenValidationConfig;
 import de.cuioss.sheriff.gateway.config.model.UpstreamConfig;
 import de.cuioss.sheriff.gateway.config.validation.ConfigValidator;
@@ -109,6 +110,13 @@ class TerminalActionRulesRedirectTest {
                 .auth(AuthConfig.builder().require(Require.NONE).build())
                 .routes(List.of(route))
                 .build();
+    }
+
+    /** Validates one redirect route under the given gateway-wide {@code security_defaults.profile}. */
+    private List<ConfigError> validateUnder(String profile, RouteConfig route) {
+        return validator.validate(GatewayConfig.builder().version(1)
+                        .securityDefaults(SecurityDefaultsConfig.builder().profile(profile).build()).build(),
+                List.of(endpoint(null, route)), new ResolvedTopology(Map.of()));
     }
 
     private List<ConfigError> validate(RouteConfig route) {
@@ -213,6 +221,55 @@ class TerminalActionRulesRedirectTest {
             List<ConfigError> errors = validate(redirectRoute(routeId(), redirect(location, true, false)).build());
 
             assertTrue(errors.isEmpty(), () -> "gateway path '" + location + "' should be admitted, got: " + errors);
+        }
+
+        /**
+         * A redirect location is a path the client will request next, so a matrix parameter in it
+         * follows the gateway-wide profile: every gateway but a {@code lenient} one would answer the
+         * redirected request {@code 400}. The spellings are literals on purpose.
+         */
+        @ParameterizedTest(name = "refuses {0} on a strict gateway")
+        @ValueSource(strings = {"/app;v=1/home", "/app%3Bv=1/home", "/app%3bv=1/home", "/app;jsessionid=0A?x=1"})
+        @DisplayName("Should refuse a matrix parameter in the path on a strict gateway, naming it")
+        void shouldRefuseAMatrixParameterOnAStrictGateway(String location) {
+            String id = routeId();
+
+            List<ConfigError> errors = validateUnder("strict", redirectRoute(id, redirect(location, false, false)).build());
+
+            assertRefused(errors, ROUTES_POINTER, "matrix parameter (';'");
+        }
+
+        @ParameterizedTest(name = "admits {0} on a lenient gateway")
+        @ValueSource(strings = {"/app;v=1/home", "/app%3Bv=1/home", "/app%3bv=1/home", "/app;jsessionid=0A?x=1"})
+        @DisplayName("Should admit a matrix parameter in the path on a lenient gateway")
+        void shouldAdmitAMatrixParameterOnALenientGateway(String location) {
+            List<ConfigError> errors =
+                    validateUnder("lenient", redirectRoute(routeId(), redirect(location, false, false)).build());
+
+            // Admitted on purpose: a lenient gateway answers a request for this path (ADR-0024).
+            assertTrue(errors.isEmpty(), () -> "'" + location + "' should be admitted, got: " + errors);
+        }
+
+        @ParameterizedTest(name = "still refuses {0} on a lenient gateway")
+        @ValueSource(strings = {"//evil.example;x", "/app;x/../admin", "/app/..;/admin", "/app;x%2fy"})
+        @DisplayName("Should keep every other refusal on a lenient gateway")
+        void shouldKeepEveryOtherRefusalOnALenientGateway(String location) {
+            String id = routeId();
+
+            List<ConfigError> errors =
+                    validateUnder("lenient", redirectRoute(id, redirect(location, false, false)).build());
+
+            assertRefused(errors, ROUTES_POINTER, "route '%s' redirect location".formatted(id));
+        }
+
+        @ParameterizedTest(name = "profile {0}")
+        @ValueSource(strings = {"strict", "lenient"})
+        @DisplayName("Should admit a ';' in the query under either profile: only the path is reviewed")
+        void shouldAdmitASemicolonInTheQuery(String profile) {
+            List<ConfigError> errors =
+                    validateUnder(profile, redirectRoute(routeId(), redirect("/a/b?x=1;y=2", false, false)).build());
+
+            assertTrue(errors.isEmpty(), errors::toString);
         }
 
         @Test

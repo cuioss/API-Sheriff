@@ -37,6 +37,7 @@ import de.cuioss.sheriff.gateway.bff.session.SessionBinding;
 import de.cuioss.sheriff.gateway.bff.session.SessionRecord;
 import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.events.GatewayException;
+import de.cuioss.sheriff.gateway.http.PathParameterPolicy;
 import de.cuioss.sheriff.token.client.flow.StepUpChallengeParser.StepUpChallenge;
 import de.cuioss.tools.logging.CuiLogger;
 import org.jspecify.annotations.Nullable;
@@ -71,7 +72,7 @@ import org.jspecify.annotations.Nullable;
  * the return URL, the cookie, a token nor a session id reaches the log.
  * <p>
  * <strong>Return-URL safety (never an open redirect).</strong> The {@code returnUrl} parameter is
- * same-origin-validated through {@link PendingAuthorizationRecord#sameOrigin(String, String)}; an
+ * same-origin-validated through {@link PendingAuthorizationRecord#sameOrigin}; an
  * absent, cross-origin, schema-relative ({@code //host}), backslash-authority or unparseable target
  * falls back to the configured {@code oidc.login.default_return_url}, exactly as a login does.
  * <p>
@@ -164,6 +165,7 @@ public final class StepUpEndpoint {
     private final SessionBinding sessionBinding;
     private final ReturnTargetScopes returnTargetScopes;
     private final String gatewayOrigin;
+    private final PathParameterPolicy pathParameters;
     private final String defaultReturnUrl;
     private final CsrfDefence stepUpDefence;
     private final StepUpCoordinator stepUpCoordinator;
@@ -180,6 +182,8 @@ public final class StepUpEndpoint {
      *                           route needs
      * @param gatewayOrigin      the gateway's own origin (the {@code redirect_uri} origin) used to
      *                           same-origin-validate the return URL
+     * @param pathParameters     whether the gateway-wide security profile admits a matrix parameter
+     *                           ({@code ;}) in a request path, and so in a return URL
      * @param defaultReturnUrl   the resolved {@code oidc.login.default_return_url} ({@code /} when
      *                           unset): the landing when no valid same-origin return URL is supplied
      * @param stepUpDefence      the defence whose step-up navigation proof the upstream-signalled
@@ -193,12 +197,13 @@ public final class StepUpEndpoint {
     // would only regroup the runtime producer's wiring without removing one.
     @SuppressWarnings("java:S107")
     public StepUpEndpoint(SessionWidening sessionWidening, SessionBinding sessionBinding,
-            ReturnTargetScopes returnTargetScopes, String gatewayOrigin, String defaultReturnUrl,
-            CsrfDefence stepUpDefence, StepUpCoordinator stepUpCoordinator, StepUpCompletionPage completionPage) {
+            ReturnTargetScopes returnTargetScopes, String gatewayOrigin, PathParameterPolicy pathParameters,
+            String defaultReturnUrl, CsrfDefence stepUpDefence, StepUpCoordinator stepUpCoordinator, StepUpCompletionPage completionPage) {
         this.sessionWidening = Objects.requireNonNull(sessionWidening, "sessionWidening");
         this.sessionBinding = Objects.requireNonNull(sessionBinding, "sessionBinding");
         this.returnTargetScopes = Objects.requireNonNull(returnTargetScopes, "returnTargetScopes");
         this.gatewayOrigin = Objects.requireNonNull(gatewayOrigin, "gatewayOrigin");
+        this.pathParameters = Objects.requireNonNull(pathParameters, "pathParameters");
         this.defaultReturnUrl = Objects.requireNonNull(defaultReturnUrl, "defaultReturnUrl");
         this.stepUpDefence = Objects.requireNonNull(stepUpDefence, "stepUpDefence");
         this.stepUpCoordinator = Objects.requireNonNull(stepUpCoordinator, "stepUpCoordinator");
@@ -236,7 +241,7 @@ public final class StepUpEndpoint {
         }
         SessionRecord live = session.get();
 
-        String target = returnUrl != null && PendingAuthorizationRecord.sameOrigin(returnUrl, gatewayOrigin)
+        String target = returnUrl != null && PendingAuthorizationRecord.sameOrigin(returnUrl, gatewayOrigin, pathParameters)
                 ? returnUrl : defaultReturnUrl;
         Set<String> needed = returnTargetScopes.resolve(target);
         if (live.grantedScopes().containsAll(needed)) {

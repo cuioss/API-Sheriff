@@ -28,6 +28,7 @@ import java.util.Set;
 import de.cuioss.sheriff.gateway.asset.DirectoryAssetSource;
 import de.cuioss.sheriff.gateway.config.ConfigLogMessages;
 import de.cuioss.sheriff.gateway.config.PolicyBlock.ScopeChain;
+import de.cuioss.sheriff.gateway.config.RouteTableBuilder;
 import de.cuioss.sheriff.gateway.config.load.ConfigError;
 import de.cuioss.sheriff.gateway.config.model.AnchorConfig;
 import de.cuioss.sheriff.gateway.config.model.AnchorType;
@@ -39,6 +40,7 @@ import de.cuioss.sheriff.gateway.config.model.RedirectConfig;
 import de.cuioss.sheriff.gateway.config.model.ResolvedTopology;
 import de.cuioss.sheriff.gateway.config.model.RouteConfig;
 import de.cuioss.sheriff.gateway.http.LocationPathReview;
+import de.cuioss.sheriff.gateway.http.PathParameterPolicy;
 import de.cuioss.tools.logging.CuiLogger;
 import lombok.experimental.UtilityClass;
 import org.jspecify.annotations.Nullable;
@@ -155,7 +157,7 @@ public class TerminalActionRules {
             validateAssetSource(endpoint, route, asset, topology, errors);
         }
         if (redirect != null) {
-            validateRedirectAction(endpoint, route, redirect, errors);
+            validateRedirectAction(endpoint, route, redirect, RouteTableBuilder.pathParameterPolicy(gateway), errors);
         }
     }
 
@@ -249,7 +251,7 @@ public class TerminalActionRules {
      * keys, never the location.
      */
     private static void validateRedirectAction(EndpointConfig endpoint, RouteConfig route, RedirectConfig redirect,
-            List<ConfigError> errors) {
+            PathParameterPolicy pathParameters, List<ConfigError> errors) {
         Protocol protocol = effectiveProtocol(route);
         if (protocol != Protocol.HTTP) {
             errors.add(new ConfigError(endpointFile(endpoint), ENDPOINT_ROUTES_POINTER,
@@ -264,7 +266,7 @@ public class TerminalActionRules {
                             + "allow_external to keep the redirect same-origin")
                             .formatted(renderForMessage(route.id()))));
         }
-        redirectLocationRefusal(redirect).ifPresent(reason -> errors.add(
+        redirectLocationRefusal(redirect, pathParameters).ifPresent(reason -> errors.add(
                 new ConfigError(endpointFile(endpoint), ENDPOINT_ROUTES_POINTER,
                         "route '%s' redirect location '%s' is refused: %s"
                                 .formatted(renderForMessage(route.id()), renderForMessage(redirect.location()), reason))));
@@ -279,7 +281,8 @@ public class TerminalActionRules {
      *
      * @return the refusal reason, or empty when the location is admitted
      */
-    private static Optional<String> redirectLocationRefusal(RedirectConfig redirect) {
+    private static Optional<String> redirectLocationRefusal(RedirectConfig redirect,
+            PathParameterPolicy pathParameters) {
         String location = redirect.location();
         if (location.isEmpty()) {
             return Optional.of("the location must not be empty");
@@ -291,7 +294,7 @@ public class TerminalActionRules {
             return Optional.of("keep_query appends the request query, which a '#' fragment would swallow");
         }
         if (location.startsWith("/")) {
-            return gatewayPathRefusal(location);
+            return gatewayPathRefusal(location, pathParameters);
         }
         if (!redirect.allowExternal()) {
             return Optional.of("without allow_external the location must be a gateway path starting with exactly one '/'");
@@ -306,13 +309,16 @@ public class TerminalActionRules {
     /**
      * The gateway-path half of the location review. The refusal set itself is not this class's own:
      * the path portion ({@link LocationPathReview#pathPortion(String)}) is handed to
-     * {@link LocationPathReview#refusalReason(String)}, the single place the gateway decides which
+     * {@link LocationPathReview#refusalReason(String, PathParameterPolicy)}, the single place the gateway decides which
      * {@code Location} path is dangerous, so this boot review, the runtime
      * {@code routing.LocationRewriter} mapping of an <em>upstream</em> {@code Location} and the BFF
      * return-URL check ({@code PendingAuthorizationRecord.sameOrigin}) cannot disagree (GW-13). That review covers the scheme-relative {@code //} prefix, the percent-encoded
      * separators, the dot segments, and everything the {@code cui-http} {@code URL_PATH} pipeline owns
      * — double encoding above all, which no hand-written substring test here ever caught
-     * ({@code /%252F%252Fevil.example}).
+     * ({@code /%252F%252Fevil.example}). A matrix parameter ({@code ;}) in the path follows the
+     * gateway-wide security profile: the location is a path a client will request, so it is admitted
+     * where {@code security_defaults.profile} is {@code lenient} and refused on every other gateway,
+     * which would answer the redirected request {@code 400}.
      * <p>
      * Two tests stay here rather than moving into that review, because a <em>configured</em> value is
      * scoped more widely than an upstream-supplied one. Both are applied to the whole location, query
@@ -331,14 +337,14 @@ public class TerminalActionRules {
      * A separator after the {@code ?} cannot form an authority, so this is a tightening for
      * operator-authored values, not a security necessity.
      */
-    private static Optional<String> gatewayPathRefusal(String location) {
+    private static Optional<String> gatewayPathRefusal(String location, PathParameterPolicy pathParameters) {
         if (location.indexOf('\\') >= 0) {
             return Optional.of("a backslash is read as '/' by browsers");
         }
         if (LocationPathReview.carriesEncodedSeparator(location)) {
             return Optional.of("a percent-encoded '/' or '\\' is decoded by intermediaries");
         }
-        return LocationPathReview.refusalReason(LocationPathReview.pathPortion(location));
+        return LocationPathReview.refusalReason(LocationPathReview.pathPortion(location), pathParameters);
     }
 
     /**

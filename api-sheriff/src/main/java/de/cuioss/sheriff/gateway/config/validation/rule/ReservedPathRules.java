@@ -44,10 +44,9 @@ import org.jspecify.annotations.Nullable;
  * that another reserved OIDC endpoint already claims. The reserved-path registry keeps the first
  * registration for a path, so the collision would otherwise drop the key-set endpoint without a
  * diagnostic. The same rule refuses a path that is not a canonical reserved path
- * ({@link #canonicalReservedPathRefusal}) — held to the canonical-path review of {@link PortalRules}, and
- * carrying neither a matrix parameter nor a percent-encoded character — because the path is matched by
- * exact equality with the canonical request path and a request that spells such a value as configured
- * would never be matched.
+ * ({@link PortalRules#canonicalPathRefusal}) — the one review every path the gateway itself serves is
+ * held to, which admits neither a matrix parameter nor a percent-encoded character — because the path
+ * is matched by exact equality with the canonical request path.
  * <p>
  * The reserved-path rules ({@link #validateUserInfo}, {@link #validateLoginPath} and
  * {@link #validateStepUpPath}) hold {@code oidc.user_info.path}, {@code oidc.login.path} and
@@ -58,10 +57,13 @@ import org.jspecify.annotations.Nullable;
  * request can reach; a backslash, a control character or whitespace is refused because a browser
  * reads {@code /\host} and {@code /<TAB>/host} as the scheme-relative {@code //host}. A path that
  * passes that shape check is then held to the same canonical form the client JWKS path is held to
- * ({@link #canonicalReservedPathRefusal}): no {@code //}, no dot segment, no matrix parameter
- * ({@code ;}) and no percent-encoded character, since a request that spells such a value as
- * configured is never matched by the reserved endpoint. Both refusals are reported on the key's own
- * JSON pointer.
+ * ({@link PortalRules#canonicalPathRefusal}): no {@code //}, no dot segment, no matrix parameter
+ * ({@code ;}) and no percent-encoded character. A matrix parameter is refused under every security
+ * profile, though the reason differs: under {@code strict} and {@code paranoid} no spelling of such
+ * a request passes the pre-route path check, so the endpoint would never be reached; under
+ * {@code lenient} every spelling passes and reaches it, but a hop that strips path parameters would
+ * see another path than the one matched here (ADR-0089). Both refusals are reported on the key's
+ * own JSON pointer.
  * <p>
  * The callback-and-logout rule ({@link #validateCallbackAndLogoutPaths}) holds the four reserved paths
  * of the {@code redirect_uri} and {@code logout} keys to that same shape and canonical-form review: the
@@ -157,12 +159,6 @@ public class ReservedPathRules {
     private static final ReservedPathKey CLIENT_JWKS_PATH = new ReservedPathKey("oidc client JWKS path",
             OIDC_CLIENT_JWKS_PATH_KEY, OIDC_CLIENT_JWKS_PATH_POINTER);
 
-    /** Opens a matrix parameter in a path segment; a reserved path must not carry one. */
-    private static final char MATRIX_PARAMETER_DELIMITER = ';';
-
-    /** Opens a percent-encoded octet; a reserved path must not carry one. */
-    private static final char PERCENT_SIGN = '%';
-
     /**
      * Rule: the client JWKS path must be a canonical gateway path, and must not be the path of another
      * reserved OIDC endpoint.
@@ -170,8 +166,8 @@ public class ReservedPathRules {
      * <strong>Canonical form.</strong> The reserved-path registry registers the path verbatim and the
      * edge matches it by exact equality with the canonical request path. A path that is not itself
      * canonical — a {@code //}, a dot segment, a {@code ?} or {@code #}, a matrix parameter, a
-     * percent-encoded character, or anything else {@link #canonicalReservedPathRefusal} names — is never
-     * matched by a request that spells it as configured, with two consequences: the key set is not
+     * percent-encoded character, or anything else {@link PortalRules#canonicalPathRefusal} names — is
+     * not reliably matched by a request that spells it as configured, with two consequences: the key set is not
      * published at the URL the operator registers, so in key mode the identity provider cannot fetch
      * the key that verifies the gateway's client assertion and every login fails without a boot
      * diagnostic; and in both client-authentication modes the canonical path such a request resolves
@@ -179,13 +175,14 @@ public class ReservedPathRules {
      * answer under the client's key-set URL. Such a path is refused instead, with a fixed reason that
      * never echoes the configured value.
      * <p>
-     * The claim is about the configured spelling, not about every request. A path carrying a
-     * percent-encoded character is matched by no request at all: the request path is decoded once
-     * and a second encoding layer is refused. A path carrying a matrix parameter <em>is</em> matched
-     * by a request that percent-encodes the {@code ;}, because the canonical-path guard reads the raw
-     * path and the registry matches the decoded one — which is no URL an operator registers, so the
-     * refusal stands on the configured spelling alone
-     * ({@code GatewayEdgeRouteBffWiringTest.NonCanonicalClientJwksPath} pins both).
+     * A path carrying a percent-encoded character is matched by no request at all: the request path
+     * is decoded once and a second encoding layer is refused. A path carrying a matrix parameter is
+     * matched by no request on a {@code strict} or {@code paranoid} gateway, where the pre-route path
+     * check refuses the {@code ;} in its literal and its {@code %3B} spelling alike, and by every
+     * spelling on a {@code lenient} gateway, where that check admits both. It is refused there too:
+     * the path is matched by exact equality, and a hop that strips path parameters would ask for
+     * another path ({@code GatewayEdgeRouteBffWiringTest.NonCanonicalClientJwksPath} pins all of
+     * it).
      * <p>
      * <strong>No collision.</strong> The reserved-path registry keeps the first registration for a
      * path and registers the client JWKS path last. A JWKS path that another key of the {@code oidc}
@@ -217,12 +214,13 @@ public class ReservedPathRules {
             return;
         }
         String path = oidc.effectiveClientJwksPath();
-        canonicalReservedPathRefusal(path).ifPresent(reason -> errors.add(new ConfigError(GATEWAY_FILE,
+        PortalRules.canonicalPathRefusal(path).ifPresent(reason -> errors.add(new ConfigError(GATEWAY_FILE,
                 OIDC_CLIENT_JWKS_PATH_POINTER,
-                ("%s must be a canonical gateway path: %s. A request that spells the path as configured "
-                        + "would never be answered by the key-set endpoint, and where such a request "
-                        + "resolves to a canonical path, the key-set endpoint would not be reserved "
-                        + "there — declare a canonical path, or omit the key for the default %s")
+                ("%s must be a canonical gateway path: %s. The key-set endpoint is matched by exact "
+                        + "equality with the canonical request path, so it would not reliably answer at the "
+                        + "configured path, and where a request for it resolves to a canonical path, the "
+                        + "key-set endpoint would not be reserved there — declare a canonical path, or omit "
+                        + "the key for the default %s")
                         .formatted(OIDC_CLIENT_JWKS_PATH_KEY, reason,
                                 OidcConfig.ClientAuthenticationSettings.DEFAULT_JWKS_PATH))));
         ReservedPathRegistry.reservedKind(oidc, path)
@@ -277,7 +275,7 @@ public class ReservedPathRules {
      * request path, which carries neither, so such a value names an endpoint no request
      * can reach. A backslash, a control character or whitespace is rejected too
      * ({@link #isAbsoluteGatewayPath}), and so is a path that is not in canonical form
-     * ({@link #canonicalReservedPathRefusal}).
+     * ({@link PortalRules#canonicalPathRefusal}).
      *
      * @param gateway the bound gateway document, whose {@code oidc.login.path} is judged
      * @param errors  the shared violation list every refusal is appended to
@@ -301,7 +299,7 @@ public class ReservedPathRules {
      * backslash, a control character or whitespace is rejected as well
      * ({@link #isAbsoluteGatewayPath}), because a browser reads a {@code step_up_url} naming
      * {@code /\host} or {@code /<TAB>/host} as the scheme-relative {@code //host}. A path that is not
-     * in canonical form ({@link #canonicalReservedPathRefusal}) is rejected as well. A
+     * in canonical form ({@link PortalRules#canonicalPathRefusal}) is rejected as well. A
      * collision with the application portal needs no rule here — the portal rules compare
      * {@code portal.path} against every reserved path, this one included. A collision with the client
      * JWKS path needs none here either: {@link #validateClientJwksPath} refuses it, naming both keys,
@@ -476,41 +474,6 @@ public class ReservedPathRules {
     }
 
     /**
-     * The reason a reserved path is not a canonical gateway path, or empty when it is one.
-     * <p>
-     * Every reserved path is registered verbatim and matched by exact equality with the canonical
-     * request path, so the client JWKS path, {@code oidc.user_info.path}, {@code oidc.login.path} and
-     * {@code oidc.step_up.path} are all held to this one review. It is
-     * {@link PortalRules#canonicalPathRefusal(String)} — the one {@code portal.path} is held to,
-     * reused here rather than restated: no {@code //}, no dot segment, no {@code ?} or {@code #} —
-     * followed by two refusals that review does not make. Both name a path that could never be
-     * answered at the URL an operator would register for it:
-     * <ul>
-     *   <li><strong>A matrix parameter.</strong> The canonical-path guard refuses every request whose
-     *       raw path carries a {@code ;}, so a request for the configured URL is answered {@code 400}
-     *       and never by the reserved endpoint.</li>
-     *   <li><strong>A {@code %}.</strong> The request path is percent-decoded before it is matched, so
-     *       an encoded character in the configured path never equals the decoded one the request
-     *       yields; and a request path carrying a second encoding layer is refused, so no request
-     *       yields the configured string either.</li>
-     * </ul>
-     * Every reason is fixed text; none echoes the configured value.
-     */
-    private static Optional<String> canonicalReservedPathRefusal(String path) {
-        Optional<String> shared = PortalRules.canonicalPathRefusal(path);
-        if (shared.isPresent()) {
-            return shared;
-        }
-        if (path.indexOf(MATRIX_PARAMETER_DELIMITER) >= 0) {
-            return Optional.of("a matrix parameter (';') is refused on every request path");
-        }
-        if (path.indexOf(PERCENT_SIGN) >= 0) {
-            return Optional.of("a percent-encoded character is decoded before the request path is matched");
-        }
-        return Optional.empty();
-    }
-
-    /**
      * The {@code gateway.yaml} key a reserved endpoint's path is declared under, for a refusal that has
      * to name it.
      */
@@ -543,11 +506,11 @@ public class ReservedPathRules {
      *       with a single {@code /}, carrying no query, no fragment, no backslash, no control character
      *       and no whitespace. The refused value is echoed through {@link RuleSupport#renderForMessage}, so it
      *       cannot forge boot log lines (CWE-117).</li>
-     *   <li><strong>Canonical form</strong> ({@link #canonicalReservedPathRefusal}), checked once the
+     *   <li><strong>Canonical form</strong> ({@link PortalRules#canonicalPathRefusal}), checked once the
      *       shape holds: no {@code //}, no dot segment, no matrix parameter ({@code ;}) and no
      *       percent-encoded character. The path is registered verbatim and matched by exact equality
      *       with the canonical request path, so a request that spells a non-canonical value as
-     *       configured never reaches the reserved endpoint. The reason is fixed text and the refusal
+     *       configured does not reliably reach the reserved endpoint. The reason is fixed text and the refusal
      *       echoes no configured value.</li>
      * </ol>
      * A value that fails the shape check is not held to the canonical form as well, so one defect is
@@ -564,11 +527,11 @@ public class ReservedPathRules {
                             + ABSOLUTE_GATEWAY_PATH_REQUIREMENT));
             return;
         }
-        canonicalReservedPathRefusal(path).ifPresent(reason -> errors.add(new ConfigError(GATEWAY_FILE,
+        PortalRules.canonicalPathRefusal(path).ifPresent(reason -> errors.add(new ConfigError(GATEWAY_FILE,
                 reservedPath.pointer(),
                 ("%s must be a canonical gateway path: %s. The path is matched by exact equality with the "
-                        + "canonical request path, so a request that spells it as configured would never reach "
-                        + "the reserved endpoint — declare a canonical path")
+                        + "canonical request path, so the reserved endpoint would not reliably answer at the "
+                        + "configured path — declare a canonical path")
                         .formatted(reservedPath.key(), reason))));
     }
 
@@ -601,7 +564,7 @@ public class ReservedPathRules {
      * tests guard the login return URL ({@code PendingAuthorizationRecord.sameOrigin}); whitespace
      * is refused alongside the control characters, so no blank of any kind passes. Percent-encoded
      * spellings, dot segments and matrix parameters are not judged here; a reserved path that passes
-     * this check is held to {@link #canonicalReservedPathRefusal} next.
+     * this check is held to {@link PortalRules#canonicalPathRefusal} next.
      */
     private static boolean isAbsoluteGatewayPath(String path) {
         return path.startsWith("/") && !path.startsWith("//")

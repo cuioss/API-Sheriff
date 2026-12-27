@@ -53,6 +53,7 @@ import de.cuioss.sheriff.gateway.config.model.UpstreamConfig;
 import de.cuioss.sheriff.gateway.config.model.UpstreamDefaultsConfig;
 import de.cuioss.sheriff.gateway.config.model.WebSocketConfig;
 import de.cuioss.sheriff.gateway.config.validation.rule.RuleSupport;
+import de.cuioss.sheriff.gateway.http.PathParameterPolicy;
 import de.cuioss.sheriff.gateway.http.PathSlashes;
 import de.cuioss.sheriff.gateway.routing.LocationRewriter;
 import de.cuioss.sheriff.gateway.routing.Route;
@@ -319,7 +320,8 @@ public final class RouteTableBuilder {
             // routes its match key and nothing below it, so the rewriter must not emit a mapping the
             // route's own matcher would reject. An absent rewrite_location key means off.
             if (routeUpstream != null && Boolean.TRUE.equals(routeUpstream.rewriteLocation())) {
-                builder.locationRewriter(new LocationRewriter(effectiveUpstream, match.matchKey(), match.isExact()));
+                builder.locationRewriter(new LocationRewriter(effectiveUpstream, match.matchKey(), match.isExact(),
+                        pathParameterPolicy(gateway)));
             }
         }
         Route resolved = builder.build();
@@ -593,6 +595,22 @@ public final class RouteTableBuilder {
         SecurityDefaultsConfig securityDefaults = gateway.securityDefaults();
         return SecurityProfile.parse(securityDefaults == null ? null : securityDefaults.profile())
                 .orElse(SecurityProfile.DEFAULT_PROFILE);
+    }
+
+    /**
+     * Whether the gateway-wide security profile admits a path (matrix) parameter in a request path —
+     * the policy every path a client will request is reviewed under ({@link PathParameterPolicy}).
+     * <p>
+     * Read from the preset the pre-route path check is seeded from: the {@link #globalProfile}
+     * resolved through {@link SecurityProfile#limitsProfile}, so a gateway-wide {@code minimal} takes
+     * the {@code strict} answer. Of the presets only {@code lenient} admits one.
+     *
+     * @param gateway the bound gateway document
+     * @return the gateway-wide path-parameter policy
+     */
+    public static PathParameterPolicy pathParameterPolicy(GatewayConfig gateway) {
+        SecurityProfile global = globalProfile(gateway);
+        return PathParameterPolicy.of(SecurityProfile.limitsProfile(global, global).preset());
     }
 
     /**

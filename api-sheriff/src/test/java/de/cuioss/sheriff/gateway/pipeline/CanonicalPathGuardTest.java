@@ -40,10 +40,9 @@ class CanonicalPathGuardTest {
             "/orders/1%2F2",
             "/orders/1%5cadmin",
             "/orders/1%5Cadmin",
-            "/orders;jsessionid=abc",
-            "/orders/../admin;x=1"
+            "/orders;x=1/1%2f2"
     })
-    @DisplayName("rejects an encoded separator or a matrix parameter as a security-filter violation")
+    @DisplayName("rejects an encoded separator as a security-filter violation")
     void rejectsNonCanonicalPaths(String rawPath) {
         // Arrange
         PipelineRequest request = requestWith(rawPath, "/orders/canonical");
@@ -53,6 +52,22 @@ class CanonicalPathGuardTest {
 
         // Assert
         assertEquals(EventType.SECURITY_FILTER_VIOLATION, thrown.getEventType());
+    }
+
+    @ParameterizedTest(name = "leaves [{0}] to the path pipeline")
+    @ValueSource(strings = {
+            "/orders;jsessionid=abc",
+            "/orders%3Bjsessionid=abc",
+            "/orders%3bjsessionid=abc"
+    })
+    @DisplayName("does not judge a path parameter: the stage before it decides the ';' under the gateway-wide profile")
+    void leavesAPathParameterToThePathPipeline(String rawPath) {
+        // Arrange — the canonical path stage 1 records for such a request on a lenient gateway
+        PipelineRequest request = requestWith(rawPath, "/orders;jsessionid=abc");
+
+        // Act + Assert — a second test of the raw path here would refuse the literal spelling the
+        // pipeline admitted and so give the two spellings two answers (ADR-0024)
+        assertDoesNotThrow(() -> guard.process(request));
     }
 
     @Test

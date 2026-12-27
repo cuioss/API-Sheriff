@@ -60,6 +60,7 @@ import de.cuioss.sheriff.gateway.bff.session.SessionCookieCodec;
 import de.cuioss.sheriff.gateway.bff.session.SessionRecord;
 import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.events.GatewayException;
+import de.cuioss.sheriff.gateway.http.PathParameterPolicy;
 import de.cuioss.sheriff.token.client.flow.AuthorizationCodeFlow;
 import de.cuioss.sheriff.token.client.flow.FlowContext;
 import de.cuioss.sheriff.token.client.flow.StepUpChallengeParser.StepUpChallenge;
@@ -158,7 +159,7 @@ class CallbackEndpointTest {
             FlowContext context = FlowContext.create(CALLBACK_URI);
             wideningCalls.add(new WideningCall(Set.copyOf(scopes), silent, context));
             return new AuthorizationCodeFlow.AuthorizationRedirect(WIDENING_AUTHORIZATION_URL, context);
-        }, pendingStore, bindingCodec, GATEWAY_ORIGIN, RETURN_URL, Clock.fixed(T0, ZoneOffset.UTC));
+        }, pendingStore, bindingCodec, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE, RETURN_URL, Clock.fixed(T0, ZoneOffset.UTC));
         endpoint = endpoint(successfulExchange(), sessionBinding);
 
         FlowContext flow = FlowContext.create(CALLBACK_URI);
@@ -1304,7 +1305,7 @@ class CallbackEndpointTest {
                     FlowContext context = FlowContext.create(CALLBACK_URI);
                     contexts.add(context);
                     return new AuthorizationCodeFlow.AuthorizationRedirect(WIDENING_AUTHORIZATION_URL, context);
-                }, pendingStore, bindingCodec, GATEWAY_ORIGIN, RETURN_URL, Clock.fixed(T0, ZoneOffset.UTC));
+                }, pendingStore, bindingCodec, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE, RETURN_URL, Clock.fixed(T0, ZoneOffset.UTC));
                 LoginRedirect started = loginFlow.initiate(RETURN_URL, REQUESTED_SCOPES, browser.cookieHeader(),
                         QUOTA_KEY, T0);
                 browser.apply(started.setCookieHeaders());
@@ -1508,7 +1509,7 @@ class CallbackEndpointTest {
                     FlowContext context = FlowContext.create(CALLBACK_URI);
                     wideningCalls.add(new WideningCall(Set.copyOf(scopes), silent, context));
                     return new AuthorizationCodeFlow.AuthorizationRedirect(WIDENING_AUTHORIZATION_URL, context);
-                }, saturated, bindingCodec, GATEWAY_ORIGIN, RETURN_URL, Clock.fixed(T0, ZoneOffset.UTC));
+                }, saturated, bindingCodec, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE, RETURN_URL, Clock.fixed(T0, ZoneOffset.UTC));
                 CallbackEndpoint refusing = new CallbackEndpoint(successfulExchange(), pendingStore, bindingCodec,
                         sessionBinding, SESSION_TTL, refusingWidening, new StepUpCompletionPage(GATEWAY_ORIGIN),
                         stepUpResultVerifier());
@@ -1539,7 +1540,7 @@ class CallbackEndpointTest {
                 SessionWidening refusingWidening = new SessionWidening((scopes, silent) -> {
                     wideningCalls.add(new WideningCall(Set.copyOf(scopes), silent, FlowContext.create(CALLBACK_URI)));
                     throw pushRefused;
-                }, pendingStore, bindingCodec, GATEWAY_ORIGIN, RETURN_URL, Clock.fixed(T0, ZoneOffset.UTC));
+                }, pendingStore, bindingCodec, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE, RETURN_URL, Clock.fixed(T0, ZoneOffset.UTC));
                 CallbackEndpoint refusing = new CallbackEndpoint(successfulExchange(), pendingStore, bindingCodec,
                         sessionBinding, SESSION_TTL, refusingWidening, new StepUpCompletionPage(GATEWAY_ORIGIN),
                         stepUpResultVerifier());
@@ -1576,7 +1577,7 @@ class CallbackEndpointTest {
                 SessionWidening refusingWidening = new SessionWidening((scopes, silent) -> {
                     wideningCalls.add(new WideningCall(Set.copyOf(scopes), silent, FlowContext.create(CALLBACK_URI)));
                     throw new GatewayException(EventType.UPSTREAM_ERROR, "Pushed authorization request refused (push-failed)");
-                }, pendingStore, bindingCodec, GATEWAY_ORIGIN, RETURN_URL, Clock.fixed(T0, ZoneOffset.UTC));
+                }, pendingStore, bindingCodec, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE, RETURN_URL, Clock.fixed(T0, ZoneOffset.UTC));
                 CallbackEndpoint refusing = new CallbackEndpoint(successfulExchange(), pendingStore, bindingCodec,
                         sessionBinding, SESSION_TTL, refusingWidening, new StepUpCompletionPage(GATEWAY_ORIGIN),
                         stepUpResultVerifier());
@@ -1612,7 +1613,7 @@ class CallbackEndpointTest {
                     FlowContext context = FlowContext.create(CALLBACK_URI);
                     wideningCalls.add(new WideningCall(Set.copyOf(scopes), silent, context));
                     return new AuthorizationCodeFlow.AuthorizationRedirect(WIDENING_AUTHORIZATION_URL, context);
-                }, saturated, bindingCodec, GATEWAY_ORIGIN, RETURN_URL, Clock.fixed(T0, ZoneOffset.UTC));
+                }, saturated, bindingCodec, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE, RETURN_URL, Clock.fixed(T0, ZoneOffset.UTC));
                 CallbackEndpoint refusing = new CallbackEndpoint(successfulExchange(), pendingStore, bindingCodec,
                         sessionBinding, SESSION_TTL, refusingWidening, new StepUpCompletionPage(GATEWAY_ORIGIN),
                         stepUpResultVerifier());

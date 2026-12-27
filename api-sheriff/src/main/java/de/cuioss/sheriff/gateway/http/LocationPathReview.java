@@ -21,6 +21,7 @@ import java.util.Optional;
 
 import de.cuioss.http.security.config.SecurityConfiguration;
 import de.cuioss.http.security.core.HttpSecurityValidator;
+import de.cuioss.http.security.core.UrlSecurityFailureType;
 import de.cuioss.http.security.exceptions.UrlSecurityException;
 import de.cuioss.http.security.monitoring.SecurityEventCounter;
 import de.cuioss.http.security.pipeline.PipelineFactory;
@@ -72,7 +73,8 @@ import lombok.experimental.UtilityClass;
  * <h2>What the pipeline covers, and what it provably does not</h2>
  *
  * The pipeline is a <em>canonicalizer</em>: some spellings it refuses, others it <em>fixes and
- * returns</em>. Measured against {@code cui-http} 3.3 with the {@code strict} preset:
+ * returns</em>. Measured against {@code cui-http} 3.4 with the {@code strict} preset, and
+ * re-measured on every build by {@code LocationPathReviewTest}:
  * <ul>
  *   <li><strong>It refuses</strong> — and these are classes the hand-written tests below never
  *       caught: {@code DOUBLE_ENCODING} ({@code /%252F%252Fevil.example}), traversal reached through
@@ -80,6 +82,12 @@ import lombok.experimental.UtilityClass;
  *       {@code \}, a raw space, any control character), {@code NULL_BYTE_INJECTION},
  *       {@code UNICODE_NORMALIZATION_CHANGED}, overlong UTF-8 sequences, {@code PATH_TOO_LONG}, and
  *       a {@code ..} run that escapes above the root ({@code /a/../../b}).</li>
+ *   <li><strong>It refuses, unless the caller's {@link PathParameterPolicy} admits it:</strong> a
+ *       path (matrix) parameter — a {@code ;} in any segment, literal ({@code /a;x=1/b}) or
+ *       percent-encoded ({@code /a%3Bx=1/b}, {@code /a%3bx=1/b}) — as
+ *       {@code MATRIX_PARAMETER_DETECTED}, new in 3.4. Both spellings get one answer under either
+ *       policy. A {@code ..} segment carrying a parameter ({@code /a/..;/b}) is refused under both
+ *       policies.</li>
  *   <li><strong>It refuses as well, though the tests below come first:</strong> a percent-encoded
  *       separator ({@code /a/x%2fy}, {@code /%5Cattacker.com}) and a {@code ..} segment that stays
  *       inside the root ({@code /a/../b}, {@code /svc/v1/..}). {@link #refusalReason} keeps its own
@@ -106,6 +114,17 @@ import lombok.experimental.UtilityClass;
  * which {@code Location} values are dangerous. {@code paranoid} is rejected for the opposite reason:
  * its {@code blockedPathPatterns} are filesystem-shaped ({@code /etc/}, {@code /dev/}, {@code .env}),
  * which would refuse legitimate gateway route paths spelled the same way.
+ * <p>
+ * <strong>One dimension is an input: the path parameter</strong> ({@link PathParameterPolicy}). It is
+ * no origin guard — a {@code ;} cannot name another origin — but a statement about which request
+ * paths the gateway answers, and that follows the <em>gateway-wide</em> profile: a {@code lenient}
+ * gateway admits a {@code ;} in a request path and every other gateway answers it {@code 400}. A
+ * path a client will request is therefore reviewed under the gateway's policy, so the gateway never
+ * emits a target it would refuse and never refuses to emit one it would serve; a path the gateway
+ * itself serves is reviewed under {@link PathParameterPolicy#REFUSE} always. The policy is
+ * gateway-wide and never a route's, so two routes still cannot disagree, and every reader still
+ * shares this one review (GW-13). Under {@link PathParameterPolicy#ADMIT} the pipeline is
+ * {@code strict} with path parameters admitted and nothing else changed.
  * <p>
  * {@code strict} caps a reviewed path at 1024 characters. A longer path is refused, which for a
  * configured redirect is a boot error, for an upstream {@code Location} means the header is relayed
@@ -147,6 +166,22 @@ public class LocationPathReview {
             SecurityConfiguration.strict(), new SecurityEventCounter());
 
     /**
+     * The same pipeline with the path parameter admitted and no other component changed — the one
+     * dimension {@link PathParameterPolicy#ADMIT} relaxes.
+     */
+    private static final HttpSecurityValidator PATH_PIPELINE_ADMITTING_PARAMETERS =
+            PipelineFactory.createUrlPathPipeline(SecurityConfiguration.strict().withPathParameters(true),
+                    new SecurityEventCounter());
+
+    /**
+     * The refusal of a path parameter: fixed, value-free text that names the construct, so a boot
+     * error tells the operator what is wrong with the configured path.
+     */
+    private static final String PATH_PARAMETER_REFUSAL = "it carries a matrix parameter (';', literal or as "
+            + "'%3B'): a path the gateway serves never carries one, and a path a client requests carries "
+            + "one only where security_defaults.profile is 'lenient'";
+
+    /**
      * Reviews a gateway-relative path that is about to be emitted in a {@code Location} header.
      * <p>
      * The four tests, in the order their messages are reported:
@@ -168,16 +203,24 @@ public class LocationPathReview {
      *       cannot be delegated to it.</li>
      *   <li><strong>The {@code cui-http} pipeline.</strong> Everything the library does own —
      *       double encoding, escaping traversal, illegal and control characters, null bytes, unicode
-     *       normalization changes, and the length cap.</li>
+     *       normalization changes, the length cap, and the path (matrix) parameter, which it refuses
+     *       under {@link PathParameterPolicy#REFUSE} and admits under
+     *       {@link PathParameterPolicy#ADMIT}, in the literal and the {@code %3B} spelling alike.</li>
      * </ol>
-     * The returned reason names the pipeline's {@code UrlSecurityFailureType} constant and never the
+     * The returned reason is fixed text: for a path parameter it names the {@code ;}, for every other
+     * pipeline refusal the pipeline's {@code UrlSecurityFailureType} constant. It never carries the
      * offending input, so a caller that writes the reason into a log cannot be made to forge lines
      * with it (CWE-117).
      *
-     * @param path the gateway-relative path portion, without query or fragment; never {@code null}
+     * @param path           the gateway-relative path portion, without query or fragment; never
+     *                       {@code null}
+     * @param pathParameters whether a {@code ;} in the path is admitted:
+     *                       {@link PathParameterPolicy#of} the gateway-wide configuration for a path a
+     *                       client will request, {@link PathParameterPolicy#REFUSE} for a path the
+     *                       gateway itself serves
      * @return the refusal reason, or {@link Optional#empty()} when the path is admitted
      */
-    public static Optional<String> refusalReason(String path) {
+    public static Optional<String> refusalReason(String path, PathParameterPolicy pathParameters) {
         if (path.startsWith(SCHEME_RELATIVE)) {
             return Optional.of("a leading '//' is scheme-relative and names another origin");
         }
@@ -187,9 +230,15 @@ public class LocationPathReview {
         if (carriesDotSegment(path)) {
             return Optional.of("a dot-segment is normalized away by clients");
         }
+        HttpSecurityValidator pipeline = pathParameters == PathParameterPolicy.ADMIT
+                ? PATH_PIPELINE_ADMITTING_PARAMETERS
+                : PATH_PIPELINE;
         try {
-            PATH_PIPELINE.validate(path);
+            pipeline.validate(path);
         } catch (UrlSecurityException violation) {
+            if (violation.getFailureType() == UrlSecurityFailureType.MATRIX_PARAMETER_DETECTED) {
+                return Optional.of(PATH_PARAMETER_REFUSAL);
+            }
             return Optional.of("the cui-http URL path review refuses it as " + violation.getFailureType());
         }
         return Optional.empty();

@@ -45,6 +45,7 @@ import de.cuioss.sheriff.gateway.bff.session.SessionBinding;
 import de.cuioss.sheriff.gateway.bff.session.SessionCookieCodec;
 import de.cuioss.sheriff.gateway.bff.session.SessionRecord;
 import de.cuioss.sheriff.gateway.events.GatewayException;
+import de.cuioss.sheriff.gateway.http.PathParameterPolicy;
 import de.cuioss.sheriff.gateway.testsupport.SheriffDebugCapture;
 import de.cuioss.sheriff.token.client.flow.AuthorizationCodeFlow;
 import de.cuioss.sheriff.token.client.flow.FlowContext;
@@ -129,7 +130,7 @@ class ReservedEndpointLogHygieneTest {
     private CallbackEndpoint callback(CodeExchange exchange) {
         SessionWidening widening = new SessionWidening((scopes, silent) -> {
             throw new AssertionError("no widening is driven here");
-        }, pendingStore, bindingCodec, ORIGIN, "/dashboard", Clock.fixed(NOW, ZoneOffset.UTC));
+        }, pendingStore, bindingCodec, ORIGIN, PathParameterPolicy.REFUSE, "/dashboard", Clock.fixed(NOW, ZoneOffset.UTC));
         return new CallbackEndpoint(exchange, pendingStore, bindingCodec, sessionBinding, SESSION_TTL, widening,
                 new StepUpCompletionPage(ORIGIN), new StepUpResultVerifier(Clock.fixed(NOW, ZoneOffset.UTC),
                         Duration.ZERO));

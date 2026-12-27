@@ -59,6 +59,7 @@ import de.cuioss.sheriff.gateway.config.model.ResolvedUpstream;
 import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.events.GatewayException;
 import de.cuioss.sheriff.gateway.forward.TcpPeerGate;
+import de.cuioss.sheriff.gateway.http.PathParameterPolicy;
 import de.cuioss.sheriff.gateway.pipeline.PipelineRequest;
 import de.cuioss.sheriff.gateway.routing.Route;
 import de.cuioss.sheriff.gateway.testsupport.ClosingTokenValidators;
@@ -159,7 +160,7 @@ class SessionScopeTruthfulnessFlowTest {
         FlowContext context = FlowContext.create(CALLBACK_URI);
         wideningCalls.add(new WideningCall(Set.copyOf(scopes), silent, context));
         return new AuthorizationCodeFlow.AuthorizationRedirect(WIDENING_URL, context);
-    }, pendingStore, bindingCodec, ORIGIN, "/", Clock.fixed(NOW, ZoneOffset.UTC));
+    }, pendingStore, bindingCodec, ORIGIN, PathParameterPolicy.REFUSE, "/", Clock.fixed(NOW, ZoneOffset.UTC));
 
     /** The request-cookie pair of the live session. */
     private String sessionCookie;

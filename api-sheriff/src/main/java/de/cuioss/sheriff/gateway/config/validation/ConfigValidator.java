@@ -341,7 +341,7 @@ public final class ConfigValidator {
             (gateway, endpoints, topology, errors) -> PortalRules.validatePortalPathNotReserved(gateway, errors),
             (gateway, endpoints, topology, errors) -> PortalRules.validatePortalPathNotExactRoute(gateway, endpoints,
                     errors),
-            (gateway, endpoints, topology, errors) -> PortalRules.validateCatalogEntries(endpoints, errors));
+            (gateway, endpoints, topology, errors) -> PortalRules.validateCatalogEntries(gateway, endpoints, errors));
 
     private final List<ValidationRule> rules;
 

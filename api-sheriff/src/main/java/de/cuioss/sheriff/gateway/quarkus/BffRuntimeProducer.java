@@ -79,6 +79,7 @@ import de.cuioss.sheriff.gateway.bff.session.SessionRecord;
 import de.cuioss.sheriff.gateway.bff.session.SessionRelayRegistry;
 import de.cuioss.sheriff.gateway.bff.session.SessionStore;
 import de.cuioss.sheriff.gateway.config.ConfigLogMessages;
+import de.cuioss.sheriff.gateway.config.RouteTableBuilder;
 import de.cuioss.sheriff.gateway.config.model.EgressTlsConfig;
 import de.cuioss.sheriff.gateway.config.model.GatewayConfig;
 import de.cuioss.sheriff.gateway.config.model.OidcConfig;
@@ -86,6 +87,7 @@ import de.cuioss.sheriff.gateway.config.validation.rule.OidcClientRules;
 import de.cuioss.sheriff.gateway.config.validation.rule.RuleSupport;
 import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.events.GatewayException;
+import de.cuioss.sheriff.gateway.http.PathParameterPolicy;
 import de.cuioss.sheriff.gateway.routing.RouteTable;
 import de.cuioss.sheriff.token.client.auth.ClientAuthentication;
 import de.cuioss.sheriff.token.client.auth.ClientSecretBasicAuth;
@@ -613,6 +615,9 @@ public class BffRuntimeProducer {
         String redirectUri = Objects.requireNonNull(oidc.redirectUri(), "oidc.redirect_uri");
         OidcConfig.Session session = Objects.requireNonNull(oidc.session(), "oidc.session");
         String gatewayOrigin = originOf(redirectUri);
+        // A return URL is a path the browser will request, so it may carry a matrix parameter exactly
+        // where the gateway-wide profile admits one on a request.
+        PathParameterPolicy pathParameters = RouteTableBuilder.pathParameterPolicy(gatewayConfig);
         String issuer = Objects.requireNonNullElse(oidc.issuer(), gatewayOrigin);
         String clientId = Objects.requireNonNullElse(oidc.clientId(), "");
 
@@ -730,7 +735,7 @@ public class BffRuntimeProducer {
         // ScopedEngineFlows raises, before LoginFlow stores the pending record or sets the binding cookie.
         LoginFlow loginFlow = new LoginFlow(
                 scopes -> scopedFlows.authorize(metadata.get(), scopes),
-                pendingStore, bindingCookieCodec, gatewayOrigin, defaultReturnUrl, clock);
+                pendingStore, bindingCookieCodec, gatewayOrigin, pathParameters, defaultReturnUrl, clock);
 
         // Session widening — the live-session sibling of the login flow, on the same pending store,
         // binding cookie and callback landing. Its requested set S ∪ needed is IdP-derived and is named
@@ -743,7 +748,7 @@ public class BffRuntimeProducer {
         // the binding cookie.
         SessionWidening sessionWidening = new SessionWidening(
                 (scopes, silent) -> scopedFlows.widen(metadata.get(), scopes, silent),
-                pendingStore, bindingCookieCodec, gatewayOrigin, defaultReturnUrl, clock);
+                pendingStore, bindingCookieCodec, gatewayOrigin, pathParameters, defaultReturnUrl, clock);
 
         // D2 callback — the CodeExchange seam reaches the engine's code exchange + token validation,
         // then hands the result to the refresh policy, which is where the exchange's refresh token is
@@ -863,9 +868,10 @@ public class BffRuntimeProducer {
 
         // D12 login-initiation fold — the browser-facing start mirror of the callback.
         // Its fresh login requests the scope set of the route the return target lands on.
-        ReturnTargetScopes returnTargetScopes = new ReturnTargetScopes(routeTable, gatewayOrigin, oidc.scopes());
+        ReturnTargetScopes returnTargetScopes = new ReturnTargetScopes(routeTable, gatewayOrigin, pathParameters,
+                oidc.scopes());
         LoginInitiationEndpoint loginInitiationEndpoint = new LoginInitiationEndpoint(loginFlow, sessionBinding,
-                gatewayOrigin, returnTargetScopes);
+                gatewayOrigin, pathParameters, returnTargetScopes);
 
         // The one session CSRF defence: the edge enforces it on unsafe-method session requests, and the
         // logout leg judges its provenance by a derivation of the same trusted origins that also trusts
@@ -882,7 +888,7 @@ public class BffRuntimeProducer {
         // It is dispatched only when the registry reserved oidc.step_up.path, so wiring it
         // unconditionally costs nothing when the key is absent.
         StepUpEndpoint stepUpEndpoint = new StepUpEndpoint(sessionWidening, sessionBinding, returnTargetScopes,
-                gatewayOrigin, defaultReturnUrl, logoutDefence, stepUpCoordinator, completionPage);
+                gatewayOrigin, pathParameters, defaultReturnUrl, logoutDefence, stepUpCoordinator, completionPage);
 
         // D2c back-channel logout — JWKS signature verification through the engine, then the claim residual.
         // The endpoint stays wired in both modes: it is gated on the binding's IdP-destruction

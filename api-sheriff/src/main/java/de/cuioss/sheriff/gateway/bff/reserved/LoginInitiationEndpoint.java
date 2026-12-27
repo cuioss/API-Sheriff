@@ -26,6 +26,7 @@ import de.cuioss.sheriff.gateway.bff.login.ReturnTargetScopes;
 import de.cuioss.sheriff.gateway.bff.pending.PendingAuthorizationRecord;
 import de.cuioss.sheriff.gateway.bff.session.SessionBinding;
 import de.cuioss.sheriff.gateway.bff.session.SessionRecord;
+import de.cuioss.sheriff.gateway.http.PathParameterPolicy;
 import de.cuioss.tools.logging.CuiLogger;
 import org.jspecify.annotations.Nullable;
 
@@ -50,7 +51,7 @@ import org.jspecify.annotations.Nullable;
  * <p>
  * <strong>Return-URL safety (never an open redirect).</strong> The {@code returnUrl} parameter is
  * same-origin-validated exactly as D2b requires
- * ({@link PendingAuthorizationRecord#sameOrigin(String, String)}). On the unauthenticated path the
+ * ({@link PendingAuthorizationRecord#sameOrigin}). On the unauthenticated path the
  * validation is {@link LoginFlow}'s (an absent, cross-origin or unparseable target falls back to the
  * configured {@linkplain LoginFlow#defaultReturnUrl() default return URL}); on the
  * already-authenticated path this endpoint applies the identical validation, with the identical
@@ -88,6 +89,7 @@ public final class LoginInitiationEndpoint {
     private final LoginFlow loginFlow;
     private final SessionBinding sessionBinding;
     private final String gatewayOrigin;
+    private final PathParameterPolicy pathParameters;
     private final ReturnTargetScopes returnTargetScopes;
 
     /**
@@ -97,14 +99,17 @@ public final class LoginInitiationEndpoint {
      * @param sessionBinding     the mode-neutral session binding resolving the request's live session
      * @param gatewayOrigin      the gateway's own origin (the {@code redirect_uri} origin) used to
      *                           same-origin-validate the return URL on the already-authenticated path
+     * @param pathParameters     whether the gateway-wide security profile admits a matrix parameter
+     *                           ({@code ;}) in a request path, and so in a return URL
      * @param returnTargetScopes the boot-built resolver mapping the return target to the scope set the
      *                           fresh login requests
      */
     public LoginInitiationEndpoint(LoginFlow loginFlow, SessionBinding sessionBinding, String gatewayOrigin,
-            ReturnTargetScopes returnTargetScopes) {
+            PathParameterPolicy pathParameters, ReturnTargetScopes returnTargetScopes) {
         this.loginFlow = Objects.requireNonNull(loginFlow, "loginFlow");
         this.sessionBinding = Objects.requireNonNull(sessionBinding, "sessionBinding");
         this.gatewayOrigin = Objects.requireNonNull(gatewayOrigin, "gatewayOrigin");
+        this.pathParameters = Objects.requireNonNull(pathParameters, "pathParameters");
         this.returnTargetScopes = Objects.requireNonNull(returnTargetScopes, "returnTargetScopes");
     }
 
@@ -135,7 +140,7 @@ public final class LoginInitiationEndpoint {
         Optional<SessionRecord> session = sessionBinding.resolve(cookieHeader, now);
         if (session.isPresent()) {
             String returnUrl = requestedReturnUrl != null
-                    && PendingAuthorizationRecord.sameOrigin(requestedReturnUrl, gatewayOrigin)
+                    && PendingAuthorizationRecord.sameOrigin(requestedReturnUrl, gatewayOrigin, pathParameters)
                     ? requestedReturnUrl : loginFlow.defaultReturnUrl();
             LOGGER.debug("Login initiation with a live session — short-circuiting to the validated "
                     + "return URL, no fresh auth-code flow");
