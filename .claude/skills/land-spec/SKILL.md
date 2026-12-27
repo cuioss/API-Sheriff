@@ -73,14 +73,14 @@ although every step succeeded, and the command after it is then not run: read th
 ## Setup
 
 1. Read `<spec>` fully. When the path of the call does not exist in the main checkout, the spec is in the ledger
-   worktree, at `.plan/local/worktrees/_orchestrator/<the same path>`; `resolve` (3.) confirms it with
-   `spec_source: ledger_worktree`. Ignore its Hand-Off Command; translate "verify-at-outline" to "before you build on
-   it". Count the files its surface and citations touch: a reviewer refuses a pull request above 100 files, so when the
-   estimate passes it, plan the split now (code, tests and every document with new text first; the files whose only
-   change is a version or a citation second). Count again before you add anything to an open pull request, and count
-   what it draws in, as an index or the documents that link to a file you delete; when that passes the limit, leave it
-   to a follow-up and name it under Residue. Leave the first part room: the fixes of a review add files, and a first
-   part at 100 files has reached 108 after one review and needed a second split. A split runs like this:
+   worktree, at `.plan/local/worktrees/_orchestrator/<the same path>`; `resolve` (3.) names where it read the spec
+   (`spec_source`), and its answer counts. Ignore its Hand-Off Command; translate "verify-at-outline" to "before you
+   build on it". Count the files its surface and citations touch: a reviewer refuses a pull request above 100 files, so
+   when the estimate passes it, plan the split now (code, tests and every document with new text first; the files whose
+   only change is a version or a citation second). Count again before you add anything to an open pull request, and
+   count what it draws in, as an index or the documents that link to a file you delete; when that passes the limit,
+   leave it to a follow-up and name it under Residue. Leave the first part room: the fixes of a review add files, and a
+   first part at 100 files has reached 108 after one review and needed a second split. A split runs like this:
    - Do the whole work on the first branch. Then one commit returns the files of the second part to the state of
      `main`; keep their list and their diff in the progress directory.
    - Cut along commits, one per deliverable, and not along files when the parts share classes: parts cut by file did not
@@ -155,7 +155,8 @@ although every step succeeded, and the command after it is then not run: read th
   other build starts while it runs, over all repositories and both routes. Parallel heavy builds have exhausted the
   memory of the machine, and the kernel then killed one. While it waits it holds no slot, and the wait does not count
   against `--timeout`; in process it waits at most 30 minutes and then reports `run_alone_wait_expired`. Its result
-  reads `no_parallel: true` when the flag applied.
+  reads `no_parallel: true` when the flag applied. In process, run such a build as a background command of Bash, since
+  its wait and its build pass the Bash timeout of 600000; a routed one returns within its bound.
 - When `queue` lists builds that run beside yours, give `"verify -Ppre-commit"` `--timeout 1800` at once: the learned
   bound comes from a quieter machine and has ended such a build as `timeout` with no test failed, at 597 s, which cost
   the whole build once more.
@@ -179,10 +180,11 @@ although every step succeeded, and the command after it is then not run: read th
   code of the filter, and the note of the harness on a background command then reads "exit code 0" for a build that was
   killed or that Maven ended with `BUILD FAILURE`: both were seen in one run. The result is `status`, or `job_status`
   for a routed build, and the lines `BUILD SUCCESS` and `Tests run:` at the end of the log.
-- Read `job_status`, `errors` and `log_file` of every result. The answer of `build_server wait` holds no test count: it
-  is at the end of the log `log_file` names. There, `status: success` says only that the wait worked: the result of the
-  build is `job_status`. Wait for a build by its job id and take the log from its own answer, not the newest log of the
-  directory: while a build is queued, that one belongs to the build before it, and was taken for the result twice.
+- Read `status` in process or `job_status` for a routed build, `errors` and `log_file`, of every result. The answer of
+  `build_server wait` holds no test count: it is at the end of the log `log_file` names. There, `status: success` says
+  only that the wait worked: the result of the build is `job_status`. Wait for a build by its job id and take the log
+  from its own answer, not the newest log of the directory: while a build is queued, that one belongs to the build
+  before it, and was taken for the result twice.
 - Indent a wrapped line of Java as the gate does, 8 columns from the start of its statement and no deeper. The two lines
   it moved in one run stood deeper: the `:` of a wrapped conditional, and a chained call inside an argument. Each cost a
   commit of its own and a gate run whose result belonged to the commit before.
@@ -193,17 +195,17 @@ although every step succeeded, and the command after it is then not run: read th
 - Confirm or refute every HYPOTHESIS by reading code, and record `file:line`. A premise of the spec that is false is
   corrected in your work and named in the landing; it is not a reason to stop.
 - A hypothesis about what the JDK or a library does is confirmed by a run, not by reading, and by a run on every Java
-  version the CI builds, not on the local one alone. The same holds for a test that asserts such behaviour. A probe is
-  one source file run with `java Probe.java` of a JDK kept in the scratchpad. The request timeout of the JDK client
-  bounds a stalled response body from Java 26 and not on Java 25: a probe found that before the test was written. A
-  second such difference was found only by a later Java version in CI, which cost a push and a round of the gates.
+  version the CI builds, not on the local one alone. The same holds for a test that asserts such behaviour. A test of
+  the module that runs on each version is such a run. The request timeout of the JDK client bounds a stalled response
+  body from Java 26 and not on Java 25: a run found that before the fix was written. A second such difference was found
+  only by a later Java version in CI, which cost a push and a round of the gates.
 - Evidence is something you ran and read. Where a fix needs a test, see the test fail without it first: write the test
   and run it before the fix. When the fix is there already and you disable it for that run, note in the progress file
   which files you are about to put in that state before you change them, and remove the note when they are restored:
   after a compaction or a restart nothing else says that the sources are not the ones to commit. A restart that finds
-  the note restores those files before anything is committed. Restore them only when the `job_status` of that build is
-  terminal: a call that returned `running` has a build behind it that may still wait in the queue, and it then tests the
-  restored sources. One such run proved nothing and was made again.
+  the note restores those files before anything is committed. Restore them only when that build has a terminal result: a
+  call that returned `running` has a build behind it that may still wait in the queue, and it then tests the restored
+  sources. One such run proved nothing and was made again.
 - When a "Done when" compares durations, measure the base and the head one after the other, on the same machine under
   the same load, and not the base at the start of the run and the head at its end: the same build of the same commit
   took 131 s in the afternoon and 91 s in the evening, so the base had to be measured again.
@@ -315,14 +317,15 @@ although every step succeeded, and the command after it is then not run: read th
    - The label `skip-bot-review` stops the automatic review of a required reviewer too, and it does not lift the
      required review: a spec that asks for the label still needs it. CodeRabbit then reads as `SKIPPED` in
      `ci checks status` and never starts on its own. Post its trigger comment as soon as the checks are done and the
-     findings of gate 2 are fixed, without waiting for a review to appear; a trigger that met the rate limit has cost 40
+     findings of gate 2 and of the first Sonar read are fixed and pushed, without waiting for a review to appear, unless
+     its status comment shows a review of that head running already; a trigger that met the rate limit has cost 40
      minutes.
    - When a test fails that your change does not touch, look first whether other branches and the merge queue fail in it
-     too (`gh run list --limit 25`). If they do, the cause is outside every one of them, and no rerun helps. Look first
-     for a new build of a `SNAPSHOT` dependency from outside this repository, and compare its time with the first failed
-     run. One such build stopped every branch within two minutes and held a finished pull request for about an hour. A
-     local gate that was green shortly before proves nothing here, because it can have run with the build before: run
-     the tests of the failing module again.
+     too (`gh run list --limit 25`). If they do, the cause most likely lies outside every one of them, in what they
+     share, and a rerun alone rarely helps. Look first for a new build of a `SNAPSHOT` dependency from outside this
+     repository, and compare its time with the first failed run. One such build stopped every branch within two minutes
+     and held a finished pull request for about an hour. A local gate that was green shortly before proves nothing here,
+     because it can have run with the build before: run the tests of the failing module again.
    - A broken `main` stops every session, so several may repair it at once. Before you write a fix, look through the
      open pull requests and ask the running sessions (`ListAgents`, `SendMessage`) whether one of them has it, and say
      that you take it when none does. Look again before each further step: one run made a pull request of its own and
