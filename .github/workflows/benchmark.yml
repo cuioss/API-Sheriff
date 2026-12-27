@@ -240,10 +240,11 @@ jobs:
 
           # "Re-run failed jobs" brings the results of the first attempt again. If a later benchmark
           # has been deployed since, they would replace newer ones and drop them from the history.
-          if [ "$GITHUB_RUN_ATTEMPT" -gt 1 ]; then
-            results="$(jq -r .timestamp gh-pages/metadata.json)"
-            deployed="$(jq -r '.timestamp // ""' "$TARGET_DIR/metadata.json" 2>/dev/null || true)"
-            if [[ "$deployed" > "$results" ]]; then
+          # A timestamp that cannot be read fails the step.
+          results="$(jq -er '.timestamp | fromdate' gh-pages/metadata.json)"
+          if [ "$GITHUB_RUN_ATTEMPT" -gt 1 ] && [ -f "$TARGET_DIR/metadata.json" ]; then
+            deployed="$(jq -er '.timestamp | fromdate' "$TARGET_DIR/metadata.json")"
+            if [ "$deployed" -gt "$results" ]; then
               echo "::notice::The website already has newer results, so these are not deployed"
               exit 0
             fi
