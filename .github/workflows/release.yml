@@ -129,7 +129,7 @@ jobs:
       && (github.event_name != 'workflow_dispatch' || inputs.dry_run != true)
     permissions:
       contents: write
-    uses: cuioss/cuioss-organization/.github/workflows/reusable-maven-release.yml@1f142095c016fd3b323e5c155f774f0add812017 # v0.52.0
+    uses: cuioss/cuioss-organization/.github/workflows/reusable-maven-release.yml@7a0807a52678f0f1d56a40897bf1d07cb4cf002e # v0.54.1
     secrets:
       RELEASE_APP_ID: ${{ secrets.RELEASE_APP_ID }}
       RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
@@ -258,7 +258,7 @@ jobs:
 
       - name: Read the released version
         id: config
-        uses: cuioss/cuioss-organization/.github/actions/read-project-config@1f142095c016fd3b323e5c155f774f0add812017 # v0.52.0
+        uses: cuioss/cuioss-organization/.github/actions/read-project-config@7a0807a52678f0f1d56a40897bf1d07cb4cf002e # v0.54.1
         with:
           config-path: .release-config/.github/project.yml
 
@@ -895,7 +895,7 @@ jobs:
 
       - name: Read the released version
         id: config
-        uses: cuioss/cuioss-organization/.github/actions/read-project-config@1f142095c016fd3b323e5c155f774f0add812017 # v0.52.0
+        uses: cuioss/cuioss-organization/.github/actions/read-project-config@7a0807a52678f0f1d56a40897bf1d07cb4cf002e # v0.54.1
         with:
           config-path: .release-config/.github/project.yml
 
