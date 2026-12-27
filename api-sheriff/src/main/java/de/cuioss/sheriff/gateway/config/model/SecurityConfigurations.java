@@ -46,7 +46,7 @@ public class SecurityConfigurations {
 
     /**
      * Returns a {@link SecurityConfigurationBuilder} carrying every component of {@code preset}, so a
-     * caller overriding one dimension leaves the other twenty-eight on the preset's values. Copies the
+     * caller overriding one dimension leaves the other twenty-nine on the preset's values. Copies the
      * record's full component set deliberately: an omitted component would silently fall back to the
      * {@code defaults()} policy the builder starts from.
      *
@@ -70,6 +70,7 @@ public class SecurityConfigurations {
                 .allowEncodedLineBreaksInHeadersAndCookies(preset.allowEncodedLineBreaksInHeadersAndCookies())
                 .allowEncodedPathSeparators(preset.allowEncodedPathSeparators())
                 .allowExtendedAscii(preset.allowExtendedAscii())
+                .allowPathParameters(preset.allowPathParameters())
                 .normalizeUnicode(preset.normalizeUnicode())
                 .caseSensitiveComparison(preset.caseSensitiveComparison())
                 .failOnSuspiciousPatterns(preset.failOnSuspiciousPatterns())
