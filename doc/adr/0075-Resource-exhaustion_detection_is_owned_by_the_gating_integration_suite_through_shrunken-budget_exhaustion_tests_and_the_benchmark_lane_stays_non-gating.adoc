@@ -157,10 +157,10 @@ Rejected:
 * *It runs after the merge.* The workflow fires on a merged pull request, on a tag and on a manual
   dispatch. A failure arrives after the defect is on `main`.
 * *Making it gate is a structural change to the release lane.* The job has a budget of 75 minutes. It
-  starts seven native gateway instances beside the identity provider and the upstreams. It mints a
-  GitHub App token and deploys results to `cuioss.github.io` in the same job. A pull request from a
-  fork receives none of the secrets that job needs. Gating every pull request on it would move a
-  release-lane job into the merge path.
+  starts seven native gateway instances beside the identity provider and the upstreams. A second job
+  of the workflow deploys the results to `cuioss.github.io` with a GitHub App token. A pull request
+  from a fork receives none of the secrets that job needs. Gating every pull request on the lane
+  would move release-lane jobs into the merge path.
 * *Its demonstrated reaction to an exhaustion finding was a skip.* The lane saw the relay-permit leak
   and answered with a skip property. A non-gating lane has no stronger reaction available.
 
