@@ -3087,7 +3087,9 @@ segment in either spelling are refused here exactly as they are there. The revie
 (everything before the first `?` or `#`); an encoded value in the query is carried verbatim, because it
 cannot form an authority. An absent, cross-origin, unparseable or review-refused target falls back to
 `oidc.login.default_return_url` (or `/`), and that fallback is itself refused at boot unless it passes
-the same check (`PendingAuthorizationRecord.sameOrigin`, the single predicate for both). Preserving
+the same check (`PendingAuthorizationRecord.sameOrigin`, the single predicate for both) and names no
+reserved OIDC path: the login path sends a browser that already holds a session to the fallback, so
+a fallback naming the login path would redirect it to itself without end. Preserving
 the query adds no redirect surface: it can change which gateway page loads, never which origin.
 
 *Assertion.* A callback with a missing/foreign/re-used `state` is rejected; the record is
@@ -3150,7 +3152,8 @@ response by the callback endpoint through the engine's same check, before the er
 The second matters because an error response reaches no exchange, and on the silent widening
 attempt its `error` decides between an interactive re-drive and a refusal. A response naming
 another issuer, or naming none although the provider metadata announces the parameter, is
-answered `400`, and no re-drive is started. If multi-IdP is ever added, per-IdP distinct redirect
+refused like a failed exchange -- `400`, or the refused completion page for a widening that an
+upstream step-up opened in a window of its own -- and no re-drive is started. If multi-IdP is ever added, per-IdP distinct redirect
 URIs + `iss` verification become mandatory.
 
 *Status:* ELIMINATED (single-IdP) + engine `iss` check on success and error responses.
@@ -3591,6 +3594,16 @@ obtained, or the session holds no ID token -- the browser is sent to `oidc.logou
 No such condition answers a logout with an error, and none leaves the session in place.
 `ApiSheriff-135` records once per process that the provider offers no usable endpoint.
 
+*The landing target cannot lead back into the logout.* `oidc.logout.final_redirect` is the
+operator's value and may lie on another origin, so it is no open-redirect input; what the boot
+check refuses is a value a browser cannot follow as written (blank, scheme-relative, a backslash,
+whitespace or a control character, a scheme other than `http` and `https`, no host, user
+information) and a value on the gateway's own host that names a reserved OIDC path other than the
+login path. A value naming the logout path would send a browser without a session from the logout
+to the logout without end. The gateway's host is the host of `oidc.redirect_uri` whatever the scheme
+and port, because a reserved path is matched by host; on that host a path the `Location` review
+refuses, or one that cannot be percent-decoded, is refused instead of compared.
+
 *An RP-initiated logout revokes the session's refresh token.* After the local destruction and
 before the end-session redirect is built, the logout sends one RFC 7009 request for the session's
 refresh token (`token_type_hint=refresh_token`) to the provider's `revocation_endpoint`, over the
@@ -3858,7 +3871,9 @@ crypto guidance.
 cookie is `version‖key-id‖nonce‖ciphertext‖tag`, with the version, the key id, the cookie name,
 the issuer and the client id in the GCM AAD (deterministic key-id gate, replay-across-format
 prevention; a cookie sealed for another identity provider or another client under the same key
-and cookie name does not authenticate); tamper -> treated as no session; exactly one sealing key,
+and cookie name does not authenticate -- the bound values are the configured `oidc.issuer` and
+`oidc.client_id`, and a configuration that omits one binds the gateway's own origin or the empty
+string in its place); tamper -> treated as no session; exactly one sealing key,
 so withdrawing it is a fail-closed clean break (no session -> re-authentication) with no
 decrypt-only companion key to mis-select; ~4 KB size budget enforced at seal (fail login loudly,
 no silent truncation). The key id is one byte derived from the key: it names the refusal, it is
@@ -3866,7 +3881,7 @@ not the control. A cookie of a withdrawn key is refused at the key-id gate for 2
 and by the authentication tag for the remaining one, as no session either way. The AAD names no
 deployment: replicas of one deployment share the key and must read each other's cookies, so two
 deployments that are to stay apart take two keys. A provided key file that holds a placeholder
--- a repeated byte or block of bytes, or a counting sequence -- is refused at boot.
+-- a repeated byte or block of up to 16 bytes, or a counting sequence -- is refused at boot.
 
 *Status:* COVERED.
 

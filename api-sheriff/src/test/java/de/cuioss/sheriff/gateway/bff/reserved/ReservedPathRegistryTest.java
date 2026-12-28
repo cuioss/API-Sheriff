@@ -127,6 +127,33 @@ class ReservedPathRegistryTest {
                             ReservedPathRegistry.reservedKind(oidc, CALLBACK_PATH)));
         }
 
+        /**
+         * QR-063: {@code oidc.logout.path} has no default. The documentation said {@code /logout};
+         * this pins what the code does, so the two cannot drift apart again unnoticed.
+         */
+        @Test
+        @DisplayName("Should reserve no logout path, and not /logout, when oidc.logout.path is omitted (QR-063)")
+        void shouldReserveNoLogoutPathWhenTheKeyIsOmitted() {
+            String redirectUri = "https://" + OIDC_HOST + CALLBACK_PATH;
+            OidcConfig withoutBlock = OidcConfig.builder().redirectUri(redirectUri).build();
+            OidcConfig withoutPath = OidcConfig.builder().redirectUri(redirectUri)
+                    .logout(OidcConfig.Logout.builder().finalRedirect("/").build()).build();
+            OidcConfig declared = OidcConfig.builder().redirectUri(redirectUri)
+                    .logout(OidcConfig.Logout.builder().path(LOGOUT_PATH).build()).build();
+
+            assertAll("an omitted oidc.logout.path",
+                    () -> assertEquals(Optional.empty(),
+                            ReservedPathRegistry.registeredPath(withoutBlock, ReservedEndpoint.LOGOUT)),
+                    () -> assertEquals(Optional.empty(),
+                            ReservedPathRegistry.registeredPath(withoutPath, ReservedEndpoint.LOGOUT)),
+                    () -> assertEquals(Optional.empty(), ReservedPathRegistry.from(withoutBlock).match(OIDC_HOST, "/logout"),
+                            "/logout is no default: the request is routed like any other"),
+                    () -> assertEquals(Optional.empty(), ReservedPathRegistry.from(withoutPath).match(OIDC_HOST, "/logout")),
+                    () -> assertEquals(Optional.of(ReservedEndpoint.LOGOUT),
+                            ReservedPathRegistry.from(declared).match(OIDC_HOST, LOGOUT_PATH),
+                            "control: a declared path is reserved"));
+        }
+
         @ParameterizedTest(name = "logout path \"{0}\" registers nothing")
         @ValueSource(strings = {"auth/logout", "", "   "})
         @DisplayName("Should derive no path from a relative or blank value")

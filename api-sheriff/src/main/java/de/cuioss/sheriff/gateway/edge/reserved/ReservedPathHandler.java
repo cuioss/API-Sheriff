@@ -218,7 +218,8 @@ public final class ReservedPathHandler {
      * {@link CsrfDefence.FetchMetadata#purpose()}: the first {@code Sec-Purpose} value, or — when there is
      * none — a {@code prefetch} value, compared case-insensitively, among all values of the legacy
      * {@code Purpose} header, then of {@code X-Moz}, which a browser that predates {@code Sec-Purpose} sends
-     * on a prefetch instead. Every value of a repeated legacy header is read, so a {@code prefetch} after another value still marks the request.
+     * on a prefetch instead. Every value of a repeated legacy header is read, so a {@code prefetch}
+     * after another value still marks the request.
      *
      * @param request the pipeline request whose headers are read
      * @return the marker, {@code null} when the request carries none

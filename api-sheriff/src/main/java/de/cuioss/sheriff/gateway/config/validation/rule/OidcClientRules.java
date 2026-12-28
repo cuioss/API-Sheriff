@@ -41,6 +41,7 @@ import de.cuioss.sheriff.gateway.http.PathParameterPolicy;
 import de.cuioss.sheriff.token.client.config.BackChannelOriginValidator;
 import de.cuioss.sheriff.token.commons.transport.EgressHostValidator;
 import lombok.experimental.UtilityClass;
+import org.jspecify.annotations.Nullable;
 
 /**
  * The boot-time {@link ValidationRule}s that judge how the gateway's OIDC client authenticates to the
@@ -101,6 +102,8 @@ public class OidcClientRules {
     /** A run of {@code /}, folded to one before a landing target is compared with a reserved path. */
     private static final Pattern SLASH_RUN = Pattern.compile("/{2,}");
     private static final String ROOT_PATH = "/";
+    /** A fixed scheme and authority a path is parsed behind; never dialled, never compared. */
+    private static final String DECODING_BASE = "path://decode";
     private static final String SCHEME_HTTP = "http";
     private static final String SCHEME_HTTPS = "https";
 
@@ -394,7 +397,7 @@ public class OidcClientRules {
      * {@code lenient}, as on a request. The value is echoed
      * through {@link RuleSupport#renderForMessage}, so it cannot forge boot log lines (CWE-117).
      * <p>
-     * An admitted value must also name no reserved OIDC path ({@link #reservedEndpointNamedBy}). The
+     * An admitted value must also name no reserved OIDC path ({@link #landingPath}). The
      * login-initiation endpoint sends a browser that already holds a session to this value, so a value
      * naming the login path redirects that browser to the login path for ever; naming the callback,
      * the logout or any other reserved path lands every such browser on an endpoint that is no page of
@@ -431,8 +434,17 @@ public class OidcClientRules {
                             .formatted(renderForMessage(declared))));
             return;
         }
-        reservedEndpointNamedBy(oidc, declared).ifPresent(endpoint -> errors.add(new ConfigError(GATEWAY_FILE,
-                OIDC_LOGIN_DEFAULT_RETURN_URL_POINTER,
+        Optional<String> path = landingPath(declared);
+        if (path.isEmpty()) {
+            errors.add(new ConfigError(GATEWAY_FILE, OIDC_LOGIN_DEFAULT_RETURN_URL_POINTER,
+                    ("oidc login default_return_url '%s' carries a path that cannot be percent-decoded, so it "
+                            + "cannot be compared with the reserved OIDC paths; write the path without the "
+                            + "offending character")
+                            .formatted(renderForMessage(declared))));
+            return;
+        }
+        ReservedPathRegistry.reservedKind(oidc, path.get()).ifPresent(endpoint -> errors.add(new ConfigError(
+                GATEWAY_FILE, OIDC_LOGIN_DEFAULT_RETURN_URL_POINTER,
                 ("oidc login default_return_url '%s' names the reserved path of %s; it is where a browser is "
                         + "sent after a login, so it must be a page of the application — a value naming the "
                         + "login path redirects a browser that holds a session to itself without end")
@@ -454,8 +466,11 @@ public class OidcClientRules {
      *       control character or whitespace, and a value that does not parse;</li>
      *   <li>a gateway path the shared {@code Location} review refuses, judged as a request-supplied
      *       return target is ({@link PendingAuthorizationRecord#sameOrigin});</li>
-     *   <li>a value on the gateway's own origin that names a reserved OIDC path other than the login
-     *       path ({@link #reservedEndpointNamedBy}). Naming the logout path sends a browser without a
+     *   <li>a value on the gateway's own host — a gateway path, or an absolute URL naming the host of
+     *       {@code redirect_uri}, whatever its scheme and port, because the reserved paths are matched
+     *       by host — whose path the shared review refuses or that cannot be percent-decoded;</li>
+     *   <li>a value on the gateway's own host that names a reserved OIDC path other than the login
+     *       path ({@link #landingPath}). Naming the logout path sends a browser without a
      *       session from the logout path to the logout path for ever; the callback, the logout return
      *       leg and the other reserved paths are no page to land on. The login path is admitted: a
      *       logout that leads straight to a new login is a deliberate choice.</li>
@@ -477,18 +492,22 @@ public class OidcClientRules {
             return;
         }
         PathParameterPolicy pathParameters = RouteTableBuilder.pathParameterPolicy(gateway);
-        if (!isUsableLanding(declared, pathParameters)) {
+        boolean onGatewayHost = onGatewayHost(declared, oidc.redirectUri());
+        Optional<String> path = landingPath(declared);
+        if (!isUsableLanding(declared, pathParameters)
+                || onGatewayHost && (path.isEmpty() || !pathAdmitted(declared, pathParameters))) {
             errors.add(new ConfigError(GATEWAY_FILE, OIDC_LOGOUT_FINAL_REDIRECT_POINTER,
                     ("oidc logout final_redirect '%s' is not a usable landing target; it is written into the "
                             + "Location header after a logout, so it must be a gateway path starting with a "
-                            + "single '/' or an absolute http or https URL")
+                            + "single '/' or an absolute http or https URL, and on the gateway's own host its "
+                            + "path must be one the gateway serves as written")
                             .formatted(renderForMessage(declared))));
             return;
         }
-        if (!onGatewayOrigin(declared, oidc.redirectUri(), pathParameters)) {
+        if (!onGatewayHost) {
             return;
         }
-        reservedEndpointNamedBy(oidc, declared)
+        ReservedPathRegistry.reservedKind(oidc, path.orElseThrow())
                 .filter(endpoint -> endpoint != ReservedEndpoint.LOGIN)
                 .ifPresent(endpoint -> errors.add(new ConfigError(GATEWAY_FILE, OIDC_LOGOUT_FINAL_REDIRECT_POINTER,
                         ("oidc logout final_redirect '%s' names the reserved path of %s; it is where a browser "
@@ -525,44 +544,78 @@ public class OidcClientRules {
     }
 
     /**
-     * Whether a usable landing target lies on the gateway's own origin: a gateway path always does, an
-     * absolute URL when it is same-origin with {@code redirect_uri}. Without a {@code redirect_uri}
-     * there is no origin an absolute URL could share.
+     * Whether a landing target lies on the gateway's own host: a gateway path always does, an absolute
+     * URL when it names the host of {@code redirect_uri}. The scheme and the port are not compared,
+     * because the edge matches a reserved path by host: {@code http://} on the gateway's host, or
+     * another published port of it, reaches the same reserved endpoint. Without a
+     * {@code redirect_uri} there is no host an absolute URL could share.
      */
-    private static boolean onGatewayOrigin(String target, String redirectUri, PathParameterPolicy pathParameters) {
+    private static boolean onGatewayHost(String target, @Nullable String redirectUri) {
         if (target.startsWith(ROOT_PATH)) {
             return true;
         }
-        return redirectUri != null && PendingAuthorizationRecord.sameOrigin(target, redirectUri, pathParameters);
+        if (redirectUri == null) {
+            return false;
+        }
+        try {
+            String host = URI.create(target).getHost();
+            return host != null && host.equalsIgnoreCase(URI.create(redirectUri).getHost());
+        } catch (IllegalArgumentException _) {
+            return false;
+        }
     }
 
     /**
-     * The reserved endpoint a landing target on the gateway's own origin names, if any. The target is
-     * compared the way the edge matches a request: by its path alone, the query and the fragment
-     * discarded, percent-decoded, and with every run of {@code /} folded to one — so {@code /login},
-     * {@code /login?next=x}, {@code /log%69n} and {@code //login} written as an absolute URL all name
-     * the login path. A dot segment and an encoded separator never reach this method: the shared
-     * review has refused them. A target that does not parse is compared by its raw path portion.
-     *
-     * @param oidc   the {@code oidc} block whose reserved paths are read
-     * @param target a landing target on the gateway's own origin
-     * @return the reserved endpoint whose path the target names, empty when it names none
+     * Whether the shared {@code Location} review admits the path of a landing target, judged as the
+     * path of a request-supplied return target is. A gateway path was judged by
+     * {@link #isUsableLanding} already; for an absolute URL this is where a dot segment, an encoded
+     * separator and a path starting with {@code //} are refused.
      */
-    private static Optional<ReservedEndpoint> reservedEndpointNamedBy(OidcConfig oidc, String target) {
-        return ReservedPathRegistry.reservedKind(oidc, landingPath(target));
+    private static boolean pathAdmitted(String target, PathParameterPolicy pathParameters) {
+        return rawLandingPath(target)
+                .filter(path -> PendingAuthorizationRecord.sameOrigin(path, ROOT_PATH, pathParameters))
+                .isPresent();
     }
 
-    private static String landingPath(String target) {
-        String path;
+    /**
+     * The path of a landing target as the edge would match it: the query and the fragment discarded,
+     * percent-decoded, and with every run of {@code /} folded to one — so {@code /login},
+     * {@code /login?next=x}, {@code /log%69n} and {@code /auth//login} all name one path. The query and
+     * the fragment are cut off before the path is decoded, so a character in them that
+     * {@link URI} does not parse cannot keep the path from being read.
+     *
+     * @param target a landing target, a gateway path or an absolute URL
+     * @return the decoded path, empty when the target or its path does not parse — a caller refuses
+     *         such a target, since a path that cannot be read cannot be compared
+     */
+    private static Optional<String> landingPath(String target) {
+        return rawLandingPath(target).flatMap(OidcClientRules::decoded)
+                .map(path -> SLASH_RUN.matcher(path).replaceAll(ROOT_PATH));
+    }
+
+    /** The still-encoded path of a landing target, {@code /} for an absolute URL without one. */
+    private static Optional<String> rawLandingPath(String target) {
+        if (target.startsWith(ROOT_PATH)) {
+            return Optional.of(LocationPathReview.pathPortion(target));
+        }
         try {
-            path = URI.create(target).getPath();
+            String raw = URI.create(target).getRawPath();
+            return Optional.of(raw == null || raw.isEmpty() ? ROOT_PATH : raw);
         } catch (IllegalArgumentException _) {
-            path = LocationPathReview.pathPortion(target);
+            return Optional.empty();
         }
-        if (path == null || path.isEmpty()) {
-            return ROOT_PATH;
+    }
+
+    /**
+     * Percent-decodes a path that starts with {@code /}. It is parsed behind a fixed authority, so a
+     * path starting with {@code //} is read as a path and not as an authority.
+     */
+    private static Optional<String> decoded(String rawPath) {
+        try {
+            return Optional.ofNullable(URI.create(DECODING_BASE + rawPath).getPath());
+        } catch (IllegalArgumentException _) {
+            return Optional.empty();
         }
-        return SLASH_RUN.matcher(path).replaceAll(ROOT_PATH);
     }
 
     /**

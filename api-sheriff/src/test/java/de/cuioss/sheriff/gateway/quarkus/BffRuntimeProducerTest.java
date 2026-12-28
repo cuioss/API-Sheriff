@@ -113,6 +113,7 @@ import de.cuioss.sheriff.gateway.bff.refresh.BoundedEndedRefreshTokens;
 import de.cuioss.sheriff.gateway.bff.refresh.EndedRefreshTokens;
 import de.cuioss.sheriff.gateway.bff.refresh.StepUpCoordinator;
 import de.cuioss.sheriff.gateway.bff.refresh.TokenRefreshCoordinator;
+import de.cuioss.sheriff.gateway.bff.reserved.CallbackEndpoint;
 import de.cuioss.sheriff.gateway.bff.reserved.ReservedPathRegistry;
 import de.cuioss.sheriff.gateway.bff.reserved.ReservedPathRegistry.ReservedEndpoint;
 import de.cuioss.sheriff.gateway.bff.reserved.StepUpEndpoint;
@@ -1939,6 +1940,41 @@ class BffRuntimeProducerTest {
         /** The cookie handle a session of these cases is stored under — derived from, never equal to, its id. */
         private static String handleOf(SessionRecord live) {
             return "handle-of-" + live.sessionId();
+        }
+
+        /**
+         * QR-093: the engine reports a token response without an ID token, and provider metadata
+         * without a token endpoint, as a plain {@link IllegalStateException}. The binding of the
+         * code-exchange seam hands exactly that over as the failure the callback answers {@code 400}
+         * for; every other failure, and the result, pass through.
+         */
+        @Test
+        @DisplayName("Should hand an IllegalStateException of the engine exchange over as a failed exchange (QR-093)")
+        void shouldTranslateTheEnginesIllegalState() {
+            IllegalStateException engineFailure = new IllegalStateException("Token response did not contain an ID token");
+            Supplier<AuthorizationCodeFlow.AuthenticationResult> failing = () -> {
+                throw engineFailure;
+            };
+
+            CallbackEndpoint.ExchangeFailedException translated = assertThrows(
+                    CallbackEndpoint.ExchangeFailedException.class, () -> BffRuntimeProducer.engineExchange(failing));
+
+            assertSame(engineFailure, translated.getCause(), "the engine failure is kept as the cause");
+        }
+
+        @Test
+        @DisplayName("Should pass the result and every other failure of the engine exchange through (control)")
+        void shouldPassTheEngineExchangeThrough() {
+            AuthorizationCodeFlow.AuthenticationResult exchanged = authenticationResult(token());
+            IllegalArgumentException other = new IllegalArgumentException("not the engine's missing-token report");
+            Supplier<AuthorizationCodeFlow.AuthenticationResult> failing = () -> {
+                throw other;
+            };
+
+            assertAll("everything but an IllegalStateException",
+                    () -> assertSame(exchanged, BffRuntimeProducer.engineExchange(() -> exchanged)),
+                    () -> assertSame(other, assertThrows(IllegalArgumentException.class,
+                            () -> BffRuntimeProducer.engineExchange(failing))));
         }
 
         @Test

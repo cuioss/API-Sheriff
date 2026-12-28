@@ -15,6 +15,7 @@
  */
 package de.cuioss.sheriff.gateway.bff.reserved;
 
+import java.io.Serial;
 import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
@@ -357,7 +358,8 @@ public final class CallbackEndpoint {
     // regroup the runtime's wiring without removing one.
     @SuppressWarnings("java:S107")
     public CallbackEndpoint(CodeExchange codeExchange, IssuerCheck issuerCheck,
-            PendingAuthorizationStore pendingStore, BindingCookieCodec bindingCookieCodec, SessionBinding sessionBinding, Duration sessionTtl,
+            PendingAuthorizationStore pendingStore, BindingCookieCodec bindingCookieCodec,
+            SessionBinding sessionBinding, Duration sessionTtl,
             SessionWidening sessionWidening, StepUpCompletionPage completionPage,
             StepUpResultVerifier stepUpResultVerifier) {
         this.codeExchange = Objects.requireNonNull(codeExchange, "codeExchange");
@@ -440,10 +442,12 @@ public final class CallbackEndpoint {
         AuthorizationCodeFlow.AuthenticationResult result;
         try {
             result = codeExchange.exchange(pending.flowContext(), params);
-        } catch (TokenSheriffException | IllegalStateException engineFailure) {
+        } catch (TokenSheriffException | ExchangeFailedException engineFailure) {
             // The engine reports a token response without an ID token, and provider metadata without a
-            // token endpoint, as a plain IllegalStateException. Both are a failed exchange like any
-            // other: the documented 400, never the 500 of an unexpected failure.
+            // token endpoint, as a plain IllegalStateException, which the runtime's binding of the seam
+            // hands over as an ExchangeFailedException. Both are a failed exchange like any other: the
+            // documented 400, never the 500 of an unexpected failure. An IllegalStateException of the
+            // gateway's own code is not caught here and stays an unexpected failure.
             LOGGER.debug(engineFailure, "OIDC callback code exchange / token validation failed");
             return refuse(pending.widening(), slot, BAD_REQUEST);
         }
@@ -841,8 +845,34 @@ public final class CallbackEndpoint {
          *         this seam dropped it because {@code oidc.session.refresh.enabled} is off)
          * @throws de.cuioss.sheriff.token.commons.error.TokenSheriffException when the exchange or
          *         token validation fails (invalid state/nonce, IdP error, signature/claim failure)
+         * @throws ExchangeFailedException when the engine fails the exchange with an
+         *         {@link IllegalStateException}: a token response without an ID token, or provider
+         *         metadata without a token endpoint
          */
         AuthorizationCodeFlow.AuthenticationResult exchange(FlowContext context, CallbackParameters params);
+    }
+
+    /**
+     * A code exchange the engine failed with an {@link IllegalStateException}. The engine reports a
+     * token response without an ID token, and provider metadata without a token endpoint, that way
+     * and not as its own exception type. The binding of {@link CodeExchange} translates exactly the
+     * engine call, so the endpoint can answer the documented {@code 400} for it without also catching
+     * an {@link IllegalStateException} of gateway code, which stays an unexpected failure.
+     *
+     * @author API Sheriff Team
+     * @since 1.0
+     */
+    public static final class ExchangeFailedException extends RuntimeException {
+
+        @Serial
+        private static final long serialVersionUID = 1L;
+
+        /**
+         * @param cause the engine's failure
+         */
+        public ExchangeFailedException(IllegalStateException cause) {
+            super("The engine failed the code exchange", cause);
+        }
     }
 
     /**

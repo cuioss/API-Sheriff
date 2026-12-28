@@ -108,6 +108,11 @@ import org.junit.jupiter.params.provider.ValueSource;
 @EnableTestLogger
 class CallbackEndpointTest {
 
+    /** An issuer check that passes every identity-provider error response. */
+    private static final CallbackEndpoint.IssuerCheck PASSING_ISSUER_CHECK = _ -> {
+        // every error response passes
+    };
+
     private static final Instant T0 = Instant.parse("2026-07-23T10:00:00Z");
     /** The instant the step-up result check judges a demanded {@code max_age} at: the widening callbacks' instant. */
     private static final Instant STEP_UP_VERIFIED_AT = T0.plusSeconds(30);
@@ -174,8 +179,7 @@ class CallbackEndpointTest {
 
     /** The callback endpoint over {@code exchange} and {@code binding}, sharing the fixture's widening. */
     private CallbackEndpoint endpoint(CodeExchange exchange, SessionBinding binding) {
-        return endpoint(exchange, errorResponse -> {
-        }, binding);
+        return endpoint(exchange, PASSING_ISSUER_CHECK, binding);
     }
 
     /** The callback endpoint whose error responses are held to {@code issuerCheck}. */
@@ -628,15 +632,17 @@ class CallbackEndpointTest {
 
         /**
          * QR-093: the engine reports a token response without an ID token, and provider metadata
-         * without a token endpoint, as a plain {@link IllegalStateException}. It is a failed exchange
-         * like the one above and takes the same {@code 400}; before, it left {@code handle} and the
-         * edge answered {@code 500}.
+         * without a token endpoint, as a plain {@link IllegalStateException}, which the runtime's
+         * binding of the seam hands over as an {@link CallbackEndpoint.ExchangeFailedException}. It is
+         * a failed exchange like the one above and takes the same {@code 400}; before, it left
+         * {@code handle} and the edge answered {@code 500}.
          */
         @Test
-        @DisplayName("Should map an engine IllegalStateException of the exchange to 400, not let it escape (QR-093)")
+        @DisplayName("Should map an exchange the engine failed with IllegalStateException to 400 (QR-093)")
         void shouldMapAnEngineIllegalStateTo400() {
             CodeExchange failing = (context, params) -> {
-                throw new IllegalStateException("Token response did not contain an ID token");
+                throw new CallbackEndpoint.ExchangeFailedException(
+                        new IllegalStateException("Token response did not contain an ID token"));
             };
             CallbackEndpoint failingEndpoint = endpoint(failing, sessionBinding);
             String query = "code=abc&state=" + state;
@@ -649,6 +655,22 @@ class CallbackEndpointTest {
                     () -> assertFalse(outcome.isRedirect()),
                     () -> assertTrue(pendingStore.consume(recordId, state, T0).isEmpty(),
                             "the pending record stays consumed: the code is spent"));
+        }
+
+        @Test
+        @DisplayName("Should let an IllegalStateException of gateway code in the exchange escape: it is no failed exchange")
+        void shouldNotMaskAGatewayIllegalState() {
+            IllegalStateException defect = new IllegalStateException("a gateway-side defect");
+            CodeExchange defective = (context, params) -> {
+                throw defect;
+            };
+            CallbackEndpoint defectiveEndpoint = endpoint(defective, sessionBinding);
+            String query = "code=abc&state=" + state;
+
+            IllegalStateException thrown = assertThrows(IllegalStateException.class,
+                    () -> defectiveEndpoint.handle(query, bindingCookieHeader, QUOTA_KEY, T0));
+
+            assertSame(defect, thrown, "only the engine's translated failure is answered 400");
         }
 
         /**
@@ -1616,7 +1638,7 @@ class CallbackEndpointTest {
                     wideningCalls.add(new WideningCall(Set.copyOf(scopes), silent, context));
                     return new AuthorizationCodeFlow.AuthorizationRedirect(WIDENING_AUTHORIZATION_URL, context);
                 }, saturated, bindingCodec, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE, RETURN_URL, Clock.fixed(T0, ZoneOffset.UTC));
-                CallbackEndpoint refusing = new CallbackEndpoint(successfulExchange(), errorResponse -> { }, pendingStore, bindingCodec,
+                CallbackEndpoint refusing = new CallbackEndpoint(successfulExchange(), PASSING_ISSUER_CHECK, pendingStore, bindingCodec,
                         sessionBinding, SESSION_TTL, refusingWidening, new StepUpCompletionPage(GATEWAY_ORIGIN),
                         stepUpResultVerifier());
                 String query = "error=login_required&state=" + wideningState;
@@ -1647,7 +1669,7 @@ class CallbackEndpointTest {
                     wideningCalls.add(new WideningCall(Set.copyOf(scopes), silent, FlowContext.create(CALLBACK_URI)));
                     throw pushRefused;
                 }, pendingStore, bindingCodec, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE, RETURN_URL, Clock.fixed(T0, ZoneOffset.UTC));
-                CallbackEndpoint refusing = new CallbackEndpoint(successfulExchange(), errorResponse -> { }, pendingStore, bindingCodec,
+                CallbackEndpoint refusing = new CallbackEndpoint(successfulExchange(), PASSING_ISSUER_CHECK, pendingStore, bindingCodec,
                         sessionBinding, SESSION_TTL, refusingWidening, new StepUpCompletionPage(GATEWAY_ORIGIN),
                         stepUpResultVerifier());
                 String query = "error=login_required&state=" + wideningState;
@@ -1684,7 +1706,7 @@ class CallbackEndpointTest {
                     wideningCalls.add(new WideningCall(Set.copyOf(scopes), silent, FlowContext.create(CALLBACK_URI)));
                     throw new GatewayException(EventType.UPSTREAM_ERROR, "Pushed authorization request refused (push-failed)");
                 }, pendingStore, bindingCodec, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE, RETURN_URL, Clock.fixed(T0, ZoneOffset.UTC));
-                CallbackEndpoint refusing = new CallbackEndpoint(successfulExchange(), errorResponse -> { }, pendingStore, bindingCodec,
+                CallbackEndpoint refusing = new CallbackEndpoint(successfulExchange(), PASSING_ISSUER_CHECK, pendingStore, bindingCodec,
                         sessionBinding, SESSION_TTL, refusingWidening, new StepUpCompletionPage(GATEWAY_ORIGIN),
                         stepUpResultVerifier());
                 int pendingBefore = pendingStore.size();
@@ -1720,7 +1742,7 @@ class CallbackEndpointTest {
                     wideningCalls.add(new WideningCall(Set.copyOf(scopes), silent, context));
                     return new AuthorizationCodeFlow.AuthorizationRedirect(WIDENING_AUTHORIZATION_URL, context);
                 }, saturated, bindingCodec, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE, RETURN_URL, Clock.fixed(T0, ZoneOffset.UTC));
-                CallbackEndpoint refusing = new CallbackEndpoint(successfulExchange(), errorResponse -> { }, pendingStore, bindingCodec,
+                CallbackEndpoint refusing = new CallbackEndpoint(successfulExchange(), PASSING_ISSUER_CHECK, pendingStore, bindingCodec,
                         sessionBinding, SESSION_TTL, refusingWidening, new StepUpCompletionPage(GATEWAY_ORIGIN),
                         stepUpResultVerifier());
                 String query = "error=login_required&state=" + wideningState;

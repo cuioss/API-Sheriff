@@ -756,9 +756,14 @@ public class BffRuntimeProducer {
         // then hands the result to the refresh policy, which is where the exchange's refresh token is
         // retained or dropped. See applyRefreshPolicy for why the drop happens at the exchange rather than
         // at storage time.
-        CallbackEndpoint.CodeExchange codeExchange = (context, params) -> applyRefreshPolicy(
-                authorizationCodeFlow.exchange(metadata.get(), context, params, clientAuthentication),
-                refreshEnabled);
+        // The metadata is resolved before the engine call, so engineExchange translates the engine's
+        // own IllegalStateException and nothing of the gateway's.
+        CallbackEndpoint.CodeExchange codeExchange = (context, params) -> {
+            ProviderMetadata resolved = metadata.get();
+            return applyRefreshPolicy(engineExchange(
+                    () -> authorizationCodeFlow.exchange(resolved, context, params, clientAuthentication)),
+                    refreshEnabled);
+        };
         // The page an upstream-signalled step-up lands on, for the step-up endpoint's refusals and the
         // callback of an OPENER widening alike. It holds its nonce generator per instance and is built
         // here, at run time, so the native image needs no run-time initialisation entry for it.
@@ -1550,6 +1555,27 @@ public class BffRuntimeProducer {
     static SessionAuthenticationStage.ScopeRefresh scopesUnobtainable() {
         return (sessionRecord, cookieHeader, requestedScopes, now) ->
                 SessionAuthenticationStage.RefreshResult.mediate(new SessionBinding.BoundSession(sessionRecord, List.of()));
+    }
+
+    /**
+     * Runs the engine's code exchange and hands its {@link IllegalStateException} over as the
+     * {@link CallbackEndpoint.ExchangeFailedException} the callback answers {@code 400} for. The engine
+     * reports a token response without an ID token, and provider metadata without a token endpoint,
+     * as a plain {@code IllegalStateException}; translating it here, around the engine call alone,
+     * keeps an {@code IllegalStateException} of gateway code an unexpected failure.
+     *
+     * @param exchange the engine call
+     * @return the engine's result
+     * @throws CallbackEndpoint.ExchangeFailedException when the engine throws an
+     *         {@link IllegalStateException}
+     */
+    static AuthorizationCodeFlow.AuthenticationResult engineExchange(
+            Supplier<AuthorizationCodeFlow.AuthenticationResult> exchange) {
+        try {
+            return exchange.get();
+        } catch (IllegalStateException failed) {
+            throw new CallbackEndpoint.ExchangeFailedException(failed);
+        }
     }
 
     /**

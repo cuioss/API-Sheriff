@@ -42,7 +42,7 @@ import org.jspecify.annotations.Nullable;
  * that decodes to exactly 32 bytes; whitespace around that line, a trailing LF or CRLF included, is
  * allowed and stripped, and nothing else is. One command creates a valid file:
  * <pre>{@code openssl rand -base64 32 > session.key}</pre>
- * A key of the right length that is plainly a placeholder — one byte or one block of bytes repeated,
+ * A key of the right length that is plainly a placeholder — one byte or one block of up to 16 bytes repeated,
  * the all-zero key included, or a counting sequence — is refused as well: such a file is a template
  * nobody replaced, and anyone who knows the template could seal a session of their own.
  * The file is read once, bounded to {@value #MAX_KEY_FILE_BYTES} bytes, through the read it shares
@@ -96,7 +96,7 @@ public final class CookieKeyMaterial {
     private static final int LONGEST_PLACEHOLDER_PERIOD = AES_256_KEY_BYTES / 2;
 
     private static final String PLACEHOLDER_DEFECT = "holds a placeholder key — a repeated byte or block of "
-            + "bytes, or a counting sequence — and not random key material; create one with "
+            + "up to 16 bytes, or a counting sequence — and not random key material; create one with "
             + "'openssl rand -base64 32'";
 
     /**
@@ -321,7 +321,7 @@ public final class CookieKeyMaterial {
      * <p>
      * The test refuses a template, it does not measure randomness: a key derived from a passphrase or
      * drawn from a weak generator passes. A key from a sound generator matches either pattern with a
-     * probability of less than 2<sup>-128</sup>, so no generated key is refused. The refusal names the
+     * probability of about 2<sup>-128</sup>, so no generated key is refused. The refusal names the
      * defect only, never a byte of the key.
      */
     private static boolean isPlaceholder(byte[] key) {

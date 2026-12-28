@@ -169,6 +169,11 @@ import org.junit.jupiter.params.provider.ValueSource;
 @SuppressWarnings("java:S5786")
 public class GatewayEdgeRouteBffWiringTest {
 
+    /** An issuer check that passes every identity-provider error response. */
+    private static final CallbackEndpoint.IssuerCheck PASSING_ISSUER_CHECK = _ -> {
+        // every error response passes
+    };
+
     /** Closes every validator a test or a nested class's set-up builds once that scope is over. */
     @RegisterExtension
     static final ClosingTokenValidators VALIDATORS = new ClosingTokenValidators();
@@ -1249,7 +1254,7 @@ public class GatewayEdgeRouteBffWiringTest {
          */
         private BffRuntime callbackRuntime(CallbackEndpoint.CodeExchange exchange) {
             SessionWidening widening = engineFreeSessionWidening(pendingStore, bindingCodec);
-            CallbackEndpoint callback = new CallbackEndpoint(exchange, errorResponse -> { }, pendingStore, bindingCodec, sessionBinding,
+            CallbackEndpoint callback = new CallbackEndpoint(exchange, PASSING_ISSUER_CHECK, pendingStore, bindingCodec, sessionBinding,
                     Duration.ofHours(1), widening, new StepUpCompletionPage(ORIGIN),
                     new StepUpResultVerifier(Clock.fixed(now, ZoneOffset.UTC), Duration.ZERO));
 
@@ -2844,7 +2849,7 @@ public class GatewayEdgeRouteBffWiringTest {
         SessionWidening widening = engineFreeSessionWidening(pendingStore, bindingCodec);
         CallbackEndpoint callback = new CallbackEndpoint((context, params) -> {
                     throw new AssertionError("engine exchange must not be reached");
-                }, errorResponse -> { }, pendingStore, bindingCodec, binding, ttl, widening, new StepUpCompletionPage(ORIGIN),
+                }, PASSING_ISSUER_CHECK, pendingStore, bindingCodec, binding, ttl, widening, new StepUpCompletionPage(ORIGIN),
                 new StepUpResultVerifier(Clock.systemUTC(), Duration.ZERO));
 
         BackchannelLogoutEndpoint backchannel = new BackchannelLogoutEndpoint(new BackchannelLogoutReceiver(

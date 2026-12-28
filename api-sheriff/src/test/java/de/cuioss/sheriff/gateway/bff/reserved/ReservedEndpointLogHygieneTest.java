@@ -84,6 +84,11 @@ import org.junit.jupiter.params.provider.MethodSource;
 @DisplayName("Login callback and logout — no credential reaches the log at any level")
 class ReservedEndpointLogHygieneTest {
 
+    /** An issuer check that passes every identity-provider error response. */
+    private static final CallbackEndpoint.IssuerCheck PASSING_ISSUER_CHECK = _ -> {
+        // every error response passes
+    };
+
     private static final Instant NOW = Instant.parse("2026-07-23T10:00:00Z");
     private static final Duration SESSION_TTL = Duration.ofHours(8);
     private static final String ORIGIN = "https://gw.example.com";
@@ -131,7 +136,7 @@ class ReservedEndpointLogHygieneTest {
         SessionWidening widening = new SessionWidening((scopes, silent) -> {
             throw new AssertionError("no widening is driven here");
         }, pendingStore, bindingCodec, ORIGIN, PathParameterPolicy.REFUSE, "/dashboard", Clock.fixed(NOW, ZoneOffset.UTC));
-        return new CallbackEndpoint(exchange, errorResponse -> { }, pendingStore, bindingCodec, sessionBinding, SESSION_TTL, widening,
+        return new CallbackEndpoint(exchange, PASSING_ISSUER_CHECK, pendingStore, bindingCodec, sessionBinding, SESSION_TTL, widening,
                 new StepUpCompletionPage(ORIGIN), new StepUpResultVerifier(Clock.fixed(NOW, ZoneOffset.UTC),
                         Duration.ZERO));
     }

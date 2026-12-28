@@ -161,6 +161,8 @@ class OidcClientRulesTest {
         private static final String REDIRECT_URI = "https://gateway.example.com/callback";
         private static final String DEFAULT_RETURN_POINTER = "/oidc/login/default_return_url";
         private static final String FINAL_REDIRECT_POINTER = "/oidc/logout/final_redirect";
+        private static final String LOGOUT_PATH = "/auth/logout";
+        private static final String LOGGED_OUT_URI = "https://gateway.example.com/auth/logged-out";
 
         /** An {@code oidc} block that reserves every path a landing URL could name. */
         private OidcConfig.OidcConfigBuilder reserving() {
@@ -171,7 +173,7 @@ class OidcClientRulesTest {
 
         private List<ConfigError> validateDefaultReturn(String defaultReturnUrl) {
             OidcConfig oidc = reserving().login(new OidcConfig.Login("/auth/login", defaultReturnUrl))
-                    .logout(new OidcConfig.Logout("/auth/logout", "https://gateway.example.com/auth/logged-out",
+                    .logout(new OidcConfig.Logout(LOGOUT_PATH, LOGGED_OUT_URI,
                             null, "/auth/backchannel"))
                     .build();
             return validator.validate(validGateway().oidc(oidc).build(), List.of(), topologyWith());
@@ -179,7 +181,7 @@ class OidcClientRulesTest {
 
         private List<ConfigError> validateFinalRedirect(@Nullable String redirectUri, String finalRedirect) {
             OidcConfig oidc = reserving().redirectUri(redirectUri).login(new OidcConfig.Login("/auth/login", null))
-                    .logout(new OidcConfig.Logout("/auth/logout", "https://gateway.example.com/auth/logged-out",
+                    .logout(new OidcConfig.Logout(LOGOUT_PATH, LOGGED_OUT_URI,
                             finalRedirect, "/auth/backchannel"))
                     .build();
             return validator.validate(validGateway().oidc(oidc).build(), List.of(), topologyWith());
@@ -198,6 +200,8 @@ class OidcClientRulesTest {
                 "/auth//login,oidc.login.path",
                 "https://gateway.example.com/auth/login,oidc.login.path",
                 "https://GATEWAY.example.com:443/auth/login?x=1,oidc.login.path",
+                "/auth/log%69n?x=|,oidc.login.path",
+                "/auth/log%69n#a|b,oidc.login.path",
                 "/callback,oidc.redirect_uri",
                 "/auth/logout,oidc.logout.path",
                 "/auth/logged-out,oidc.logout.post_logout_redirect_uri",
@@ -229,6 +233,14 @@ class OidcClientRulesTest {
                 "/auth/log%6Fut,oidc.logout.path",
                 "/auth//logout,oidc.logout.path",
                 "https://gateway.example.com/auth/logout,oidc.logout.path",
+                "https://gateway.example.com/auth/log%6Fut?again=1,oidc.logout.path",
+                "https://gateway.example.com/auth//logout,oidc.logout.path",
+                "http://gateway.example.com/auth/logout,oidc.logout.path",
+                "https://GATEWAY.example.com:8443/auth/logout,oidc.logout.path",
+                "/auth/log%6Fut?x=|,oidc.logout.path",
+                "/auth/log%6Fut?x={y},oidc.logout.path",
+                "/auth/log%6Fut#a|b,oidc.logout.path",
+                "/auth/log%6Fut?a=%zz,oidc.logout.path",
                 "/auth/logged-out,oidc.logout.post_logout_redirect_uri",
                 "/callback,oidc.redirect_uri",
                 "/auth/backchannel,oidc.logout.backchannel_path",
@@ -245,7 +257,9 @@ class OidcClientRulesTest {
         @ParameterizedTest
         @ValueSource(strings = {"/", "/signed-out", "/auth/login", "https://gateway.example.com/auth/login",
                 "https://app.example.com/", "https://app.example.com/auth/logout", "http://app.example.com/bye",
-                "HTTPS://app.example.com/bye?x=1#frag"})
+                "HTTPS://app.example.com/bye?x=1#frag", "https://app.example.com/x/../auth/logout",
+                "https://gateway.example.com/signed-out", "http://gateway.example.com:8080/signed-out?x=1",
+                "/signed-out?x=|"})
         @DisplayName("Should accept a final_redirect that is an application page, the login path or another origin")
         void shouldAcceptAUsableFinalRedirect(String value) {
             List<ConfigError> errors = validateFinalRedirect(REDIRECT_URI, value);
@@ -257,7 +271,12 @@ class OidcClientRulesTest {
         @ValueSource(strings = {"", "  ", "signed-out", "//evil.example/bye", "/\\evil.example", "\\evil.example",
                 "javascript:alert(1)", "data:text/html,x", "ftp://app.example.com/bye", "https:///bye",
                 "https://user@app.example.com/bye", "https://app.example.com/a b", "/bye\t", "/a/../auth/logout",
-                "/a/%2e%2e/auth/logout", "/auth%2Flogout", "/auth/%252e%252e/x", "https://app.example.com:bad/"})
+                "/a/%2e%2e/auth/logout", "/auth%2Flogout", "/auth/%252e%252e/x", "https://app.example.com:bad/",
+                "https://gateway.example.com//auth/logout", "https://gateway.example.com/./auth/logout",
+                "https://gateway.example.com/auth/./logout", "https://gateway.example.com/x/../auth/logout",
+                "https://gateway.example.com/%2e/auth/logout", "http://gateway.example.com/x/../auth/logout",
+                "https://gateway.example.com/auth%2Flogout", "/auth/%zz",
+                "https://app.example.com/bye?x=|"})
         @DisplayName("Should refuse a final_redirect that is no usable landing target")
         void shouldRefuseAnUnusableFinalRedirect(String value) {
             List<ConfigError> errors = validateFinalRedirect(REDIRECT_URI, value);
@@ -266,12 +285,21 @@ class OidcClientRulesTest {
         }
 
         @Test
+        @DisplayName("Should refuse a default_return_url whose path cannot be percent-decoded, and so not compared")
+        void shouldRefuseADefaultReturnUrlWithAnUndecodablePath() {
+            List<ConfigError> errors = validateDefaultReturn("/app/%zz");
+
+            assertTrue(refusedAt(errors, DEFAULT_RETURN_POINTER),
+                    () -> "a path that cannot be read cannot be shown to name no reserved path: " + errors);
+        }
+
+        @Test
         @DisplayName("Should judge an absolute final_redirect as another origin when no redirect_uri is configured")
         void shouldJudgeFinalRedirectAgainstAnAbsentRedirectUri() {
             assertAll(
                     () -> assertFalse(refusedAt(validateFinalRedirect(null, "https://gateway.example.com/auth/logout"),
                             FINAL_REDIRECT_POINTER), "without redirect_uri no absolute URL is on the gateway origin"),
-                    () -> assertTrue(refusedAt(validateFinalRedirect(null, "/auth/logout"), FINAL_REDIRECT_POINTER),
+                    () -> assertTrue(refusedAt(validateFinalRedirect(null, LOGOUT_PATH), FINAL_REDIRECT_POINTER),
                             "a gateway path is on the gateway origin whatever redirect_uri says"));
         }
 
@@ -280,7 +308,7 @@ class OidcClientRulesTest {
         void shouldAcceptAnOmittedFinalRedirect() {
             OidcConfig withoutLogout = OidcConfig.builder().redirectUri(REDIRECT_URI).build();
             OidcConfig omitted = OidcConfig.builder().redirectUri(REDIRECT_URI)
-                    .logout(new OidcConfig.Logout("/auth/logout", null, null, null)).build();
+                    .logout(new OidcConfig.Logout(LOGOUT_PATH, null, null, null)).build();
 
             assertAll(
                     () -> assertFalse(refusedAt(validator.validate(validGateway().oidc(withoutLogout).build(),

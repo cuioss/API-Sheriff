@@ -588,9 +588,12 @@ logged once as `ApiSheriff-113` with disposition `unknown-version` -- and treate
 navigations are redirected to login and API calls answer `401`. There is no rolling migration, so
 schedule such a deploy as a forced re-login.
 
-The current format is version *2*: the sealed payload is length-prefixed raw UTF-8, deflated before
+The current format is version *3*: the sealed payload is length-prefixed raw UTF-8, deflated before
 encryption, and carries eleven fields -- the tokens, the identity and session claims, and the
-session's active and granted scope sets.
+session's active and granted scope sets. The cookie is authenticated together with its name, the
+configured issuer and the client id, so a cookie sealed for another identity provider or another
+client under the same key is no session either. Version 3 added that binding; the upgrade to it is
+one forced re-login.
 
 The activity cookie has a format version of its own, currently *2*. A change to it leaves the sealed
 session cookie valid: the gateway ignores every activity cookie written before, and measures the

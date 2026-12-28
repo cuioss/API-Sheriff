@@ -261,7 +261,8 @@ target. Either way the target must be *same-origin* with `oidc.redirect_uri`: a 
 starting with a single `/`, or an absolute URL on that origin. An absent, cross-origin or unparseable
 target is replaced by `oidc.login.default_return_url`, or by `/` when that key is unset. The default
 itself is checked at boot against the same rule -- a cross-origin `default_return_url` is refused, so
-it can never turn a login into an open redirect.
+it can never turn a login into an open redirect. A `default_return_url` that names a reserved OIDC
+path is refused as well: the login path sends a browser that already holds a session there.
 
 [[scopes]]
 == Scopes
