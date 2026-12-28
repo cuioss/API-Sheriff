@@ -31,6 +31,7 @@ import java.util.stream.StreamSupport;
 import de.cuioss.http.forwarded.ForwardedHeaderResolver;
 import de.cuioss.http.forwarded.ForwardedResolverConfig;
 import de.cuioss.http.security.config.SecurityConfiguration;
+import de.cuioss.http.security.core.UrlSecurityFailureType;
 import de.cuioss.http.security.database.AttackTestCase;
 import de.cuioss.http.security.database.OWASPTop10AttackDatabase;
 import de.cuioss.http.security.monitoring.SecurityEventCounter;
@@ -567,6 +568,56 @@ class BasicChecksStageTest {
             } catch (GatewayException _) {
                 return false;
             }
+        }
+    }
+
+    /**
+     * The path parameter follows the baseline the stage is built from, which is the gateway-wide
+     * profile: the stage has no rule of its own for a {@code ;}, in either spelling.
+     */
+    @Nested
+    @DisplayName("path parameter")
+    class PathParameter {
+
+        private final BasicChecksStage lenientStage = stageWithoutCookieCarveOut(SecurityConfiguration.lenient());
+
+        @ParameterizedTest(name = "strict baseline refuses {0}")
+        @ValueSource(strings = {"/api/a;x", "/api/a%3Bx", "/api/a%3bx", "/api;v=1/a"})
+        @DisplayName("refuses a path parameter under a strict baseline and counts it as MATRIX_PARAMETER_DETECTED")
+        void refusesUnderAStrictBaseline(String path) {
+            PipelineRequest request = requestWithPath(path);
+
+            GatewayException thrown = assertThrows(GatewayException.class, () -> strictStage.process(request));
+
+            assertAll("a counted security-filter refusal",
+                    () -> assertEquals(EventType.SECURITY_FILTER_VIOLATION, thrown.getEventType()),
+                    () -> assertEquals(1L, counter.getCount(UrlSecurityFailureType.MATRIX_PARAMETER_DETECTED),
+                            "the refusal is counted under the failure type the exported series is tagged with"));
+        }
+
+        @ParameterizedTest(name = "lenient baseline admits {0}")
+        @ValueSource(strings = {"/api/a;x", "/api/a%3Bx", "/api/a%3bx"})
+        @DisplayName("admits a path parameter under a lenient baseline and records it decoded")
+        void admitsUnderALenientBaseline(String path) {
+            PipelineRequest request = requestWithPath(path);
+
+            lenientStage.process(request);
+
+            assertAll("admitted, decoded and uncounted",
+                    () -> assertEquals("/api/a;x", request.canonicalPath(),
+                            "both spellings are one canonical path with a live ';'"),
+                    () -> assertEquals(0L, counter.getCount(UrlSecurityFailureType.MATRIX_PARAMETER_DETECTED)));
+        }
+
+        @ParameterizedTest(name = "lenient baseline still refuses {0}")
+        @ValueSource(strings = {"/api/..;/admin", "/api/%2e%2e%3b/admin", "/api/a%253Bx"})
+        @DisplayName("keeps refusing a '..' segment with a parameter and a double-encoded ';' under lenient")
+        void stillRefusesTraversalAndDoubleEncodingUnderLenient(String path) {
+            PipelineRequest request = requestWithPath(path);
+
+            GatewayException thrown = assertThrows(GatewayException.class, () -> lenientStage.process(request));
+
+            assertEquals(EventType.SECURITY_FILTER_VIOLATION, thrown.getEventType());
         }
     }
 

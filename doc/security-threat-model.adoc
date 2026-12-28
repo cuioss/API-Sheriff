@@ -2616,7 +2616,8 @@ rewrite of an upstream one cannot drift apart. The review takes one input, the p
 and it is the gateway's, never a route's: a path a client will request (a `redirect` location, a
 portal `catalog.entry`, a BFF return URL and `oidc.login.default_return_url`, a rewritten upstream
 `Location`) may carry a `;` only where `security_defaults.profile` is `lenient`, so the gateway
-never emits a target it would refuse; a path the gateway itself serves (the reserved OIDC paths,
+never emits a target its pre-route check refuses (on a `lenient` gateway a route declaring a tighter
+profile still refuses the request it then receives); a path the gateway itself serves (the reserved OIDC paths,
 `portal.path`) is refused with a `;` under every profile. Every other refusal is the same under
 both policies. The BFF return URL a login, a session widening or a
 step-up lands on (`PendingAuthorizationRecord.sameOrigin`, <<bff-02>>) reads the same review, so it

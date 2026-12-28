@@ -145,11 +145,6 @@ class LocationRewriterTest {
     }
 
     /**
-     * The base-path test runs on the path as received, so a {@code ..} segment inside it continues the
-     * base path textually while the browser resolves the mapping outside the match key. Confinement
-     * cannot be proved for such a value without resolving it, so it is not mapped at all.
-     */
-    /**
      * A matrix parameter in the path of an upstream {@code Location} — a servlet container's
      * {@code ;jsessionid=} above all — follows the gateway-wide profile. A gateway that admits a
      * {@code ;} on a request maps the value; every other gateway relays it unchanged, because the
@@ -192,6 +187,8 @@ class LocationRewriterTest {
                 "/svc/v1;v=2/login",
                 "/svc/v1/..;/admin",
                 "/svc/v1/a;x/../login",
+                "/svc/v1/.;x/login",
+                "/svc/v1/a/..%3Bx/login",
                 "/svc/v1/a;x%2fb"})
         @DisplayName("admitting the ';' relaxes nothing else: confinement and every other refusal stand")
         void keepsEveryOtherRefusalUnderAdmit(String location) {
@@ -206,6 +203,11 @@ class LocationRewriterTest {
         }
     }
 
+    /**
+     * The base-path test runs on the path as received, so a {@code ..} segment inside it continues the
+     * base path textually while the browser resolves the mapping outside the match key. Confinement
+     * cannot be proved for such a value without resolving it, so it is not mapped at all.
+     */
     @Nested
     @DisplayName("dot segments")
     class DotSegments {

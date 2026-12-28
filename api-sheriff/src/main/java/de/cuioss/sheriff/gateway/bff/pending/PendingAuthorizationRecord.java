@@ -215,7 +215,7 @@ String quotaKey,
      * Whether {@code returnUrl} is safe to redirect a browser to: a gateway-relative
      * path ({@code /...}), or an absolute URL whose origin (scheme + host + port) matches
      * {@code gatewayOrigin} — and, in both shapes, whose path passes the shared open-redirect review
-     * {@link LocationPathReview#refusalReason(String)}.
+     * {@link LocationPathReview#refusalReason}.
      * <p>
      * <strong>Refused</strong>, so the redirect is never an open redirect:
      * <ul>
@@ -254,8 +254,6 @@ String quotaKey,
      *       default return URL on the pending record instead.</li>
      *   <li>{@code bff.login.SessionWidening} — the post-widening return target: a refused target
      *       records the default return URL instead.</li>
-     *   <li>{@code bff.refresh.StepUpCoordinator} — the URL of the request replayed after an RFC 9470
-     *       step-up: a refused target records the default return URL instead.</li>
      *   <li>{@code bff.login.ReturnTargetScopes} — the scope lookup for a return target: a refused
      *       target resolves to {@code oidc.scopes} rather than to a route's needed scopes.</li>
      *   <li>{@code config.validation.rule.OidcClientRules} — {@code oidc.login.default_return_url} at
@@ -269,9 +267,10 @@ String quotaKey,
      * <p>
      * <strong>A matrix parameter follows the gateway-wide profile.</strong> A return URL is a path the
      * browser will request, so a {@code ;} in its path — literal or as {@code %3B} — is admitted
-     * exactly where the gateway admits it on a request: where {@code security_defaults.profile} is
-     * {@code lenient}. On every other gateway the request would be answered {@code 400}, so the
-     * target is refused here and the caller falls back as for any other refused target.
+     * where the gateway's pre-route check admits it on a request: where
+     * {@code security_defaults.profile} is {@code lenient}. On every other gateway the request would
+     * be answered {@code 400}, so the target is refused here and the caller falls back as for any
+     * other refused target.
      *
      * @param returnUrl      the candidate redirect target (may be absent/blank)
      * @param gatewayOrigin  the gateway's own origin (e.g. the {@code redirect_uri} origin)

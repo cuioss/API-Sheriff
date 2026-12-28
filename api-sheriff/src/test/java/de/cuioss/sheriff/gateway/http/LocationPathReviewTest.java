@@ -228,7 +228,11 @@ class LocationPathReviewTest {
                 "/a/..;/b",
                 "/a/%2e%2e;x/b",
                 "/a;x/./b",
+                "/a/.;x/b",
+                "/a/%2e%3Bx/b",
+                "/a/..%3bx/b",
                 "/a;x/%252Fb",
+                "/a%253Bx/b",
                 "/a;x/b%00"})
         @DisplayName("ADMIT relaxes nothing but the ';': every other refusal stands beside one")
         void keepsEveryOtherRefusalUnderAdmit(String path) {

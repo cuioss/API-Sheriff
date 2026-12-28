@@ -161,9 +161,10 @@ identical to `strict` on every limit. All lengths are in *characters*.
 `Cookie` and `Set-Cookie` are validated as header values under `max_header_value_length` and the
 cookie carve-out below; no separate cookie name, value or count limit is applied.
 
-Non-length validators: `strict` normalizes Unicode, fails on suspicious patterns, and rejects double
-encoding, control characters, extended ASCII and path parameters; `lenient` inverts each of those. Comparison is
-case-insensitive under every preset. No preset permits null bytes. The extended-ASCII choice alone can
+Non-length validators: `strict` normalizes Unicode, fails on suspicious patterns, and rejects
+control characters, extended ASCII and path parameters; `lenient` inverts each of those. Comparison
+is case-insensitive under every preset. No preset permits null bytes or double encoding (`%252F`,
+`%253B`). The extended-ASCII choice alone can
 be overridden gateway-wide -- see link:#_the_extended_ascii_override[The extended-ASCII override].
 
 [[_pre_route_header_carve_outs]]
@@ -890,7 +891,8 @@ before a route is selected:
 |===
 
 No key admits the `;` on its own, and none refuses it on a `lenient` gateway other than a route's
-tighter profile.
+tighter profile. A double-encoded `;` (`%253B`) is refused under every profile, and so is a `..`
+segment that carries a parameter (`/public/..;/admin`).
 
 *What the gateway does with it.* Nothing: it neither strips nor interprets the parameter. Route
 selection, the selected route's authentication, `allowed_paths` and the reserved paths all match the
@@ -933,7 +935,9 @@ the path reaches every log and metric that records request paths.
 * Stay on `strict` unless an upstream needs path parameters.
 * On a `lenient` gateway, declare `security_filter: { profile: strict }` on every route that does
   not need them, the broad and the public routes first: in the example, `strict` on `site` closes
-  the bypass.
+  the bypass. A `security_filter` block replaces a wider one as a whole: a route or endpoint block
+  that declares limits but no `profile` drops an anchor's `profile: strict` and falls back to the
+  gateway-wide `lenient`. Repeat `profile: strict` in every nearer block.
 * Let no public route enclose a protected path.
 * Have the upstream enforce its own authorisation. The gateway cannot see which path the upstream
   resolves.

@@ -120,8 +120,9 @@ import lombok.experimental.UtilityClass;
  * paths the gateway answers, and that follows the <em>gateway-wide</em> profile: a {@code lenient}
  * gateway admits a {@code ;} in a request path and every other gateway answers it {@code 400}. A
  * path a client will request is therefore reviewed under the gateway's policy, so the gateway never
- * emits a target it would refuse and never refuses to emit one it would serve; a path the gateway
- * itself serves is reviewed under {@link PathParameterPolicy#REFUSE} always. The policy is
+ * emits a target its pre-route check refuses and never refuses to emit one that check admits (on a
+ * {@code lenient} gateway a route declaring a tighter profile still refuses the request it then
+ * receives, which is the route's answer, not this review's); a path the gateway itself serves is reviewed under {@link PathParameterPolicy#REFUSE} always. The policy is
  * gateway-wide and never a route's, so two routes still cannot disagree, and every reader still
  * shares this one review (GW-13). Under {@link PathParameterPolicy#ADMIT} the pipeline is
  * {@code strict} with path parameters admitted and nothing else changed.
@@ -155,6 +156,12 @@ public class LocationPathReview {
 
     /** The percent-encoded spelling of {@code .}; matched case-insensitively, so {@code %2E} counts too. */
     private static final String ENCODED_DOT = "%2e";
+
+    /** The delimiter that starts a path (matrix) parameter in a segment. */
+    private static final char PATH_PARAMETER = ';';
+
+    /** The percent-encoded spelling of {@code ;}; matched case-insensitively, so {@code %3B} counts too. */
+    private static final String ENCODED_PATH_PARAMETER = "%3b";
 
     private static final String SCHEME_RELATIVE = "//";
 
@@ -293,15 +300,31 @@ public class LocationPathReview {
     /**
      * Whether any segment of {@code path} is a {@code .} or {@code ..} segment. The test runs on the
      * raw (still percent-encoded) path and treats {@code %2e} / {@code %2E} as the dot it encodes, so
-     * an encoded traversal is caught on the same terms as a literal one.
+     * an encoded traversal is caught on the same terms as a literal one. A path parameter does not
+     * hide a dot segment: {@code .;x} and {@code ..%3Bx} are judged as the {@code .} and {@code ..} a
+     * client or an upstream that strips the parameter resolves them to, under either policy.
      */
     private static boolean carriesDotSegment(String path) {
         for (String segment : path.split("/", -1)) {
-            if (isDotSegment(segment)) {
+            if (isDotSegment(withoutPathParameter(segment))) {
                 return true;
             }
         }
         return false;
+    }
+
+    /**
+     * @return {@code segment} up to its first {@code ;}, written literally or as {@code %3B} in either
+     *         case; the whole segment when it carries none
+     */
+    private static String withoutPathParameter(String segment) {
+        for (int index = 0; index < segment.length(); index++) {
+            if (segment.charAt(index) == PATH_PARAMETER
+                    || segment.regionMatches(true, index, ENCODED_PATH_PARAMETER, 0, ENCODED_PATH_PARAMETER.length())) {
+                return segment.substring(0, index);
+            }
+        }
+        return segment;
     }
 
     /**
