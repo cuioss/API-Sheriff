@@ -38,7 +38,10 @@ import org.jspecify.annotations.Nullable;
  * threshold's worth of weight per window holds a steady level just under it, and a full bucket empties
  * in one window. The drain is computed lazily from the injected monotonic clock whenever the bucket is
  * touched — no timer and no thread run. A leaky bucket approximates a sliding window; it is not one,
- * and the exact sliding window is deliberately not served.
+ * and the exact sliding window is deliberately not served. The level never rises above
+ * {@value #LEVEL_CAP_THRESHOLDS} thresholds: weight admitted beyond that is counted in the per-tag
+ * contributions and not in the level, so a full bucket empties in at most {@value #LEVEL_CAP_THRESHOLDS}
+ * windows.
  * <p>
  * <strong>The state machine.</strong>
  * <ul>
@@ -121,6 +124,15 @@ public final class SourceLedger {
     public static final int HIGH_WATER_PERCENT = 75;
 
     /**
+     * The most a level can hold, in thresholds. A level stops rising there, so a source that stopped
+     * is {@code CLEAR} again at most this many windows after its last admission, however much it sent
+     * before; without the limit one short flood would keep a source tripped for as many windows as
+     * the flood held thresholds. Two, not one, so that a source that keeps sending at the threshold
+     * rate after its trip stays tripped instead of flapping around the threshold.
+     */
+    public static final int LEVEL_CAP_THRESHOLDS = 2;
+
+    /**
      * The response a ledger is configured with. The ledger itself only distinguishes {@link #BLOCK},
      * which drives the {@code BLOCKED} state; the other two are carried into the {@link SourceTrip} for
      * the caller to act on.
@@ -173,6 +185,7 @@ public final class SourceLedger {
 
     private final Settings settings;
     private final double drainPerNano;
+    private final double levelCap;
     private final long blockNanos;
     private final int maxTrackedSources;
     private final int highWaterMark;
@@ -211,6 +224,7 @@ public final class SourceLedger {
         this.maxTrackedSources = maxTrackedSources;
         this.highWaterMark = Math.max(1, maxTrackedSources * HIGH_WATER_PERCENT / 100);
         this.drainPerNano = settings.threshold() / (double) settings.window().toNanos();
+        this.levelCap = (double) LEVEL_CAP_THRESHOLDS * settings.threshold();
         this.blockNanos = settings.blockDuration().toNanos();
         this.nextSweepAtNanos = new AtomicLong(nanoClock.getAsLong());
     }
@@ -255,7 +269,7 @@ public final class SourceLedger {
         entries.compute(slot, (sourceKey, existing) -> {
             Entry entry = existing != null ? existing : new Entry(now);
             drain(entry, now);
-            entry.level += weight;
+            entry.level = Math.min(entry.level + weight, levelCap);
             entry.contributions.merge(tag, (long) weight, Long::sum);
             boolean atThreshold = entry.level >= settings.threshold();
             if (atThreshold && !entry.tripped) {

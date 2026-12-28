@@ -38,6 +38,8 @@ import de.cuioss.test.generator.junit.EnableGeneratorController;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * The detection substrate driven by a controllable clock: when a source trips, how the level drains,
@@ -175,6 +177,51 @@ class SourceLedgerTest {
                     () -> assertTrue(drained.contributions().isEmpty()));
         }
 
+        @ParameterizedTest(name = "a flood of {0} thresholds")
+        @ValueSource(ints = {3, 50, 10_000})
+        @DisplayName("a flood stops raising the level at the cap, so the source is CLEAR two windows after it stopped")
+        void floodIsClearAfterTheCapDrained(int thresholds) {
+            // Arrange
+            int threshold = 10;
+            SourceLedger ledger = ledger(threshold, Action.OBSERVE, WINDOW);
+            SourceKey source = key(15);
+
+            // Act — the flood, then silence
+            for (int sent = 0; sent < thresholds; sent++) {
+                ledger.admit(source, threshold, Tag.PROBE);
+            }
+            SourceState flooded = ledger.state(source).orElseThrow();
+            advance(WINDOW.multipliedBy(SourceLedger.LEVEL_CAP_THRESHOLDS).minusSeconds(1));
+            SourceState beforeTheCapDrained = ledger.state(source).orElseThrow();
+            advance(Duration.ofSeconds(2));
+            SourceState afterTheCapDrained = ledger.state(source).orElseThrow();
+
+            // Assert
+            assertAll("a flood of " + thresholds + " thresholds",
+                    () -> assertEquals((double) SourceLedger.LEVEL_CAP_THRESHOLDS * threshold, flooded.level(),
+                            LEVEL_TOLERANCE, "the level stops at the cap"),
+                    () -> assertEquals((long) thresholds * threshold, flooded.contributions().get(Tag.PROBE),
+                            "the contributions still count every admitted weight"),
+                    () -> assertEquals(Status.TRIPPED, beforeTheCapDrained.status()),
+                    () -> assertEquals(Status.CLEAR, afterTheCapDrained.status()),
+                    () -> assertEquals(1, trips.size()));
+        }
+
+        @Test
+        @DisplayName("below the cap the level is the sum of the weights: nothing is cut off")
+        void levelBelowTheCapIsTheSum() {
+            // Arrange
+            SourceLedger ledger = ledger(10, Action.OBSERVE, WINDOW);
+            SourceKey source = key(16);
+
+            // Act
+            ledger.admit(source, 10, Tag.PROBE);
+            SourceState state = ledger.admit(source, 9, Tag.LOGIN);
+
+            // Assert
+            assertEquals(19.0, state.level(), LEVEL_TOLERANCE);
+        }
+
         @Test
         @DisplayName("one trip per CLEAR period: no second trip until the level drained back to zero")
         void oneTripPerClearPeriod() {
@@ -227,8 +274,12 @@ class SourceLedgerTest {
                 int finalRound = round;
                 assertAll("round " + round,
                         () -> assertEquals(1, trips.size(), "round " + finalRound + " emitted one trip"),
-                        () -> assertEquals(threads * eventsPerThread,
-                                ledger.state(source).orElseThrow().level(), LEVEL_TOLERANCE));
+                        () -> assertEquals((long) threads * eventsPerThread,
+                                ledger.state(source).orElseThrow().contributions().get(Tag.PROBE),
+                                "no admission was lost: every weight is in the contributions"),
+                        () -> assertEquals(SourceLedger.LEVEL_CAP_THRESHOLDS * 100.0,
+                                ledger.state(source).orElseThrow().level(), LEVEL_TOLERANCE,
+                                "the level stopped at the cap"));
             }
         }
     }
