@@ -46,10 +46,19 @@ import org.jspecify.annotations.Nullable;
  * <p>
  * <strong>Cookie value layout.</strong> {@code version(1B) || key-id(1B) || nonce(12B) ||
  * ciphertext || tag(16B)}, base64url-encoded without padding — <em>once</em>, for transport. The
- * {@code version}, {@code key-id}, and the cookie <em>name</em> are bound into the GCM
- * <em>associated data</em>, so a sealed value cannot be replayed under a different format version, a
- * different key generation, or a different cookie name — the tag check fails and the value unseals
- * to "no session".
+ * {@code version}, {@code key-id}, the cookie <em>name</em>, the <em>issuer</em> of the identity
+ * provider and the OIDC <em>client id</em> are bound into the GCM <em>associated data</em>, so a
+ * sealed value cannot be replayed under a different format version, a different key generation, a
+ * different cookie name, or at a gateway that holds the same sealing key but is a client of another
+ * identity provider or another client of the same one — the tag check fails and the value unseals to
+ * "no session".
+ * <p>
+ * <strong>What the associated data does not bind.</strong> There is no deployment identifier. Two
+ * gateways configured with the same sealing key, cookie name, issuer and client id accept each
+ * other's cookies: that is what lets replicas share sessions, and it is the only thing that tells a
+ * replica from a second deployment. Deployments that must not share sessions get sealing keys of
+ * their own. The host binding of the cookie itself is the browser's, through the {@code __Host-}
+ * prefix of its name.
  * <p>
  * <strong>Packaging pipeline.</strong> The ciphertext covers a <em>deflated</em>
  * {@link SealedSessionPayload#encode() length-prefixed raw UTF-8 payload}: encode, deflate, seal,
@@ -99,7 +108,9 @@ import org.jspecify.annotations.Nullable;
  * every value; there is no decrypt-only companion key and no in-flight rotation state. Changing the
  * configured key is a clean break: every value still sealed under the withdrawn key carries an
  * unknown key id and is therefore <em>unauthenticated</em> — "no session", never an error — so the
- * browser simply re-authenticates.
+ * browser simply re-authenticates. The key id is one byte, so for 1 in 256 replacement keys the
+ * withdrawn key's id is the current one as well; such a value passes the key-id gate and is refused
+ * by the authentication tag, as unauthenticated as the others (see {@code CookieKeyMaterial}).
  * <p>
  * <strong>Size budget.</strong> A sealed value larger than the configured
  * {@linkplain #maxCookieValueBytes() budget} fails the seal with
@@ -142,16 +153,19 @@ public final class SealedSessionCookieCodec {
     /**
      * The current sealed-cookie format version, bound into the GCM associated data.
      * <p>
-     * Version {@code 2} is the eleven-field {@link SealedSessionPayload} — the session's tokens and
+     * Version {@code 3} is the eleven-field {@link SealedSessionPayload} — the session's tokens and
      * bookkeeping plus the active scope set {@code A} the mediated token was granted and the granted
      * scope set {@code S} the IdP is known to grant the session — framed as length-prefixed raw UTF-8
-     * and deflated before sealing. It superseded version {@code 1}, the ten-field shape without
-     * {@code S}; a version-{@code 1} cookie is refused at the version gate and its browser logs in
-     * again.
+     * and deflated before sealing, with the issuer and the client id in the associated data. It
+     * superseded version {@code 2}, the same payload sealed with associated data that named neither;
+     * a version-{@code 2} cookie is refused at the version gate and its browser logs in again.
      * <p>
      * <strong>Versioning rule.</strong> The value is incremented by exactly one on every change to
-     * the sealed payload's field set (a field added, removed or re-framed). A change that leaves the
-     * field set and its framing untouched keeps the version. Every increment is a clean break with no
+     * the sealed payload's field set (a field added, removed or re-framed) and on every change to
+     * what the associated data binds or how it is framed. A change that leaves all of these untouched
+     * keeps the version. A value of an earlier associated-data shape would fail the tag whatever its
+     * version byte; the increment is what has it refused as an old format and not recorded as a
+     * tampered one. Every increment is a clean break with no
      * migration path: {@link #unseal} reads the leading version byte and rejects anything other than
      * {@code FORMAT_VERSION} at an explicit gate, before a {@link Cipher} is even constructed — so a
      * cookie of any other version is refused outright rather than being inflated and mis-parsed
@@ -160,7 +174,7 @@ public final class SealedSessionCookieCodec {
      * under a different version either. Cookie sessions sealed under any other version are therefore
      * refused fail-closed and the browser simply logs in again, once.
      */
-    public static final byte FORMAT_VERSION = 2;
+    public static final byte FORMAT_VERSION = 3;
 
     /**
      * The {@code Max-Age} attribute introducer, shared by the header assembly in
@@ -307,6 +321,7 @@ public final class SealedSessionCookieCodec {
 
     private final SecureRandom secureRandom = new SecureRandom();
     private final String cookieName;
+    private final byte[] boundContext;
     private final Duration sessionTtl;
     private final int maxCookieValueBytes;
     private final SecretKey currentKey;
@@ -317,15 +332,21 @@ public final class SealedSessionCookieCodec {
      * single key.
      *
      * @param cookieName          the session-cookie name (bound into the associated data)
+     * @param issuer              the resolved issuer of the identity provider the gateway is a
+     *                            client of (bound into the associated data)
+     * @param clientId            the resolved OIDC client id (bound into the associated data); empty
+     *                            when the configuration names none
      * @param sessionTtl          the absolute session lifetime from login
      * @param maxCookieValueBytes the sealed cookie-value size budget, the ONE declared number that
      *                            also drives the gateway's pre-route {@code Cookie} header-value cap
      * @param currentKey          the AES-256 key values are sealed under
      * @param currentKeyId        the id identifying {@code currentKey} in the cookie header
      */
-    public SealedSessionCookieCodec(String cookieName, Duration sessionTtl, int maxCookieValueBytes,
-            SecretKey currentKey, byte currentKeyId) {
+    public SealedSessionCookieCodec(String cookieName, String issuer, String clientId, Duration sessionTtl,
+            int maxCookieValueBytes, SecretKey currentKey, byte currentKeyId) {
         this.cookieName = requireNonBlank(cookieName);
+        this.boundContext = boundContext(this.cookieName, requireNonBlankIssuer(issuer),
+                Objects.requireNonNull(clientId, "clientId"));
         this.sessionTtl = Objects.requireNonNull(sessionTtl, "sessionTtl");
         this.maxCookieValueBytes = requireViableBudget(maxCookieValueBytes);
         this.currentKey = Objects.requireNonNull(currentKey, "currentKey");
@@ -415,8 +436,9 @@ public final class SealedSessionCookieCodec {
             cipher.updateAAD(associatedData(version, keyId));
             compressed = cipher.doFinal(sealed);
         } catch (GeneralSecurityException _) {
-            // Covers the tag mismatch (tampered ciphertext / nonce / tag, or a value replayed under
-            // a different cookie name or key generation) — all are "no session", never an error.
+            // Covers the tag mismatch (tampered ciphertext / nonce / tag, a value replayed under a
+            // different cookie name, issuer or client id, or one sealed under a withdrawn key whose
+            // one-byte id is the current one) — all are "no session", never an error.
             return reject(DISPOSITION_TAG);
         }
         Optional<byte[]> plaintext = inflate(compressed);
@@ -576,9 +598,28 @@ public final class SealedSessionCookieCodec {
         }
     }
 
+    /**
+     * The associated data of one seal or unseal: the bound context, then the version and the key id.
+     */
     private byte[] associatedData(byte version, byte keyId) {
+        return ByteBuffer.allocate(boundContext.length + 2).put(boundContext).put(version).put(keyId).array();
+    }
+
+    /**
+     * The part of the associated data that is the same for every value of this codec: the cookie name,
+     * the issuer and the client id, each as its UTF-8 bytes behind a four-byte length. The length
+     * prefix is what keeps the three apart: without it the name {@code a} with the issuer {@code bc}
+     * would bind the same bytes as the name {@code ab} with the issuer {@code c}.
+     */
+    private static byte[] boundContext(String cookieName, String issuer, String clientId) {
         byte[] name = cookieName.getBytes(StandardCharsets.UTF_8);
-        return ByteBuffer.allocate(name.length + 2).put(name).put(version).put(keyId).array();
+        byte[] issuerBytes = issuer.getBytes(StandardCharsets.UTF_8);
+        byte[] client = clientId.getBytes(StandardCharsets.UTF_8);
+        return ByteBuffer.allocate(3 * Integer.BYTES + name.length + issuerBytes.length + client.length)
+                .putInt(name.length).put(name)
+                .putInt(issuerBytes.length).put(issuerBytes)
+                .putInt(client.length).put(client)
+                .array();
     }
 
     /**
@@ -630,6 +671,14 @@ public final class SealedSessionCookieCodec {
                     .formatted(COOKIE_VALUE_BUDGET_FLOOR, maxCookieValueBytes));
         }
         return maxCookieValueBytes;
+    }
+
+    private static String requireNonBlankIssuer(String issuer) {
+        Objects.requireNonNull(issuer, "issuer");
+        if (issuer.isBlank()) {
+            throw new IllegalArgumentException("issuer must not be blank");
+        }
+        return issuer;
     }
 
     private static String requireNonBlank(String cookieName) {

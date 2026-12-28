@@ -584,7 +584,10 @@
           "properties": {
             "path": { "type": "string" },
             "post_logout_redirect_uri": { "type": "string" },
-            "final_redirect": { "type": "string" },
+            "final_redirect": {
+              "type": "string",
+              "description": "Where the browser lands after a logout that ends at the gateway. A gateway path starting with a single '/', or an absolute http or https URL, which may lie on another origin. A value on the gateway's own host -- a gateway path, or a URL naming the host of redirect_uri, regardless of scheme or port -- must not name a reserved OIDC path other than login.path: naming logout.path would redirect a browser without a session to itself without end. Defaults to / when omitted. An offending value is refused at boot (enforced in code)."
+            },
             "backchannel_path": { "type": "string" }
           }
         },
@@ -689,7 +692,7 @@
             },
             "default_return_url": {
               "type": "string",
-              "description": "Post-login return target used when a login carries no usable return URL: an absent, cross-origin or unparseable target falls back to it. Defaults to / when omitted. It must be same-origin with redirect_uri (a relative path, or an absolute URL on the redirect_uri origin); a cross-origin value is refused at boot (enforced in code)."
+              "description": "Post-login return target used when a login carries no usable return URL: an absent, cross-origin or unparseable target falls back to it. Defaults to / when omitted. It must be same-origin with redirect_uri (a relative path, or an absolute URL on the redirect_uri origin); a cross-origin value is refused at boot (enforced in code). It must not name a reserved OIDC path either: a browser that already holds a session is sent to this value by the login path, so a value naming login.path would redirect it to itself without end."
             }
           }
         }

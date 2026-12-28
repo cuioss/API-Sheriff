@@ -256,7 +256,7 @@ class LoginFlowTest {
         metadata.authorizationEndpoint = IDP_AUTHORIZATION_ENDPOINT;
         metadata.pushedAuthorizationRequestEndpoint = uriBuilder.addPathSegment("par").buildAsString();
         metadata.codeChallengeMethodsSupported = List.of(ProviderMetadata.CODE_CHALLENGE_METHOD_S256);
-        return new LoginFlow(scopes -> seam.authorize(metadata, scopes), pendingStore, bindingCodec, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE,
+        return new LoginFlow(scopes -> seam.authorize(() -> metadata, scopes), pendingStore, bindingCodec, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE,
                 CONFIGURED_DEFAULT, CLOCK);
     }
 

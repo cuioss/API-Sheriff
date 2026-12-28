@@ -40,8 +40,10 @@ import org.jspecify.annotations.Nullable;
  * {@link RpInitiatedLogout}.
  * <p>
  * <strong>Provenance comes first.</strong> The logout path is matched whatever the method, so a page
- * could otherwise end a user's session with a plain link or an image — a cross-site page, and equally a
- * same-origin one carrying markup an attacker placed in content the gateway serves. Before any session
+ * could otherwise end a user's session with a plain link or an image — a cross-site page with either,
+ * and a same-origin page carrying markup an attacker placed in content the gateway serves with an
+ * image, a script, a frame or a speculative load. A same-origin top-level navigation is not among
+ * them: it carries the headers of the legitimate logout link and does end the session. Before any session
  * is resolved, {@link #logout(String, String, CsrfDefence.FetchMetadata, Instant)} asks the logout
  * leg's {@link CsrfDefence} whether the request is a top-level document navigation from a trusted
  * origin ({@link CsrfDefence#provesTrustedDocumentNavigation(String, CsrfDefence.FetchMetadata)}). The

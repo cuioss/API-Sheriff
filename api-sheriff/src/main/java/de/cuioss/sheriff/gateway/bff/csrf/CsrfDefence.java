@@ -85,7 +85,9 @@ import org.jspecify.annotations.Nullable;
  * <strong>The step-up navigation.</strong> {@link #provesTrustedStepUpNavigation(String, FetchMetadata)}
  * is the same proof for the step-up endpoint's upstream-signalled trigger, which starts a widening for a
  * scope the request names; it differs only in also admitting the {@code iframe} destination of a
- * hidden iframe. The step-up endpoint is handed the same gateway-origin-trusting instance.
+ * hidden iframe. The step-up endpoint is handed the same gateway-origin-trusting instance, so the
+ * gateway's own origin is trusted by that proof as well. {@link #enforce(PipelineRequest)} never
+ * consults it: the unsafe-method check trusts the configured origins alone.
  *
  * @author API Sheriff Team
  * @since 1.0
@@ -121,8 +123,9 @@ public final class CsrfDefence {
     private final Set<String> trustedOrigins;
     private final boolean trustsReceivedOrigin;
     /**
-     * The gateway's own origin, normalised, trusted by the logout navigation proof alone; {@code null}
-     * unless the instance was built through {@link #withGatewayOrigin(String)}.
+     * The gateway's own origin, normalised, trusted by the two navigation proofs — logout and step-up —
+     * and never by {@link #enforce(PipelineRequest)}; {@code null} unless the instance was built through
+     * {@link #withGatewayOrigin(String)}.
      */
     private final @Nullable String gatewayOrigin;
 
@@ -151,8 +154,10 @@ public final class CsrfDefence {
     }
 
     /**
-     * Derives the logout leg's instance: the same trusted origins, plus the gateway's own origin for
-     * {@link #provesTrustedDocumentNavigation(String, FetchMetadata)} alone. The confirmation page the
+     * Derives the instance of the logout leg and of the step-up endpoint: the same trusted origins, plus
+     * the gateway's own origin for the two navigation proofs,
+     * {@link #provesTrustedDocumentNavigation(String, FetchMetadata)} and
+     * {@link #provesTrustedStepUpNavigation(String, FetchMetadata)}. The confirmation page the
      * logout leg answers is served under the gateway's origin, so its form posts back with that
      * {@code Origin}; without this, a {@code session.csrf.trusted_origins} list that names only other
      * origins (a separately hosted SPA, say) would refuse that post and the session could never be ended
@@ -160,7 +165,7 @@ public final class CsrfDefence {
      *
      * @param gatewayOrigin the gateway's own origin — the origin of {@code redirect_uri}, the one origin
      *                      a session cookie is set on; lower-cased and default-port normalised here
-     * @return a new instance trusting the gateway's origin on the logout navigation
+     * @return a new instance trusting the gateway's origin on the logout and the step-up navigation
      */
     public CsrfDefence withGatewayOrigin(String gatewayOrigin) {
         Objects.requireNonNull(gatewayOrigin, "gatewayOrigin");
@@ -383,7 +388,7 @@ public final class CsrfDefence {
     }
 
     /**
-     * The Fetch Metadata request headers the logout navigation proof reads, each the request's first
+     * The Fetch Metadata request headers the logout and step-up navigation proofs read, each the request's first
      * value as received, {@code null} when the header is absent; the speculative-load marker is the one
      * component that may come from a later value of a repeated legacy header.
      *

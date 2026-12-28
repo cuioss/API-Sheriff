@@ -513,7 +513,10 @@ oidc:                              # only used by the BFF variants (2 and 3)
                                    #   EVERY host. A reserved path is not an anchor -- it claims that
                                    #   one path and nothing beneath it. Redirect DESTINATIONS such as
                                    #   login.default_return_url and logout.final_redirect are NOT
-                                   #   reserved. The /bff/* spelling is a naming convention nothing
+                                   #   reserved, and must not name a reserved path on the gateway's
+                                   #   own host -- the host of redirect_uri, regardless of scheme or
+                                   #   port (final_redirect may name login.path, and may lie on
+                                   #   another host). The /bff/* spelling is a naming convention nothing
                                    #   validates; any canonical path works
   issuer: https://idp.example.com/realms/main
   # back_channel_origin: https://idp.internal:8443   # OPTIONAL. Where the GATEWAY reaches the IdP.

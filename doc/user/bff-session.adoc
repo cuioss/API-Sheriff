@@ -261,7 +261,8 @@ target. Either way the target must be *same-origin* with `oidc.redirect_uri`: a 
 starting with a single `/`, or an absolute URL on that origin. An absent, cross-origin or unparseable
 target is replaced by `oidc.login.default_return_url`, or by `/` when that key is unset. The default
 itself is checked at boot against the same rule -- a cross-origin `default_return_url` is refused, so
-it can never turn a login into an open redirect.
+it can never turn a login into an open redirect. A `default_return_url` that names a reserved OIDC
+path is refused as well: the login path sends a browser that already holds a session there.
 
 [[scopes]]
 == Scopes
@@ -798,7 +799,7 @@ you need:
 | `oidc.login.path` | Login-initiation entry point that starts a login (optional).
 | `oidc.step_up.path` | Step-up entry point that widens the live session for the URL it is given (optional).
 | `oidc.user_info.path` | Curated identity view served to the SPA (optional).
-| `oidc.logout.path` | RP-initiated logout.
+| `oidc.logout.path` | RP-initiated logout (optional; omitted, the gateway serves no RP-initiated logout endpoint).
 | `oidc.logout.post_logout_redirect_uri` (path) | Logout-return verification leg.
 | `oidc.logout.backchannel_path` | Back-channel logout receiver (server mode only). Every host. See <<backchannel-logout>>.
 | `oidc.client_authentication.jwks_path` | The client JWKS endpoint; default `/bff/jwks`, reserved
@@ -1044,8 +1045,9 @@ on the IdP.
   `oidc.logout.post_logout_redirect_uri`, and lands on `oidc.logout.final_redirect`. This is a
   redirect, so the ID token travels in the URL of that one request. The response that carries it
   has `Referrer-Policy: no-referrer`.
-* *The IdP publishes no usable end-session endpoint* -- none, or a value that is not an absolute
-  `http` or `https` URL. The browser lands on `oidc.logout.final_redirect` directly. The gateway
+* *The IdP publishes no usable end-session endpoint* -- none, a blank value, or a value that is not
+  an absolute `https` URL with a host. An `http` endpoint is refused, because the redirect carries
+  the ID token. The browser lands on `oidc.logout.final_redirect` directly. The gateway
   logs `WARN` `ApiSheriff-135` once; repeats stay at `DEBUG`. *The session at the IdP is not ended*:
   a user who logs in again may be signed in without a prompt. If you see `ApiSheriff-135`, check
   the IdP's discovery document for `end_session_endpoint`.
@@ -1142,7 +1144,9 @@ does not survive a restart. It holds 10 000 tokens; when it is full of tokens st
 window, a further token is refused until one leaves it, and the IdP's retry then succeeds.
 
 Every refused token is answered `400` and logged as `ApiSheriff-112` with the reason (see
-link:../LogMessages.adoc[Log Messages]). An IdP whose logout tokens carry no `exp` or no `jti`, or a
+link:../LogMessages.adoc[Log Messages]). The record is written once per reason and stays at `DEBUG`
+afterwards; to see how often tokens are refused, read `sheriff_errors_total` with
+`event="LOGOUT_TOKEN_INVALID"`. An IdP whose logout tokens carry no `exp` or no `jti`, or a
 `typ` other than `logout+jwt`, cannot end sessions on this gateway. The pinned Keycloak image
 (`integration-tests/docker-compose.yml`) sends `typ` `logout+jwt`, `exp` and `jti`.
 

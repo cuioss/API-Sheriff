@@ -11,7 +11,7 @@ The configuration surface: loading, environment substitution, the validation rul
 ## Scope
 
 - In scope: config/load, config/validation, config/topology, the security_filter limits wherever they are enforced
-- Out of scope: path canonicalisation (WS-01 PLAN-09), token validation keys (epic api-sheriff-tokensheriff-dedup)
+- Out of scope: path canonicalisation (WS-01 PLAN-09 and PLAN-10), token validation keys (epic api-sheriff-tokensheriff-dedup)
 
 ## Plans
 

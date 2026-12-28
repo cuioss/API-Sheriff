@@ -66,7 +66,9 @@ authentication rejections, which keep their `302` / `401`) is rendered to the ca
   security-filter `400`s render as the unrouted `404` before the trust boundary
   (<<_trust_boundary_rejections>>); pre-route floor, framing-gate and back-channel logout `400`s
   stay `400` (an unbound token response on the OIDC callback is a separate BFF callback `400`
-  without an `EventType`).
+  without an `EventType`). Every `400` of the back-channel logout endpoint is counted on
+  `sheriff_errors_total` under `LOGOUT_TOKEN_INVALID`; its `WARN` `ApiSheriff-112` is recorded once
+  per reason, so the metric and not the log carries the rate.
 | `INPUT_VALIDATION` (`AUTHENTICATION` for `LOGOUT_TOKEN_INVALID`)
 
 | `401`

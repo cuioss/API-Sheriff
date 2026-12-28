@@ -26,9 +26,9 @@
  *       that anchors the server-enforced TTL. Every credential-bearing component is redacted from
  *       {@code toString()}.</li>
  *   <li>{@link de.cuioss.sheriff.gateway.bff.cookie.SealedSessionCookieCodec} performs the
- *       AES-256-GCM sealing: a fresh 96-bit random nonce per seal, with the format version, the
- *       key id, and the cookie name bound into the GCM associated data. Any tampering, truncation,
- *       unknown version, or unknown key id unseals to "no session" — never a server error.</li>
+ *       AES-256-GCM sealing: a fresh 96-bit random nonce per seal, with the cookie name, the
+ *       issuer, the client id, the format version and the key id bound into the GCM associated
+ *       data. Any tampering, truncation, unknown version, or unknown key id unseals to "no session" — never a server error.</li>
  *   <li>{@link de.cuioss.sheriff.gateway.bff.cookie.CookieSessionBinding} is the seam
  *       implementation over the codec. It reports
  *       {@link de.cuioss.sheriff.gateway.bff.session.SessionBinding.IdpDestruction#UNSUPPORTED}

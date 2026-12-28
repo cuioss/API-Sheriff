@@ -164,6 +164,21 @@ public final class RejectionReporter {
     }
 
     /**
+     * Meters a refused back-channel logout — a {@code 400} for an absent or rejected
+     * {@code logout_token} — under {@link EventType#LOGOUT_TOKEN_INVALID}: the event counter and
+     * {@link SheriffMetrics#ERRORS_TOTAL}. The endpoint answers with an outcome record and raises no
+     * {@link GatewayException}, so this is the one place the refusal is counted. It writes no log
+     * record: the path needs no credential, the rejection {@code WARN} ({@code ApiSheriff-112}) is
+     * latched per reason for that reason, and the rate is carried by the metric.
+     *
+     * @param ctx the refused request
+     */
+    public void reportRefusedBackchannelLogout(RoutingContext ctx) {
+        gatewayEventCounter.increment(EventType.LOGOUT_TOKEN_INVALID);
+        recordError(ctx, EventType.LOGOUT_TOKEN_INVALID);
+    }
+
+    /**
      * Counts one uniform {@code 404} answer released after the first step of the response-timing floor
      * against {@link SheriffMetrics#UNIFORM_NOT_FOUND_OVERRUNS_TOTAL}: its processing ran past the floor.
      */

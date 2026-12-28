@@ -266,7 +266,10 @@ public final class BffLogMessages {
         /**
          * An authorization request could not be pushed to the identity provider, so the login, the
          * session widening or the RFC 9470 step-up re-drive was refused with {@code 502} before
-         * anything was stored and before a cookie was set. The only substitution is the reason, a closed set: {@code no-par-endpoint}
+         * anything was stored and before a cookie was set. The only substitution is the reason, a closed set:
+         * {@code discovery-failed} (the provider metadata could not be resolved: the identity provider
+         * has not been reachable since boot, or for longer than the cached document stays usable),
+         * {@code no-par-endpoint}
          * (the provider metadata advertises no, or a blank, {@code pushed_authorization_request_endpoint}),
          * {@code invalid-request} (the engine could not form the authorization request: the
          * authorization endpoint is missing or not a TLS URL, PKCE {@code S256} is not advertised, or

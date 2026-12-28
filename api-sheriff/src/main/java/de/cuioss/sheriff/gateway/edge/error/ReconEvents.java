@@ -87,9 +87,10 @@ import org.jspecify.annotations.Nullable;
  *       the store is full;</li>
  *   <li>{@link EventType#PRE_TRUST_INTERNAL_FAILURE} — an operator-side failure is not caller behaviour
  *       and carries no detection weight. It is still answered as the uniform {@code 404} and counted
- *       under its own event, but an outage behind the edge (a failed identity-provider back-channel
- *       during a login start, for one) must not charge the source addresses of the users retrying
- *       through it;</li>
+ *       under its own event, but a failure behind the edge must not charge the source addresses of
+ *       the users retrying through it. A failed identity-provider back-channel during a login start
+ *       or a session widening is not reported under this event: it is the {@code 502} refusal of
+ *       {@link EventType#UPSTREAM_ERROR}, which is excluded above for the same reason;</li>
  *   <li>the boot, session-lifecycle and informational events, {@link EventType#SOURCE_TRIPPED} among
  *       them — they are not rejections of a request.</li>
  * </ul>

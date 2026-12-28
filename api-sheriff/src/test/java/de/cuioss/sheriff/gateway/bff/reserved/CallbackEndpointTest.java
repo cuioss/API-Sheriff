@@ -62,6 +62,7 @@ import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.events.GatewayException;
 import de.cuioss.sheriff.gateway.http.PathParameterPolicy;
 import de.cuioss.sheriff.token.client.flow.AuthorizationCodeFlow;
+import de.cuioss.sheriff.token.client.flow.CallbackParameters;
 import de.cuioss.sheriff.token.client.flow.FlowContext;
 import de.cuioss.sheriff.token.client.flow.StepUpChallengeParser.StepUpChallenge;
 import de.cuioss.sheriff.token.client.flow.StepUpResultVerifier;
@@ -106,6 +107,11 @@ import org.junit.jupiter.params.provider.ValueSource;
  */
 @EnableTestLogger
 class CallbackEndpointTest {
+
+    /** An issuer check that passes every identity-provider error response. */
+    private static final CallbackEndpoint.IssuerCheck PASSING_ISSUER_CHECK = _ -> {
+        // every error response passes
+    };
 
     private static final Instant T0 = Instant.parse("2026-07-23T10:00:00Z");
     /** The instant the step-up result check judges a demanded {@code max_age} at: the widening callbacks' instant. */
@@ -173,8 +179,22 @@ class CallbackEndpointTest {
 
     /** The callback endpoint over {@code exchange} and {@code binding}, sharing the fixture's widening. */
     private CallbackEndpoint endpoint(CodeExchange exchange, SessionBinding binding) {
-        return new CallbackEndpoint(exchange, pendingStore, bindingCodec, binding, SESSION_TTL, sessionWidening,
-                new StepUpCompletionPage(GATEWAY_ORIGIN), stepUpResultVerifier());
+        return endpoint(exchange, PASSING_ISSUER_CHECK, binding);
+    }
+
+    /** The callback endpoint whose error responses are held to {@code issuerCheck}. */
+    private CallbackEndpoint endpoint(CodeExchange exchange, CallbackEndpoint.IssuerCheck issuerCheck,
+            SessionBinding binding) {
+        return new CallbackEndpoint(exchange, issuerCheck, pendingStore, bindingCodec, binding, SESSION_TTL,
+                sessionWidening, new StepUpCompletionPage(GATEWAY_ORIGIN), stepUpResultVerifier());
+    }
+
+    /** An issuer check that refuses every error response, as the engine refuses a foreign {@code iss}. */
+    private static CallbackEndpoint.IssuerCheck refusingIssuerCheck(List<CallbackParameters> checked) {
+        return params -> {
+            checked.add(params);
+            throw new ClientProtocolException("iss parameter mismatch");
+        };
     }
 
     /**
@@ -307,7 +327,7 @@ class CallbackEndpointTest {
         byte[] activityKey = new byte[32];
         Arrays.fill(activityKey, (byte) 0x44);
         return new CookieSessionBinding(
-                new SealedSessionCookieCodec(SessionCookieCodec.DEFAULT_COOKIE_NAME, SESSION_TTL,
+                new SealedSessionCookieCodec(SessionCookieCodec.DEFAULT_COOKIE_NAME, "https://idp.example.test", "test-client", SESSION_TTL,
                         SealedSessionCookieCodec.DEFAULT_COOKIE_VALUE_BUDGET, new SecretKeySpec(key, "AES"), (byte) 1),
                 salt,
                 new SessionActivityCookieCodec(SessionCookieCodec.DEFAULT_COOKIE_NAME,
@@ -608,6 +628,89 @@ class CallbackEndpointTest {
             CallbackOutcome outcome = failingEndpoint.handle("code=abc&state=" + state, bindingCookieHeader, QUOTA_KEY, T0);
 
             assertEquals(400, outcome.status());
+        }
+
+        /**
+         * QR-093: the engine reports a token response without an ID token, and provider metadata
+         * without a token endpoint, as a plain {@link IllegalStateException}, which the runtime's
+         * binding of the seam hands over as an {@link CallbackEndpoint.ExchangeFailedException}. It is
+         * a failed exchange like the one above and takes the same {@code 400}; before, it left
+         * {@code handle} and the edge answered {@code 500}.
+         */
+        @Test
+        @DisplayName("Should map an exchange the engine failed with IllegalStateException to 400 (QR-093)")
+        void shouldMapAnEngineIllegalStateTo400() {
+            CodeExchange failing = (context, params) -> {
+                throw new CallbackEndpoint.ExchangeFailedException(
+                        new IllegalStateException("Token response did not contain an ID token"));
+            };
+            CallbackEndpoint failingEndpoint = endpoint(failing, sessionBinding);
+            String query = "code=abc&state=" + state;
+
+            CallbackOutcome outcome = assertDoesNotThrow(
+                    () -> failingEndpoint.handle(query, bindingCookieHeader, QUOTA_KEY, T0));
+
+            assertAll("an exchange the engine fails with IllegalStateException",
+                    () -> assertEquals(400, outcome.status()),
+                    () -> assertFalse(outcome.isRedirect()),
+                    () -> assertTrue(pendingStore.consume(recordId, state, T0).isEmpty(),
+                            "the pending record stays consumed: the code is spent"));
+        }
+
+        @Test
+        @DisplayName("Should let an IllegalStateException of gateway code in the exchange escape: it is no failed exchange")
+        void shouldNotMaskAGatewayIllegalState() {
+            IllegalStateException defect = new IllegalStateException("a gateway-side defect");
+            CodeExchange defective = (context, params) -> {
+                throw defect;
+            };
+            CallbackEndpoint defectiveEndpoint = endpoint(defective, sessionBinding);
+            String query = "code=abc&state=" + state;
+
+            IllegalStateException thrown = assertThrows(IllegalStateException.class,
+                    () -> defectiveEndpoint.handle(query, bindingCookieHeader, QUOTA_KEY, T0));
+
+            assertSame(defect, thrown, "only the engine's translated failure is answered 400");
+        }
+
+        /**
+         * QR-235: an error response carries {@code iss} like a success response, but reaches no code
+         * exchange, where the engine checks it. The endpoint holds it to the same check before it is
+         * honoured.
+         */
+        @Test
+        @DisplayName("Should hand an error response to the issuer check and refuse it 400 when the check fails (QR-235)")
+        void shouldRefuseAnErrorResponseThatFailsTheIssuerCheck() {
+            List<CallbackParameters> checked = new ArrayList<>();
+            CallbackEndpoint checking = endpoint(successfulExchange(), refusingIssuerCheck(checked), sessionBinding);
+
+            CallbackOutcome outcome = checking.handle(
+                    "error=access_denied&iss=https%3A%2F%2Fother-idp.example.test&state=" + state,
+                    bindingCookieHeader, QUOTA_KEY, T0);
+
+            assertAll("an error response naming another issuer",
+                    () -> assertEquals(400, outcome.status()),
+                    () -> assertEquals(1, checked.size(), "the check saw the response once"),
+                    () -> assertEquals("https://other-idp.example.test", checked.getFirst().issuer(),
+                            "the check is handed the iss the response carries"),
+                    () -> assertTrue(pendingStore.consume(recordId, state, T0).isEmpty(),
+                            "the pending record stays consumed"));
+        }
+
+        @Test
+        @DisplayName("Should not consult the error-response issuer check for a code callback or an unbound error")
+        void shouldConsultTheIssuerCheckForBoundErrorResponsesOnly() {
+            List<CallbackParameters> checked = new ArrayList<>();
+            CallbackEndpoint checking = endpoint(successfulExchange(), refusingIssuerCheck(checked), sessionBinding);
+
+            CallbackOutcome unbound = checking.handle("error=access_denied&state=" + state, null, QUOTA_KEY, T0);
+            CallbackOutcome success = checking.handle("code=auth-code&state=" + state, bindingCookieHeader, QUOTA_KEY, T0);
+
+            assertAll("the check guards honoured error responses only",
+                    () -> assertEquals(403, unbound.status(), "the binding check runs first"),
+                    () -> assertEquals(302, success.status(),
+                            "a success response is checked by the engine inside the exchange"),
+                    () -> assertEquals(List.of(), checked, "the check was never consulted"));
         }
 
         @Test
@@ -1487,6 +1590,31 @@ class CallbackEndpointTest {
                 assertEquals(live, resolveServerSession(), "the re-drive leaves the live session unchanged");
             }
 
+            /**
+             * QR-235: this is where the unread {@code iss} mattered. {@code login_required} on the
+             * silent attempt drives an interactive re-drive; an error response that fails the issuer
+             * check must not. The matched control is {@link #shouldRedriveOneInteractiveAttempt}, which
+             * runs the same request through a check that passes.
+             */
+            @Test
+            @DisplayName("Should not re-drive on an error response that fails the issuer check (QR-235)")
+            void shouldNotRedriveOnAnErrorResponseThatFailsTheIssuerCheck() {
+                List<CallbackParameters> checked = new ArrayList<>();
+                CallbackEndpoint checking = endpoint(successfulExchange(), refusingIssuerCheck(checked), sessionBinding);
+                int pendingBefore = pendingStore.size();
+
+                CallbackOutcome outcome = checking.handle("error=login_required&state=" + wideningState,
+                        requestCookies(), CALLBACK_QUOTA_KEY, CALLBACK_AT);
+
+                assertAll("a login_required that fails the issuer check",
+                        () -> assertNotEquals(302, outcome.status(), "the browser is not sent back to the IdP"),
+                        () -> assertEquals(List.of(), wideningCalls, "no interactive request is pushed"),
+                        () -> assertEquals(1, checked.size(), "the check saw the response"),
+                        () -> assertEquals(pendingBefore - 1, pendingStore.size(),
+                                "the silent record is consumed and no re-drive record replaces it"),
+                        () -> assertEquals(live, resolveServerSession(), "the live session is unchanged"));
+            }
+
             @Test
             @DisplayName("Should count the re-drive record under the callback request's quota key, not the silent record's")
             void shouldCountRedriveUnderCallbackQuotaKey() {
@@ -1510,7 +1638,7 @@ class CallbackEndpointTest {
                     wideningCalls.add(new WideningCall(Set.copyOf(scopes), silent, context));
                     return new AuthorizationCodeFlow.AuthorizationRedirect(WIDENING_AUTHORIZATION_URL, context);
                 }, saturated, bindingCodec, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE, RETURN_URL, Clock.fixed(T0, ZoneOffset.UTC));
-                CallbackEndpoint refusing = new CallbackEndpoint(successfulExchange(), pendingStore, bindingCodec,
+                CallbackEndpoint refusing = new CallbackEndpoint(successfulExchange(), PASSING_ISSUER_CHECK, pendingStore, bindingCodec,
                         sessionBinding, SESSION_TTL, refusingWidening, new StepUpCompletionPage(GATEWAY_ORIGIN),
                         stepUpResultVerifier());
                 String query = "error=login_required&state=" + wideningState;
@@ -1541,7 +1669,7 @@ class CallbackEndpointTest {
                     wideningCalls.add(new WideningCall(Set.copyOf(scopes), silent, FlowContext.create(CALLBACK_URI)));
                     throw pushRefused;
                 }, pendingStore, bindingCodec, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE, RETURN_URL, Clock.fixed(T0, ZoneOffset.UTC));
-                CallbackEndpoint refusing = new CallbackEndpoint(successfulExchange(), pendingStore, bindingCodec,
+                CallbackEndpoint refusing = new CallbackEndpoint(successfulExchange(), PASSING_ISSUER_CHECK, pendingStore, bindingCodec,
                         sessionBinding, SESSION_TTL, refusingWidening, new StepUpCompletionPage(GATEWAY_ORIGIN),
                         stepUpResultVerifier());
                 String query = "error=login_required&state=" + wideningState;
@@ -1578,7 +1706,7 @@ class CallbackEndpointTest {
                     wideningCalls.add(new WideningCall(Set.copyOf(scopes), silent, FlowContext.create(CALLBACK_URI)));
                     throw new GatewayException(EventType.UPSTREAM_ERROR, "Pushed authorization request refused (push-failed)");
                 }, pendingStore, bindingCodec, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE, RETURN_URL, Clock.fixed(T0, ZoneOffset.UTC));
-                CallbackEndpoint refusing = new CallbackEndpoint(successfulExchange(), pendingStore, bindingCodec,
+                CallbackEndpoint refusing = new CallbackEndpoint(successfulExchange(), PASSING_ISSUER_CHECK, pendingStore, bindingCodec,
                         sessionBinding, SESSION_TTL, refusingWidening, new StepUpCompletionPage(GATEWAY_ORIGIN),
                         stepUpResultVerifier());
                 int pendingBefore = pendingStore.size();
@@ -1614,7 +1742,7 @@ class CallbackEndpointTest {
                     wideningCalls.add(new WideningCall(Set.copyOf(scopes), silent, context));
                     return new AuthorizationCodeFlow.AuthorizationRedirect(WIDENING_AUTHORIZATION_URL, context);
                 }, saturated, bindingCodec, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE, RETURN_URL, Clock.fixed(T0, ZoneOffset.UTC));
-                CallbackEndpoint refusing = new CallbackEndpoint(successfulExchange(), pendingStore, bindingCodec,
+                CallbackEndpoint refusing = new CallbackEndpoint(successfulExchange(), PASSING_ISSUER_CHECK, pendingStore, bindingCodec,
                         sessionBinding, SESSION_TTL, refusingWidening, new StepUpCompletionPage(GATEWAY_ORIGIN),
                         stepUpResultVerifier());
                 String query = "error=login_required&state=" + wideningState;

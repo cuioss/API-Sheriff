@@ -15,6 +15,7 @@
  */
 package de.cuioss.sheriff.gateway.bff.reserved;
 
+import java.io.Serial;
 import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
@@ -82,7 +83,9 @@ import org.jspecify.annotations.Nullable;
  * {@code BffRuntime.callbackParameters} feeds exactly that string to the same {@code parse}. No
  * stage between the edge and this endpoint collapses, reorders or de-duplicates the query, so a
  * duplicated {@code code} or {@code state} still reaches {@code parse} and is still rejected
- * {@code 400}.
+ * {@code 400}. {@code parse} refuses every repeated parameter name, not {@code code} and {@code state}
+ * alone, so a callback that repeats {@code iss}, {@code error} or a parameter the gateway never reads is
+ * answered the same {@code 400}.
  * <p>
  * <strong>Accepted tradeoff — the code travels in the URL.</strong> {@code response_mode=query}
  * places the authorization code in the callback URL, exposing it to the {@code Referer} header, to
@@ -329,11 +332,14 @@ public final class CallbackEndpoint {
     private final SessionWidening sessionWidening;
     private final StepUpCompletionPage completionPage;
     private final StepUpResultVerifier stepUpResultVerifier;
+    private final IssuerCheck issuerCheck;
 
     /**
      * Assembles the callback endpoint with the exchange seam and the gateway-side collaborators it drives.
      *
      * @param codeExchange         the engine code-exchange seam (bound to {@link AuthorizationCodeFlow#exchange})
+     * @param issuerCheck          the RFC 9207 {@code iss} check an identity-provider error response
+     *                             passes before it is honoured
      * @param pendingStore         the single-use pending-authorization store
      * @param bindingCookieCodec   the browser-binding cookie codec
      * @param sessionBinding       the mode-neutral session binding
@@ -351,11 +357,13 @@ public final class CallbackEndpoint {
     // Each parameter is one independent collaborator of the callback; a parameter object would only
     // regroup the runtime's wiring without removing one.
     @SuppressWarnings("java:S107")
-    public CallbackEndpoint(CodeExchange codeExchange, PendingAuthorizationStore pendingStore,
-            BindingCookieCodec bindingCookieCodec, SessionBinding sessionBinding, Duration sessionTtl,
+    public CallbackEndpoint(CodeExchange codeExchange, IssuerCheck issuerCheck,
+            PendingAuthorizationStore pendingStore, BindingCookieCodec bindingCookieCodec,
+            SessionBinding sessionBinding, Duration sessionTtl,
             SessionWidening sessionWidening, StepUpCompletionPage completionPage,
             StepUpResultVerifier stepUpResultVerifier) {
         this.codeExchange = Objects.requireNonNull(codeExchange, "codeExchange");
+        this.issuerCheck = Objects.requireNonNull(issuerCheck, "issuerCheck");
         this.pendingStore = Objects.requireNonNull(pendingStore, "pendingStore");
         this.bindingCookieCodec = Objects.requireNonNull(bindingCookieCodec, "bindingCookieCodec");
         this.sessionBinding = Objects.requireNonNull(sessionBinding, "sessionBinding");
@@ -397,8 +405,9 @@ public final class CallbackEndpoint {
         try {
             params = CallbackParameters.parse(rawParameters);
         } catch (IllegalArgumentException duplicateInjection) {
-            // BFF-13: parse() rejects a duplicated code/state (RFC 9700 §4.7.3 parameter injection —
-            // the Keycloak CVE-2026-9689 class). Only the raw parse can detect this; of(Map) cannot.
+            // BFF-13: parse() rejects every repeated parameter name, a duplicated code/state among them
+            // (RFC 9700 §4.7.3 parameter injection — the Keycloak CVE-2026-9689 class). Only the raw
+            // parse can detect this; of(Map) cannot.
             LOGGER.debug(duplicateInjection, "OIDC callback rejected — duplicate query parameter (BFF-13)");
             return CallbackOutcome.error(BAD_REQUEST);
         }
@@ -424,19 +433,45 @@ public final class CallbackEndpoint {
         // Only now — a binding cookie proved the record and the state matched it — is an IdP error
         // response honoured, so a forged error from another browser can never drive a re-drive.
         if (params.hasError()) {
+            if (!cameFromTheIssuer(params)) {
+                return refuse(pending.widening(), slot, BAD_REQUEST);
+            }
             return answerError(params, pending, slot, quotaKey, now);
         }
 
         AuthorizationCodeFlow.AuthenticationResult result;
         try {
             result = codeExchange.exchange(pending.flowContext(), params);
-        } catch (TokenSheriffException engineFailure) {
+        } catch (TokenSheriffException | ExchangeFailedException engineFailure) {
+            // The engine reports a token response without an ID token, and provider metadata without a
+            // token endpoint, as a plain IllegalStateException, which the runtime's binding of the seam
+            // hands over as an ExchangeFailedException. Both are a failed exchange like any other: the
+            // documented 400, never the 500 of an unexpected failure. An IllegalStateException thrown
+            // outside the engine call is not caught here and stays an unexpected failure.
             LOGGER.debug(engineFailure, "OIDC callback code exchange / token validation failed");
             return refuse(pending.widening(), slot, BAD_REQUEST);
         }
         PendingAuthorizationRecord.Widening widening = pending.widening();
         return widening == null ? completeLogin(result, pending, slot, cookieHeader, now)
                 : completeWidening(result, pending, widening, slot, cookieHeader, now);
+    }
+
+    /**
+     * Whether an identity-provider error response passes the RFC 9207 {@code iss} check the engine
+     * applies to a success response inside the code exchange. An error response reaches no exchange, so
+     * without this check its {@code iss} would go unread while its {@code error} decides between the
+     * interactive re-drive of a silent widening and a terminal refusal. A response naming another
+     * issuer, or naming none although the provider metadata announces the parameter, is not honoured:
+     * it is refused like a failed exchange, and the consumed pending record stays consumed.
+     */
+    private boolean cameFromTheIssuer(CallbackParameters params) {
+        try {
+            issuerCheck.verify(params);
+            return true;
+        } catch (TokenSheriffException issuerFailure) {
+            LOGGER.debug(issuerFailure, "OIDC callback error response failed the RFC 9207 iss check — not honoured");
+            return false;
+        }
     }
 
     /**
@@ -810,8 +845,57 @@ public final class CallbackEndpoint {
          *         this seam dropped it because {@code oidc.session.refresh.enabled} is off)
          * @throws de.cuioss.sheriff.token.commons.error.TokenSheriffException when the exchange or
          *         token validation fails (invalid state/nonce, IdP error, signature/claim failure)
+         * @throws ExchangeFailedException when the engine fails the exchange with an
+         *         {@link IllegalStateException}: a token response without an ID token, or provider
+         *         metadata without a token endpoint
          */
         AuthorizationCodeFlow.AuthenticationResult exchange(FlowContext context, CallbackParameters params);
+    }
+
+    /**
+     * A code exchange the engine failed with an {@link IllegalStateException}. The engine reports a
+     * token response without an ID token, and provider metadata without a token endpoint, that way
+     * and not as its own exception type. The binding of {@link CodeExchange} translates exactly the
+     * engine call, so the endpoint can answer the documented {@code 400} for it without also catching
+     * an {@link IllegalStateException} thrown outside that call, which stays an unexpected failure.
+     *
+     * @author API Sheriff Team
+     * @since 1.0
+     */
+    public static final class ExchangeFailedException extends RuntimeException {
+
+        @Serial
+        private static final long serialVersionUID = 1L;
+
+        /**
+         * @param cause the engine's failure
+         */
+        public ExchangeFailedException(IllegalStateException cause) {
+            super("The engine failed the code exchange", cause);
+        }
+    }
+
+    /**
+     * The RFC 9207 {@code iss} check of an identity-provider <em>error</em> response. The runtime binds
+     * it to the engine's own {@code IssValidator} with the configured issuer and the provider
+     * metadata's {@code authorization_response_iss_parameter_supported}, the inputs the engine's code
+     * exchange checks a success response with; a test binds it to a stub.
+     *
+     * @author API Sheriff Team
+     * @since 1.0
+     */
+    @FunctionalInterface
+    public interface IssuerCheck {
+
+        /**
+         * Verifies the {@code iss} parameter of a callback that carries an {@code error}.
+         *
+         * @param params the parsed callback parameters
+         * @throws de.cuioss.sheriff.token.commons.error.TokenSheriffException when {@code iss} names
+         *         another issuer, when it is absent although the provider metadata announces the
+         *         parameter, or when the provider metadata cannot be resolved
+         */
+        void verify(CallbackParameters params);
     }
 
     /**

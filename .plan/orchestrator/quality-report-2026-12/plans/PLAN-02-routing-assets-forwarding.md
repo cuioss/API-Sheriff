@@ -11,7 +11,7 @@ workstream: WS-01
 
 ## Objective
 
-Fix the correctness and trust-boundary defects of route dispatch, static asset serving and the forward policy that do not depend on the cui-http 3.4 path contract: truncated upstream answers that look complete, asset confinement and caching edge cases, and identity- or method-override headers forwarded unchanged by default.
+Fix the correctness and trust-boundary defects of route dispatch, static asset serving and the forward policy that do not depend on the cui-http 3.4 canonical-path contract (PLAN-09): truncated upstream answers that look complete, asset confinement and caching edge cases, and identity- or method-override headers forwarded unchanged by default.
 
 Findings carried: 15 (1 HIGH, 7 MEDIUM, 6 LOW, 1 INFO). This is a deliberately large plan (plan profile `consolidating`, operator decision 2026-12-25): many findings of one code area are fixed in one pull request.
 
@@ -104,7 +104,7 @@ Findings carried: 15 (1 HIGH, 7 MEDIUM, 6 LOW, 1 INFO). This is a deliberately l
 
 ## Dependencies and Sequencing
 
-- Depends on: none
+- Depends on: PLAN-10
 - Overlaps with: other plans of this epic on `doc/security-threat-model.adoc` and `doc/LogMessages.adoc` (appends), and where named in the workstream charter.
 - Adjacent to: QR-022, QR-023 and QR-040 (token validation) and the fifteen session findings in code Token Sheriff 0.9.11 replaces are owned by the epic `api-sheriff-tokensheriff-dedup` (PLAN-05 there), not by this epic.
 

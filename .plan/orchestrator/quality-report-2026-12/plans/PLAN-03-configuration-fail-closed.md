@@ -161,8 +161,9 @@ Findings carried: 38 (3 HIGH, 9 MEDIUM, 23 LOW, 3 INFO). This is a deliberately 
 
 ## Dependencies and Sequencing
 
-- Depends on: none
+- Depends on: PLAN-10
 - Overlaps with: other plans of this epic on `doc/security-threat-model.adoc` and `doc/LogMessages.adoc` (appends), and where named in the workstream charter.
+- Builds on PLAN-10: it rewrites the canonical-path refusals of `ReservedPathRules` and `PortalRules`, adds the `allowPathParameters` component to `SecurityConfigurations`, and documents that `allowed_header_names` / `blocked_header_names` read `_` and `-` as one character. QR-143 adds the meaning of an empty list to that text, and QR-190 and QR-242 are re-read against the changed rules.
 - Adjacent to: QR-022, QR-023 and QR-040 (token validation) and the fifteen session findings in code Token Sheriff 0.9.11 replaces are owned by the epic `api-sheriff-tokensheriff-dedup` (PLAN-05 there), not by this epic.
 
 ## Hand-Off Command

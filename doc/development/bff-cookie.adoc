@@ -205,7 +205,8 @@ When you change this code:
 
 == The sealed-cookie wire format
 
-`FORMAT_VERSION` is *2* -- the eleven-field layout described below -- and it is incremented by one on
+`FORMAT_VERSION` is *3* -- the eleven-field layout described below, authenticated together with the
+cookie name, the issuer and the client id -- and it is incremented by one on
 every change to the sealed field set (see the rule below). The packaging pipeline has four stages, and the direction matters in both
 readings:
 
@@ -225,7 +226,17 @@ version(1B) | key-id(1B) | GCM nonce(12B) | ciphertext | GCM tag(16B)
 The `version` and `key-id` bytes are bound into the GCM *associated data*, so tampering with either
 fails the tag check rather than silently selecting a different parse. The gateway holds exactly one
 sealing key: a stamped id that does not match it is refused outright -- never a try-every-key
-decrypt -- which is what makes withdrawing a key a clean, fail-closed break.
+decrypt -- which is what makes withdrawing a key a clean, fail-closed break. The id is one byte
+derived from the key, so one withdrawn key in 256 carries the id of its replacement; such a value
+passes the id gate and fails the tag check, with the same result.
+
+The associated data is, in this order: the cookie name, the issuer and the client id, each as a
+four-byte big-endian length followed by its UTF-8 bytes, then the `version` byte and the `key-id`
+byte. The length prefixes keep the three values apart. A value sealed under the same key for another
+cookie name, another identity provider or another client therefore fails the tag check. No
+deployment or instance id is bound: replicas of one deployment must read each other's cookies, and
+the sealing key is what separates two deployments. A change to the associated data raises the format
+version like a change to the sealed fields; version `3` is the first that binds issuer and client id.
 
 The *inner* plaintext (what `SealedSessionPayload.encode()` produces) is the eleven fields in
 record-declaration order, each written as a *2-byte big-endian unsigned length followed by its raw
@@ -276,8 +287,11 @@ error.
 [IMPORTANT]
 ====
 *Any change to the inner field set increments `FORMAT_VERSION` by exactly one.* The current value is
-`2`: the eleven-field layout whose tenth and eleventh fields are the session's active and granted
-scope sets. It superseded version `1`, the same layout without the granted scope set. The field-count
+`3`: the eleven-field layout whose tenth and eleventh fields are the session's active and granted
+scope sets, authenticated with the cookie name, the issuer and the client id. Version `2` was the
+same layout authenticated with the cookie name alone -- a change of what is authenticated increments
+the version like a change of the field set -- and version `1` the layout without the granted scope
+set. The field-count
 guard is strict, the reader refuses trailing bytes after the eleventh field, and there is no
 legacy-shape acceptance path: a cookie in the previous format must fail to unseal, not be admitted
 with a synthesized value. Incrementing the version is what makes that failure clean, since the version byte
@@ -358,8 +372,9 @@ The headroom figure comes from a real IdP. The integration suite's cookie-refres
 pinned Keycloak image, its `integration` realm, refresh enabled, and access tokens bound with DPoP, so
 each carries its `cnf` claim -- logs every login's sealed value length as `ApiSheriff-15`. The
 figures below are read from the `ApiSheriff-15` records of that stack in a full
-`verify -Pintegration-tests` run at the current wire format -- `FORMAT_VERSION` 2, the eleven-field
-layout with both scope sets -- which recorded login seals of 2566, 2570, 2575 and 2576 bytes:
+`verify -Pintegration-tests` run at `FORMAT_VERSION` 2, the eleven-field
+layout with both scope sets -- version 3 changes what is authenticated and not what is stored, so
+the lengths hold for it -- which recorded login seals of 2566, 2570, 2575 and 2576 bytes:
 
 [cols="3,2"]
 |===

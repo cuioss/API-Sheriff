@@ -323,7 +323,7 @@ public class GatewayEdgeRoute {
      * @param hardening             the edge transport / admission bounds
      * @param sheriffMetrics        the Micrometer adapter the request/error/upstream signals are
      *                              recorded through
-     * @param bffRuntime            the server-mode BFF runtime (D16); its {@code require: session}
+     * @param bffRuntime            the BFF runtime of either session mode (D16); its {@code require: session}
      *                              stage-4 runtime is injected into the session-aware
      *                              {@link AuthenticationStage} and its reserved-endpoint handlers serve
      *                              the carved-out OIDC paths. The {@linkplain BffRuntime#inert() inert}
@@ -562,7 +562,7 @@ public class GatewayEdgeRoute {
         this.reservedBodyReader = new ReservedBodyReader(reservedPathRegistry, hardening.reservedBodyMaxBytes(),
                 gatewayEventCounter, rejectionReporter, errorResponseWriter);
         this.reservedPathHandler = new ReservedPathHandler(reservedPathRegistry, bffRuntime, portalEndpoint,
-                errorResponseWriter);
+                errorResponseWriter, rejectionReporter);
         this.terminalDispatch = new TerminalDispatch(assembled.upstreamClients(), defaultMaxBodySize, hardening,
                 upstreamFailureMapper, sheriffMetrics, gatewayEventCounter, bffRuntime, edgeAdmission,
                 connectionRetirement, rejectionReporter, errorResponseWriter, responseStage,
