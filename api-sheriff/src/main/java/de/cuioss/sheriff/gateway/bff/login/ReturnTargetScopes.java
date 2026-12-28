@@ -28,6 +28,7 @@ import java.util.regex.Pattern;
 import de.cuioss.sheriff.gateway.bff.pending.PendingAuthorizationRecord;
 import de.cuioss.sheriff.gateway.config.model.HttpMethod;
 import de.cuioss.sheriff.gateway.config.model.Require;
+import de.cuioss.sheriff.gateway.http.PathParameterPolicy;
 import de.cuioss.sheriff.gateway.routing.Route;
 import de.cuioss.sheriff.gateway.routing.RouteMatcher;
 import de.cuioss.sheriff.gateway.routing.RouteTable;
@@ -46,9 +47,9 @@ import org.jspecify.annotations.Nullable;
  *   <li>no {@code returnUrl}, a blank one, or one that fails the same-origin check
  *       ({@link PendingAuthorizationRecord#sameOrigin}) — cross-origin, schema-relative, backslash
  *       authority, unparseable, or a path the shared {@code Location} review refuses (an encoded
- *       separator, double encoding, or a dot segment in either spelling);</li>
- *   <li>a path carrying a matrix parameter ({@code ;}), which the gateway's stage-1 floor would
- *       reject as a navigation anyway;</li>
+ *       separator, double encoding, a dot segment in either spelling, or — unless the gateway-wide
+ *       security profile is {@code lenient} — a matrix parameter, a {@code ;} written literally or
+ *       as {@code %3B}, which the gateway's stage-1 floor would answer {@code 400} as a navigation);</li>
  *   <li>no route matches the path;</li>
  *   <li>the matched route is {@code require: none}.</li>
  * </ul>
@@ -73,7 +74,6 @@ import org.jspecify.annotations.Nullable;
  */
 public final class ReturnTargetScopes {
 
-    private static final char MATRIX_PARAM = ';';
     private static final String ROOT_PATH = "/";
 
     /** A run of two or more {@code /} — an empty path segment stage-1 normalization drops. */
@@ -81,6 +81,7 @@ public final class ReturnTargetScopes {
 
     private final List<Candidate> candidates;
     private final String gatewayOrigin;
+    private final PathParameterPolicy pathParameters;
     private final @Nullable String gatewayHost;
     private final Set<String> oidcScopes;
 
@@ -90,11 +91,15 @@ public final class ReturnTargetScopes {
      * @param routeTable    the boot-built route table, in selection order
      * @param gatewayOrigin the gateway's own origin (the {@code redirect_uri} origin) — both the
      *                      same-origin reference and the host a target is matched on
+     * @param pathParameters whether the gateway-wide security profile admits a matrix parameter
+     *                      ({@code ;}) in a request path, and so in a return target
      * @param oidcScopes    the configured {@code oidc.scopes}
      */
-    public ReturnTargetScopes(RouteTable routeTable, String gatewayOrigin, Collection<String> oidcScopes) {
+    public ReturnTargetScopes(RouteTable routeTable, String gatewayOrigin, PathParameterPolicy pathParameters,
+            Collection<String> oidcScopes) {
         Objects.requireNonNull(routeTable, "routeTable");
         this.gatewayOrigin = Objects.requireNonNull(gatewayOrigin, "gatewayOrigin");
+        this.pathParameters = Objects.requireNonNull(pathParameters, "pathParameters");
         this.gatewayHost = URI.create(gatewayOrigin).getHost();
         this.oidcScopes = Set.copyOf(Objects.requireNonNull(oidcScopes, "oidcScopes"));
         this.candidates = routeTable.routes().stream().map(Candidate::from).toList();
@@ -108,7 +113,7 @@ public final class ReturnTargetScopes {
      *         every other case; never {@code null}
      */
     public Set<String> resolve(@Nullable String returnUrl) {
-        if (!PendingAuthorizationRecord.sameOrigin(returnUrl, gatewayOrigin)) {
+        if (!PendingAuthorizationRecord.sameOrigin(returnUrl, gatewayOrigin, pathParameters)) {
             return oidcScopes;
         }
         return canonicalPath(Objects.requireNonNull(returnUrl, "returnUrl"))
@@ -127,8 +132,10 @@ public final class ReturnTargetScopes {
 
     /**
      * The decoded path of an already same-origin-validated target, the query and fragment discarded,
-     * with every run of {@code /} folded to a single {@code /}. Empty when the target does not parse
-     * or its path carries a matrix parameter.
+     * with every run of {@code /} folded to a single {@code /}. Empty when the target does not parse.
+     * A matrix parameter is not judged here: {@code sameOrigin} has refused it in either spelling
+     * unless the gateway-wide profile admits it, and where it does, the decoded path carries the
+     * {@code ;} live and is matched as written, exactly as stage-2 selection matches the request.
      * <p>
      * {@link PendingAuthorizationRecord#sameOrigin} has already refused every encoded separator and
      * every dot segment, in either spelling, through the shared {@code Location} review — but it
@@ -147,9 +154,6 @@ public final class ReturnTargetScopes {
         String rawPath = target.getRawPath();
         if (rawPath == null || rawPath.isEmpty()) {
             return Optional.of(ROOT_PATH);
-        }
-        if (rawPath.indexOf(MATRIX_PARAM) >= 0) {
-            return Optional.empty();
         }
         return Optional.of(SLASH_RUN.matcher(target.getPath()).replaceAll(ROOT_PATH));
     }

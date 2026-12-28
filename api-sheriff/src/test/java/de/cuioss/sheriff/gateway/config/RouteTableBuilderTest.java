@@ -501,6 +501,29 @@ class RouteTableBuilderTest {
                     "the alias base plus upstream.path maps back onto the route's match key");
         }
 
+        @ParameterizedTest(name = "security_defaults.profile {0}: {1} becomes {2}")
+        @CsvSource({
+                "lenient, https://orders.internal/svc/v1/items;jsessionid=1, /api/items;jsessionid=1",
+                "strict, https://orders.internal/svc/v1/items;jsessionid=1, https://orders.internal/svc/v1/items;jsessionid=1",
+                "minimal, https://orders.internal/svc/v1/items;jsessionid=1, https://orders.internal/svc/v1/items;jsessionid=1",
+                "strict, https://orders.internal/svc/v1/items, /api/items"})
+        @DisplayName("Should hand the rewriter the path-parameter policy of the gateway-wide profile")
+        void shouldBuildRewriterUnderTheGatewayWidePathParameterPolicy(String profile, String location,
+                String expected) {
+            UpstreamConfig upstream = UpstreamConfig.builder().path("/v1").rewriteLocation(true).build();
+            EndpointConfig endpoint = openEndpointSeed("orders", "ORDERS")
+                    .routes(List.of(RouteConfig.builder().id("r").match(match("/api")).upstream(upstream).build()))
+                    .build();
+            GatewayConfig gateway = validGateway()
+                    .securityDefaults(SecurityDefaultsConfig.builder().profile(profile).build())
+                    .build();
+
+            RouteTable table = builder.build(gateway, List.of(endpoint), topologyWithBasePath("ORDERS", "/svc"));
+
+            assertEquals(expected, find(table, "r").locationRewriter().rewrite(location),
+                    "a Location with a ';' is mapped only where the gateway admits the ';' on a request");
+        }
+
         @Test
         @DisplayName("Should build no location rewriter for a declared rewrite_location: false")
         void shouldMaterializeDeclaredFalse() {

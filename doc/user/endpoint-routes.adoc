@@ -278,6 +278,14 @@ mounted behind `/api/orders` -- sends the browser off the gateway namespace, and
   bound nothing. That is also why the refusals of a `.` segment and of a leading `//` are not left to
   the library: it *normalises* those spellings away -- `/a/./b` becomes `/a/b`, `//evil.example`
   becomes `/evil.example` -- rather than rejecting them.
+* A path carrying a *matrix parameter* -- a `;` in a segment, literal or as `%3B`, such as the
+  `;jsessionid=` a Servlet container appends -- follows the gateway-wide security profile. Under
+  `security_defaults.profile: lenient` it is mapped, parameter kept verbatim:
+  `Location: /app1/orders/login;jsessionid=0A1B` becomes `/api/orders/login;jsessionid=0A1B`. Under
+  every other profile it is relayed unchanged, because the mapped value would name a gateway path
+  the gateway answers `400` (see link:../configuration/security-and-edge-hardening.adoc#_the_lenient_profile[What `lenient` admits in a path]).
+  A `;` in the base-path segment itself (`/app1;v=2/orders/login`) is outside the base path under
+  either profile, and `/..;/` is refused under both.
 * The query and fragment are *not* covered by that refusal: they are carried verbatim, and a separator
   after the `?` or `#` cannot form an authority, so `Location: /app1/orders/login?next=%2Fhome` still
   maps to `/api/orders/login?next=%2Fhome`.
@@ -597,6 +605,10 @@ the only place a target is judged. Without `allow_external`, the value must be a
 | A double-encoded or malformed escape reaches the refused spellings above after a second decode.
   Refused by cui-http's `URL_PATH` pipeline, together with overlong UTF-8, unicode-normalising escapes
   and a path longer than 1024 characters.
+
+| `/app;v=1/home`, `/app%3Bv=1/home` -- unless `security_defaults.profile` is `lenient`
+| A matrix parameter in the path. Every gateway but a `lenient` one answers the redirected request
+  `400`, so the target could never be reached. A `;` in the query is not affected.
 
 | a value with whitespace or a control character
 | A CR/LF would forge a response header; whitespace is never a valid `Location`.

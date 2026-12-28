@@ -29,9 +29,11 @@ import java.util.Optional;
 
 
 import de.cuioss.sheriff.gateway.bff.pending.PendingAuthorizationRecord;
+import de.cuioss.sheriff.gateway.config.RouteTableBuilder;
 import de.cuioss.sheriff.gateway.config.load.ConfigError;
 import de.cuioss.sheriff.gateway.config.model.GatewayConfig;
 import de.cuioss.sheriff.gateway.config.model.OidcConfig;
+import de.cuioss.sheriff.gateway.http.PathParameterPolicy;
 import de.cuioss.sheriff.token.client.config.BackChannelOriginValidator;
 import de.cuioss.sheriff.token.commons.transport.EgressHostValidator;
 import lombok.experimental.UtilityClass;
@@ -370,7 +372,9 @@ public class OidcClientRules {
      * path can never disagree about what counts as same-origin: a gateway-relative path is admitted,
      * an absolute URL only on the {@code redirect_uri} origin, and a scheme-relative, backslash, blank
      * or unparseable value is refused. With no {@code redirect_uri} there is no origin to compare an
-     * absolute value against, so only a gateway-relative path is admitted. The value is echoed
+     * absolute value against, so only a gateway-relative path is admitted. A matrix parameter
+     * ({@code ;}) in the path is admitted only where the gateway-wide security profile is
+     * {@code lenient}, as on a request. The value is echoed
      * through {@link RuleSupport#renderForMessage}, so it cannot forge boot log lines (CWE-117).
      *
      * @param gateway the bound gateway document, whose {@code oidc} block is judged
@@ -387,13 +391,14 @@ public class OidcClientRules {
             return;
         }
         String redirectUri = oidc.redirectUri();
+        PathParameterPolicy pathParameters = RouteTableBuilder.pathParameterPolicy(gateway);
         boolean admitted;
         if (redirectUri == null) {
             // No origin to compare an absolute value against: only a gateway-relative path passes, and
             // sameOrigin decides such a path without ever reading the origin argument.
-            admitted = declared.startsWith("/") && PendingAuthorizationRecord.sameOrigin(declared, "/");
+            admitted = declared.startsWith("/") && PendingAuthorizationRecord.sameOrigin(declared, "/", pathParameters);
         } else {
-            admitted = PendingAuthorizationRecord.sameOrigin(declared, redirectUri);
+            admitted = PendingAuthorizationRecord.sameOrigin(declared, redirectUri, pathParameters);
         }
         if (!admitted) {
             errors.add(new ConfigError(GATEWAY_FILE, OIDC_LOGIN_DEFAULT_RETURN_URL_POINTER,

@@ -62,6 +62,7 @@ import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -137,11 +138,14 @@ import de.cuioss.sheriff.gateway.config.model.MatchConfig;
 import de.cuioss.sheriff.gateway.config.model.OidcConfig;
 import de.cuioss.sheriff.gateway.config.model.Require;
 import de.cuioss.sheriff.gateway.config.model.ResolvedUpstream;
+import de.cuioss.sheriff.gateway.config.model.SecurityDefaultsConfig;
+import de.cuioss.sheriff.gateway.config.model.SecurityProfile;
 import de.cuioss.sheriff.gateway.detection.SourceKey;
 import de.cuioss.sheriff.gateway.detection.SourceKeyResolver;
 import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.events.GatewayException;
 import de.cuioss.sheriff.gateway.http.GatewayCookies;
+import de.cuioss.sheriff.gateway.http.PathParameterPolicy;
 import de.cuioss.sheriff.gateway.pipeline.PipelineRequest;
 import de.cuioss.sheriff.gateway.routing.Route;
 import de.cuioss.sheriff.gateway.routing.RouteTable;
@@ -571,6 +575,48 @@ class BffRuntimeProducerTest {
                             "seam behind the login flow"), "a login starts its request through the seam"),
                     () -> assertSame(scopedFlows, single(reachableInstancesOf(widening, ScopedEngineFlows.class),
                             "seam behind the widening"), "a widening starts its request through the seam"));
+        }
+    }
+
+    /**
+     * Every return-target reader of the runtime (the login flow, the session widening, the login and
+     * step-up endpoints, the scope lookup) is handed the path-parameter policy of the gateway-wide
+     * profile. The readers are reached through the object graph, so a reader wired with a fixed
+     * policy shows up as a second value.
+     */
+    @Nested
+    @DisplayName("Path-parameter policy of the return-target readers")
+    class PathParameterPolicyWiring {
+
+        private List<PathParameterPolicy> policiesUnder(@Nullable String profile) {
+            GatewayConfig gatewayConfig = GatewayConfig.builder().version(1).oidc(serverModeOidc())
+                    .securityDefaults(SecurityDefaultsConfig.builder().profile(profile).build())
+                    .build();
+            BffRuntime runtime = producer(gatewayConfig, TestTlsConfigurationRegistry.empty(),
+                    new RouteTable(List.of()), new RecordingTimers()).bffRuntime();
+            return reachableInstancesOf(runtime, PathParameterPolicy.class);
+        }
+
+        @Test
+        @DisplayName("Should admit the path parameter in every reader on a lenient gateway")
+        void shouldAdmitOnALenientGateway() {
+            assertEquals(List.of(PathParameterPolicy.ADMIT), policiesUnder("lenient"),
+                    "every reader holds ADMIT, and none a fixed REFUSE");
+        }
+
+        @ParameterizedTest(name = "security_defaults.profile {0}")
+        @EnumSource(value = SecurityProfile.class, mode = EnumSource.Mode.EXCLUDE, names = "LENIENT")
+        @DisplayName("Should refuse the path parameter in every reader on any other gateway")
+        void shouldRefuseOnAnyOtherGateway(SecurityProfile profile) {
+            assertEquals(List.of(PathParameterPolicy.REFUSE),
+                    policiesUnder(profile.name().toLowerCase(Locale.ROOT)),
+                    "every reader holds REFUSE");
+        }
+
+        @Test
+        @DisplayName("Should refuse the path parameter where no profile is declared")
+        void shouldRefuseWithoutADeclaredProfile() {
+            assertEquals(List.of(PathParameterPolicy.REFUSE), policiesUnder(null));
         }
     }
 
@@ -5673,6 +5719,12 @@ class BffRuntimeProducerTest {
     private BffRuntimeProducer producer(@Nullable OidcConfig oidc, @Nullable EgressTlsConfig egressTls,
             TestTlsConfigurationRegistry registry, RouteTable routeTable, RecordingTimers timers) {
         GatewayConfig gatewayConfig = GatewayConfig.builder().version(1).oidc(oidc).egressTls(egressTls).build();
+        return producer(gatewayConfig, registry, routeTable, timers);
+    }
+
+    /** A producer over {@code gatewayConfig} as given, for a test that sets a key outside the OIDC block. */
+    private BffRuntimeProducer producer(GatewayConfig gatewayConfig, TestTlsConfigurationRegistry registry,
+            RouteTable routeTable, RecordingTimers timers) {
         return new BffRuntimeProducer(gatewayConfig, routeTable, new SingletonInstance<>(TOKEN_VALIDATOR),
                 new JwksTrustProfileResolver(registry),
                 REVOCATION_EXECUTOR, new GatewayJson(new ObjectMapper()), timers.vertx(), unreadMetrics());

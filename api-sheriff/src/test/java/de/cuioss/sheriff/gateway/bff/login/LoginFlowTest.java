@@ -41,6 +41,7 @@ import de.cuioss.sheriff.gateway.bff.pending.InMemoryPendingAuthorizationStore;
 import de.cuioss.sheriff.gateway.bff.pending.PendingAuthorizationRecord;
 import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.events.GatewayException;
+import de.cuioss.sheriff.gateway.http.PathParameterPolicy;
 import de.cuioss.sheriff.gateway.testsupport.ClosingTokenValidators;
 import de.cuioss.sheriff.gateway.testsupport.SettableClock;
 import de.cuioss.sheriff.token.client.auth.ClientAuthentication;
@@ -131,7 +132,7 @@ class LoginFlowTest {
             requestedScopes.set(scopes);
             return redirect;
         };
-        loginFlow = new LoginFlow(authorization, pendingStore, bindingCodec, GATEWAY_ORIGIN, CONFIGURED_DEFAULT, CLOCK);
+        loginFlow = new LoginFlow(authorization, pendingStore, bindingCodec, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE, CONFIGURED_DEFAULT, CLOCK);
     }
 
     private PendingAuthorizationRecord consumeBoundRecord(LoginRedirect result) {
@@ -255,7 +256,7 @@ class LoginFlowTest {
         metadata.authorizationEndpoint = IDP_AUTHORIZATION_ENDPOINT;
         metadata.pushedAuthorizationRequestEndpoint = uriBuilder.addPathSegment("par").buildAsString();
         metadata.codeChallengeMethodsSupported = List.of(ProviderMetadata.CODE_CHALLENGE_METHOD_S256);
-        return new LoginFlow(scopes -> seam.authorize(metadata, scopes), pendingStore, bindingCodec, GATEWAY_ORIGIN,
+        return new LoginFlow(scopes -> seam.authorize(metadata, scopes), pendingStore, bindingCodec, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE,
                 CONFIGURED_DEFAULT, CLOCK);
     }
 
@@ -348,7 +349,7 @@ class LoginFlowTest {
                     new GatewayException(EventType.UPSTREAM_ERROR, "Pushed authorization request refused (push-failed)");
             LoginFlow failing = new LoginFlow(scopes -> {
                 throw refusal;
-            }, pendingStore, bindingCodec, GATEWAY_ORIGIN, CONFIGURED_DEFAULT, CLOCK);
+            }, pendingStore, bindingCodec, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE, CONFIGURED_DEFAULT, CLOCK);
 
             GatewayException thrown =
                     assertThrows(GatewayException.class, () -> failing.initiate("/dashboard", SCOPES, null, QUOTA_KEY, T0));
@@ -379,7 +380,7 @@ class LoginFlowTest {
             PendingAuthorizationRecord held = PendingAuthorizationRecord.create(flowContext, "/held", SCOPES,
                     OTHER_QUOTA_KEY, T0);
             saturated.store(held, T0);
-            LoginFlow flow = new LoginFlow(authorization, saturated, bindingCodec, GATEWAY_ORIGIN, CONFIGURED_DEFAULT,
+            LoginFlow flow = new LoginFlow(authorization, saturated, bindingCodec, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE, CONFIGURED_DEFAULT,
                     CLOCK);
 
             GatewayException thrown =
@@ -413,7 +414,7 @@ class LoginFlowTest {
             LoginFlow flow = new LoginFlow(scopes -> {
                 clock.set(T0.plusSeconds(2));
                 return redirect;
-            }, full, bindingCodec, GATEWAY_ORIGIN, CONFIGURED_DEFAULT, clock);
+            }, full, bindingCodec, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE, CONFIGURED_DEFAULT, clock);
 
             LoginRedirect result = flow.initiate("/dashboard", SCOPES, null, QUOTA_KEY, T0);
 
@@ -449,6 +450,30 @@ class LoginFlowTest {
             assertEquals(CONFIGURED_DEFAULT, consumeBoundRecord(result).returnUrl());
         }
 
+        /**
+         * A return URL is a path the browser will request, so a matrix parameter in it follows the
+         * gateway-wide profile: every gateway but a {@code lenient} one would answer the request
+         * {@code 400}. The spellings are literals on purpose.
+         */
+        @ParameterizedTest(name = "return URL \"{0}\" falls back unless the gateway admits path parameters")
+        @ValueSource(strings = {"/app;jsessionid=0A1B/page", "/app%3Bv=1/page", "/app%3bv=1/page?x=1",
+                "https://gw.example.com/app;v=1"})
+        @DisplayName("Should fall back for a matrix parameter, and record it only where the gateway admits one")
+        void shouldFollowTheGatewayPolicyForAMatrixParameter(String returnUrl) {
+            LoginFlow admitting = new LoginFlow(authorization, pendingStore, bindingCodec, GATEWAY_ORIGIN,
+                    PathParameterPolicy.ADMIT, CONFIGURED_DEFAULT, CLOCK);
+
+            LoginRedirect refused = loginFlow.initiate(returnUrl, SCOPES, null, QUOTA_KEY, T0);
+            String recordedUnderRefuse = consumeBoundRecord(refused).returnUrl();
+            LoginRedirect admitted = admitting.initiate(returnUrl, SCOPES, null, QUOTA_KEY, T0);
+
+            assertAll(returnUrl,
+                    () -> assertEquals(CONFIGURED_DEFAULT, recordedUnderRefuse,
+                            "a gateway that answers the ';' 400 never sends the browser there"),
+                    () -> assertEquals(returnUrl, consumeBoundRecord(admitted).returnUrl(),
+                            "a lenient gateway serves the path, so it is recorded verbatim"));
+        }
+
         @Test
         @DisplayName("Should fall back to the configured default when no return URL is supplied")
         void shouldFallBackForNull() {
@@ -460,7 +485,7 @@ class LoginFlowTest {
         @Test
         @DisplayName("Should fall back to '/' when the flow is assembled with the unset default")
         void shouldFallBackToRootDefault() {
-            LoginFlow rootDefault = new LoginFlow(authorization, pendingStore, bindingCodec, GATEWAY_ORIGIN, "/", CLOCK);
+            LoginFlow rootDefault = new LoginFlow(authorization, pendingStore, bindingCodec, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE, "/", CLOCK);
 
             LoginRedirect absent = rootDefault.initiate(null, SCOPES, null, QUOTA_KEY, T0);
             LoginRedirect offOrigin = rootDefault.initiate("https://evil.example.com/app", SCOPES, null, QUOTA_KEY, T0);
@@ -504,14 +529,14 @@ class LoginFlowTest {
         @DisplayName("Should reject a null default return URL")
         void shouldRejectNullDefaultReturnUrl() {
             assertThrows(NullPointerException.class,
-                    () -> new LoginFlow(authorization, pendingStore, bindingCodec, GATEWAY_ORIGIN, null, CLOCK));
+                    () -> new LoginFlow(authorization, pendingStore, bindingCodec, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE, null, CLOCK));
         }
 
         @Test
         @DisplayName("Should reject a null clock")
         void shouldRejectNullClock() {
             assertThrows(NullPointerException.class,
-                    () -> new LoginFlow(authorization, pendingStore, bindingCodec, GATEWAY_ORIGIN, CONFIGURED_DEFAULT,
+                    () -> new LoginFlow(authorization, pendingStore, bindingCodec, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE, CONFIGURED_DEFAULT,
                             null));
         }
     }

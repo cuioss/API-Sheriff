@@ -697,7 +697,11 @@ link:#_oidc_client_authentication[Client authentication].
   or unparseable `returnUrl`, or a step-up replay without one); also replaces an absent or off-origin
   `returnUrl` given to `step_up.path`. Must be same-origin with `redirect_uri`: a path with a single
   leading `/`, or an absolute URL on the `redirect_uri` origin. Scheme-relative, backslash, blank or
-  cross-origin values are refused at boot (`CONFIG_INVALID`). A login started by a session-route
+  cross-origin values are refused at boot (`CONFIG_INVALID`). So is a value whose path carries a
+  matrix parameter (a `;`, literal or as `%3B`), unless `security_defaults.profile` is `lenient`;
+  a `returnUrl` with one is treated as unusable under the same rule, since every other gateway would
+  answer the landing request `400` (see
+  link:security-and-edge-hardening.adoc#_the_lenient_profile[What `lenient` admits in a path]). A login started by a session-route
   navigation returns to the requested path plus its raw query, byte for byte. See
   link:../user/bff-session.adoc#return-url[Where the browser lands after login].
 
@@ -978,8 +982,9 @@ link:#_oidc_client_authentication[Client authentication].
   absolute path with a single leading `/` and no `?`, `#`, backslash, control character or whitespace
   anywhere (blank, relative and `//host` values included) -- the path is matched exactly and
   `step_up_url` appends `?returnUrl=...`, and browsers read `\` as `/` and drop tabs and line breaks.
-  A path that is not canonical (a `//`, a dot segment, a `;` or a `%`) and a path another reserved
-  OIDC path claims are refused as well, like every reserved path (ADR-0089).
+  A path that is not canonical (a `//`, a dot segment, a `;` or a `%`, each under every security
+  profile) and a path another reserved OIDC path claims are refused as well, like every reserved
+  path (ADR-0089).
 
   Without a live session it answers `401` `application/problem+json`, never redirecting. `returnUrl`
   is validated as for a login and falls back to `login.default_return_url`; the target route is

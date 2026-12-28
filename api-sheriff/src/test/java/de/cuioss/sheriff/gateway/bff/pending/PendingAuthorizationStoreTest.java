@@ -36,6 +36,7 @@ import de.cuioss.sheriff.gateway.bff.BffLogMessages;
 import de.cuioss.sheriff.gateway.bff.pending.PendingAuthorizationRecord.Widening;
 import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.events.GatewayException;
+import de.cuioss.sheriff.gateway.http.PathParameterPolicy;
 import de.cuioss.sheriff.gateway.testsupport.SheriffDebugCapture;
 import de.cuioss.sheriff.token.client.flow.FlowContext;
 import de.cuioss.sheriff.token.client.flow.StepUpChallengeParser.StepUpChallenge;
@@ -993,7 +994,7 @@ class PendingAuthorizationStoreTest {
                 "https://gw.example.com:443/app", "HTTPS://GW.EXAMPLE.COM/app"})
         @DisplayName("Should accept a gateway-relative path or a same-origin absolute URL")
         void shouldAcceptSameOrigin(String returnUrl) {
-            assertTrue(PendingAuthorizationRecord.sameOrigin(returnUrl, GATEWAY_ORIGIN));
+            assertTrue(PendingAuthorizationRecord.sameOrigin(returnUrl, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE));
         }
 
         @ParameterizedTest(name = "off-origin return URL \"{0}\" is rejected")
@@ -1001,7 +1002,7 @@ class PendingAuthorizationStoreTest {
                 "https://gw.example.com:8443/app", "http://gw.example.com/app", "javascript:alert(1)"})
         @DisplayName("Should reject a schema-relative, cross-origin, or non-http(s) return URL")
         void shouldRejectOffOrigin(String returnUrl) {
-            assertFalse(PendingAuthorizationRecord.sameOrigin(returnUrl, GATEWAY_ORIGIN));
+            assertFalse(PendingAuthorizationRecord.sameOrigin(returnUrl, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE));
         }
 
         @ParameterizedTest(name = "backslash-authority return URL \"{0}\" is rejected")
@@ -1009,7 +1010,7 @@ class PendingAuthorizationStoreTest {
                 "\\\\evil.example.com", "/app\\x"})
         @DisplayName("Should reject a backslash-authority return URL (browsers normalize \\ to /)")
         void shouldRejectBackslashAuthority(String returnUrl) {
-            assertFalse(PendingAuthorizationRecord.sameOrigin(returnUrl, GATEWAY_ORIGIN),
+            assertFalse(PendingAuthorizationRecord.sameOrigin(returnUrl, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE),
                     "a backslash the browser normalizes to / must never yield a protocol-relative open redirect");
         }
 
@@ -1018,15 +1019,15 @@ class PendingAuthorizationStoreTest {
                 "/\t\t/evil.example.com", "/app\0", "https://gw.example.com/\t/app"})
         @DisplayName("Should reject a return URL carrying a control character (browsers strip tab/newline)")
         void shouldRejectControlCharacters(String returnUrl) {
-            assertFalse(PendingAuthorizationRecord.sameOrigin(returnUrl, GATEWAY_ORIGIN),
+            assertFalse(PendingAuthorizationRecord.sameOrigin(returnUrl, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE),
                     "a tab or newline the browser strips must never yield a protocol-relative open redirect");
         }
 
         @Test
         @DisplayName("Should reject a null or blank return URL")
         void shouldRejectNullOrBlank() {
-            assertFalse(PendingAuthorizationRecord.sameOrigin(null, GATEWAY_ORIGIN));
-            assertFalse(PendingAuthorizationRecord.sameOrigin("   ", GATEWAY_ORIGIN));
+            assertFalse(PendingAuthorizationRecord.sameOrigin(null, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE));
+            assertFalse(PendingAuthorizationRecord.sameOrigin("   ", GATEWAY_ORIGIN, PathParameterPolicy.REFUSE));
         }
 
         /**
@@ -1047,7 +1048,7 @@ class PendingAuthorizationStoreTest {
         @MethodSource("reviewRefusedPaths")
         @DisplayName("Should reject a gateway-relative return URL whose path the shared Location review refuses")
         void shouldRejectReviewRefusedRelativePath(String path) {
-            assertFalse(PendingAuthorizationRecord.sameOrigin(path, GATEWAY_ORIGIN),
+            assertFalse(PendingAuthorizationRecord.sameOrigin(path, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE),
                     "an encoded separator, double encoding or dot segment in the path is refused exactly as "
                             + "the redirect action and the upstream Location mapping refuse it");
         }
@@ -1058,8 +1059,45 @@ class PendingAuthorizationStoreTest {
         void shouldRejectReviewRefusedAbsolutePath(String path) {
             String returnUrl = GATEWAY_ORIGIN + path;
 
-            assertFalse(PendingAuthorizationRecord.sameOrigin(returnUrl, GATEWAY_ORIGIN),
+            assertFalse(PendingAuthorizationRecord.sameOrigin(returnUrl, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE),
                     "the origin matches, but the path is one the shared review refuses");
+        }
+
+        /**
+         * A matrix parameter in the path follows the caller's policy, in the literal and in both
+         * percent-encoded spellings; a {@code ;} after the {@code ?} is never the path's. The spellings
+         * are literals on purpose.
+         */
+        @ParameterizedTest(name = "matrix-parameter return URL \"{0}\" follows the policy")
+        @ValueSource(strings = {"/app;jsessionid=0A1B/page", "/app%3Bv=1/page", "/app%3bv=1/page?x=1",
+                "https://gw.example.com/app;v=1", "https://gw.example.com/app%3Bv=1#top"})
+        @DisplayName("Should reject a matrix parameter under REFUSE and accept it under ADMIT")
+        void shouldFollowThePolicyForAMatrixParameter(String returnUrl) {
+            assertAll(returnUrl,
+                    () -> assertFalse(PendingAuthorizationRecord.sameOrigin(returnUrl, GATEWAY_ORIGIN,
+                            PathParameterPolicy.REFUSE), "the gateway would answer a request for it 400"),
+                    () -> assertTrue(PendingAuthorizationRecord.sameOrigin(returnUrl, GATEWAY_ORIGIN,
+                            PathParameterPolicy.ADMIT), "a lenient gateway serves the path"));
+        }
+
+        @ParameterizedTest(name = "return URL \"{0}\" is rejected although path parameters are admitted")
+        @ValueSource(strings = {"//evil.example.com;x", "https://evil.example.com/app;v=1", "/app;x/../admin",
+                "/app/..;/admin", "/app;x%2fy", "/\\evil.example.com;x"})
+        @DisplayName("Should keep every other refusal under ADMIT")
+        void shouldKeepEveryOtherRefusalUnderAdmit(String returnUrl) {
+            assertFalse(PendingAuthorizationRecord.sameOrigin(returnUrl, GATEWAY_ORIGIN, PathParameterPolicy.ADMIT),
+                    "admitting the ';' relaxes no origin guard");
+        }
+
+        @ParameterizedTest(name = "return URL \"{0}\" is accepted under either policy")
+        @ValueSource(strings = {"/app/items?a=1;b=2", "/app/items?next=%3B"})
+        @DisplayName("Should accept a ';' in the query under either policy")
+        void shouldAcceptASemicolonInTheQuery(String returnUrl) {
+            assertAll(returnUrl,
+                    () -> assertTrue(PendingAuthorizationRecord.sameOrigin(returnUrl, GATEWAY_ORIGIN,
+                            PathParameterPolicy.REFUSE)),
+                    () -> assertTrue(PendingAuthorizationRecord.sameOrigin(returnUrl, GATEWAY_ORIGIN,
+                            PathParameterPolicy.ADMIT)));
         }
 
         @ParameterizedTest(name = "review-refused path before a query or fragment \"{0}\" is rejected")
@@ -1067,7 +1105,7 @@ class PendingAuthorizationStoreTest {
                 "https://gw.example.com/%5Cevil.example.com?x=1"})
         @DisplayName("Should reject a refused path even when a query or fragment follows it")
         void shouldRejectReviewRefusedPathBeforeQuery(String returnUrl) {
-            assertFalse(PendingAuthorizationRecord.sameOrigin(returnUrl, GATEWAY_ORIGIN));
+            assertFalse(PendingAuthorizationRecord.sameOrigin(returnUrl, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE));
         }
 
         @ParameterizedTest(name = "path-only scope: return URL \"{0}\" is accepted")
@@ -1077,7 +1115,7 @@ class PendingAuthorizationStoreTest {
                 "https://gw.example.com/app/v1.2/file.txt", "/app/.well-known"})
         @DisplayName("Should accept an encoded value outside the path and dot runs that are not dot segments")
         void shouldAcceptReviewOutsideThePath(String returnUrl) {
-            assertTrue(PendingAuthorizationRecord.sameOrigin(returnUrl, GATEWAY_ORIGIN),
+            assertTrue(PendingAuthorizationRecord.sameOrigin(returnUrl, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE),
                     "the review is scoped to the path: a query or fragment cannot form an authority");
         }
     }

@@ -57,6 +57,7 @@ import de.cuioss.sheriff.gateway.config.model.Require;
 import de.cuioss.sheriff.gateway.config.model.ResolvedUpstream;
 import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.events.GatewayException;
+import de.cuioss.sheriff.gateway.http.PathParameterPolicy;
 import de.cuioss.sheriff.gateway.routing.Route;
 import de.cuioss.sheriff.gateway.routing.RouteTable;
 import de.cuioss.sheriff.token.client.flow.AuthorizationCodeFlow;
@@ -155,7 +156,7 @@ class StepUpEndpointTest {
                 throw pushRefusal();
             }
             return redirect;
-        }, pendingStore, bindingCodec, GATEWAY_ORIGIN, CONFIGURED_DEFAULT, Clock.fixed(T0, ZoneOffset.UTC));
+        }, pendingStore, bindingCodec, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE, CONFIGURED_DEFAULT, Clock.fixed(T0, ZoneOffset.UTC));
         // The idle timeout equals the absolute lifetime, so it is not in play in these cases.
         sessionStore = new InMemorySessionStore(16, SESSION_TTL, Integer.MAX_VALUE, sessionId -> {
         });
@@ -175,7 +176,7 @@ class StepUpEndpointTest {
                     return new StepUpHandler.StepUpRequest(STEP_UP_AUTHORIZATION_URL, stepUpContext);
                 }, pendingStore, bindingCodec, CONFIGURED_DEFAULT, OIDC_SCOPES, Clock.fixed(T0, ZoneOffset.UTC));
         completionPage = new StepUpCompletionPage(GATEWAY_ORIGIN);
-        endpoint = new StepUpEndpoint(sessionWidening, sessionBinding, returnTargetScopes(), GATEWAY_ORIGIN,
+        endpoint = new StepUpEndpoint(sessionWidening, sessionBinding, returnTargetScopes(), GATEWAY_ORIGIN, PathParameterPolicy.REFUSE,
                 CONFIGURED_DEFAULT, stepUpDefence, stepUpCoordinator, completionPage);
     }
 
@@ -194,7 +195,7 @@ class StepUpEndpointTest {
 
     /** A route table with the one {@linkplain #dashboardRoute() dashboard route}. */
     private static ReturnTargetScopes returnTargetScopes() {
-        return new ReturnTargetScopes(new RouteTable(List.of(dashboardRoute())), GATEWAY_ORIGIN, OIDC_SCOPES);
+        return new ReturnTargetScopes(new RouteTable(List.of(dashboardRoute())), GATEWAY_ORIGIN, PathParameterPolicy.REFUSE, OIDC_SCOPES);
     }
 
     /** The {@code require: session} route under {@code /dashboard}. */
@@ -308,6 +309,34 @@ class StepUpEndpointTest {
             assertEquals(CONFIGURED_DEFAULT, outcome.location(),
                     "an off-origin target can never become the location, and the default needs no widening");
             assertTrue(seamCalls.isEmpty(), "the off-origin target's route is never widened for");
+        }
+
+        /**
+         * A return URL is a path the browser will request, so a matrix parameter in it follows the
+         * gateway-wide profile: every gateway but a {@code lenient} one would answer the request
+         * {@code 400}. The spellings are literals on purpose.
+         */
+        @ParameterizedTest(name = "return URL \"{0}\" falls back unless the gateway admits path parameters")
+        @ValueSource(strings = {"/app;jsessionid=0A1B/page", "/app%3Bv=1/page", "/app%3bv=1/page?x=1",
+                "https://gw.example.com/app;v=1"})
+        @DisplayName("Should follow the gateway policy for a matrix parameter")
+        void shouldFollowTheGatewayPolicyForAMatrixParameter(String returnUrl) {
+            String cookie = liveSessionCookie(OIDC_SCOPES);
+            StepUpEndpoint admitting = new StepUpEndpoint(sessionWidening, sessionBinding,
+                    new ReturnTargetScopes(new RouteTable(List.of(dashboardRoute())), GATEWAY_ORIGIN,
+                            PathParameterPolicy.ADMIT, OIDC_SCOPES),
+                    GATEWAY_ORIGIN, PathParameterPolicy.ADMIT, CONFIGURED_DEFAULT, stepUpDefence, stepUpCoordinator,
+                    completionPage);
+
+            StepUpOutcome refused = endpoint.handle(returnUrl, cookie, QUOTA_KEY, T0);
+            StepUpOutcome admitted = admitting.handle(returnUrl, cookie, QUOTA_KEY, T0);
+
+            assertAll(returnUrl,
+                    () -> assertEquals(CONFIGURED_DEFAULT, refused.location(),
+                            "a gateway that answers the ';' 400 never sends the browser there"),
+                    () -> assertEquals(returnUrl, admitted.location(),
+                            "a lenient gateway serves the path; no route covers it, so nothing is widened"),
+                    () -> assertTrue(seamCalls.isEmpty(), "neither answer widens the session"));
         }
 
         @Test
@@ -454,28 +483,28 @@ class StepUpEndpointTest {
 
             assertAll(
                     () -> assertThrows(NullPointerException.class, () -> new StepUpEndpoint(null, sessionBinding,
-                            scopes, GATEWAY_ORIGIN, CONFIGURED_DEFAULT, stepUpDefence, stepUpCoordinator,
+                            scopes, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE, CONFIGURED_DEFAULT, stepUpDefence, stepUpCoordinator,
                             completionPage)),
                     () -> assertThrows(NullPointerException.class, () -> new StepUpEndpoint(sessionWidening, null,
-                            scopes, GATEWAY_ORIGIN, CONFIGURED_DEFAULT, stepUpDefence, stepUpCoordinator,
+                            scopes, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE, CONFIGURED_DEFAULT, stepUpDefence, stepUpCoordinator,
                             completionPage)),
                     () -> assertThrows(NullPointerException.class, () -> new StepUpEndpoint(sessionWidening,
-                            sessionBinding, null, GATEWAY_ORIGIN, CONFIGURED_DEFAULT, stepUpDefence,
+                            sessionBinding, null, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE, CONFIGURED_DEFAULT, stepUpDefence,
                             stepUpCoordinator, completionPage)),
                     () -> assertThrows(NullPointerException.class, () -> new StepUpEndpoint(sessionWidening,
-                            sessionBinding, scopes, null, CONFIGURED_DEFAULT, stepUpDefence, stepUpCoordinator,
+                            sessionBinding, scopes, null, PathParameterPolicy.REFUSE, CONFIGURED_DEFAULT, stepUpDefence, stepUpCoordinator,
                             completionPage)),
                     () -> assertThrows(NullPointerException.class, () -> new StepUpEndpoint(sessionWidening,
-                            sessionBinding, scopes, GATEWAY_ORIGIN, null, stepUpDefence, stepUpCoordinator,
+                            sessionBinding, scopes, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE, null, stepUpDefence, stepUpCoordinator,
                             completionPage)),
                     () -> assertThrows(NullPointerException.class, () -> new StepUpEndpoint(sessionWidening,
-                            sessionBinding, scopes, GATEWAY_ORIGIN, CONFIGURED_DEFAULT, null, stepUpCoordinator,
+                            sessionBinding, scopes, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE, CONFIGURED_DEFAULT, null, stepUpCoordinator,
                             completionPage)),
                     () -> assertThrows(NullPointerException.class, () -> new StepUpEndpoint(sessionWidening,
-                            sessionBinding, scopes, GATEWAY_ORIGIN, CONFIGURED_DEFAULT, stepUpDefence, null,
+                            sessionBinding, scopes, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE, CONFIGURED_DEFAULT, stepUpDefence, null,
                             completionPage)),
                     () -> assertThrows(NullPointerException.class, () -> new StepUpEndpoint(sessionWidening,
-                            sessionBinding, scopes, GATEWAY_ORIGIN, CONFIGURED_DEFAULT, stepUpDefence,
+                            sessionBinding, scopes, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE, CONFIGURED_DEFAULT, stepUpDefence,
                             stepUpCoordinator, null)));
         }
 

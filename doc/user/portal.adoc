@@ -72,7 +72,9 @@ endpoint:
   an authority, a scheme-relative `//host`, a backslash, a percent-encoded `/` or `\`, and a path
   that fails the URL path review are all refused at boot with `ApiSheriff-200`, which names the
   endpoint but never echoes the value. Those forms would make the portal an open redirect. A query
-  or fragment after the path is allowed.
+  or fragment after the path is allowed. A `;` in the path (literal or as `%3B`) is refused as well,
+  unless `security_defaults.profile` is `lenient`: on every other gateway the link would answer
+  `400` (see link:../configuration/security-and-edge-hardening.adoc#_the_lenient_profile[What `lenient` admits in a path]).
 * *The portal does not route.* `entry` is only a link. The request the browser sends when it follows
   the link is routed, authenticated and filtered like any other request.
 * *The catalog is public by design.* The portal path is answered before the route table, so no
@@ -94,9 +96,10 @@ That ordering is what lets the portal claim the context root. `path: /` answers 
 prefix route at `path_prefix: /` still serves every other address. The configuration validator
 refuses, each with `ApiSheriff-200`:
 
-* a path that is not canonical: no leading `/`, a `//`, a dot segment, a `?` or `#`, a
-  percent-encoded separator, or anything the URL path review refuses. Such a path could never equal a
-  canonical request path and would silently never answer;
+* a path that is not canonical: no leading `/`, a `//`, a dot segment, a `?` or `#`, a matrix
+  parameter (`;`), a percent-encoded character, or anything the URL path review refuses. Such a path
+  would not reliably equal a canonical request path and could silently never answer. The `;` is
+  refused under every security profile, `lenient` included;
 * a path equal to one of the reserved OIDC paths (callback, logout, logout return, back-channel
   logout, user-info, login, step-up, client JWKS). The portal matches on every host, so it would
   collide with the reserved endpoint;

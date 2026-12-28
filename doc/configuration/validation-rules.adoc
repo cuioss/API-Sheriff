@@ -112,7 +112,9 @@ Part of the link:../configuration.adoc[Configuration Model]; the annotated link:
   boot. A `redirect` is refused on any `protocol` other than `http`.
 * A `redirect.location` without `allow_external: true` must be a gateway path: exactly one leading
   `/`, no backslash, no percent-encoded `/` or `\`, no dot-segment, printable ASCII without
-  whitespace, and no `#` when `keep_query` is `true`. With `allow_external: true` it may instead be an
+  whitespace, and no `#` when `keep_query` is `true`. A matrix parameter in its path (a `;`, literal
+  or as `%3B`) is refused unless `security_defaults.profile` is `lenient`: every other gateway would
+  answer the redirected request `400` (see link:security-and-edge-hardening.adoc#_the_lenient_profile[What `lenient` admits in a path]). With `allow_external: true` it may instead be an
   absolute `http`/`https` URI with a non-empty host and no user-info. Any other value fails the boot;
   a route opting into `allow_external` emits the `ApiSheriff-128` boot WARN. `redirect.status` must be
   one of `301`, `302`, `303`, `307`, `308` (enforced by the schema).
@@ -120,13 +122,16 @@ Part of the link:../configuration.adoc[Configuration Model]; the annotated link:
 * `asset.index` and `asset.fallback` are refused on a `source: upstream` asset block, and each value
   must be a single file-name segment (no `/`, `\`, `..` or control character, not empty).
 * `portal.path` must be canonical (a single leading `/`, no `//`, no dot segment, no `?` or `#`, no
-  percent-encoded separator, admitted by the URL path review), must not equal a reserved OIDC path
+  matrix parameter (`;`) and no percent-encoded character, admitted by the URL path review -- the
+  review the reserved OIDC paths are held to, under every profile), must not equal a reserved OIDC path
   (compared host-independently), and must not equal the exact `match.path` of an enabled endpoint's
   route; a prefix route covering it is admitted. Each violation fails the boot (see
   link:../configuration.adoc#_portal[`portal`]).
 * Every enabled endpoint's `catalog.entry` must be an origin-relative path on the gateway's own
   origin: a single leading `/`, no scheme or authority, no backslash, no percent-encoded `/` or `\`,
-  and a path part the URL path review admits. A violation fails the boot without echoing the value
+  and a path part the URL path review admits. A matrix parameter in the path part (a `;`, literal or
+  as `%3B`) is refused unless `security_defaults.profile` is `lenient`. A violation fails the boot
+  without echoing the value
   (see link:../configuration.adoc#_endpoint_catalog[`endpoint.catalog`]).
 * A `portal.template_dir` whose `portal.html` is missing, unreadable or unparseable, or that uses
   `raw`, `safe` or a namespaced expression, aborts startup with `ApiSheriff-202` (a template refusal,
@@ -265,7 +270,9 @@ bare-reference check has read the document.
   (`//host`) value, or one holding any of those characters, fails the boot at the key's own pointer,
   echoing the value escaped. A value that passes that check must also be canonical -- no `//`, no dot
   segment, no matrix parameter (`;`) and no percent-encoded character, the review the client JWKS
-  path is held to -- or the boot fails at the same pointer. The path is matched by exact equality
+  path and `portal.path` are held to -- or the boot fails at the same pointer. A matrix parameter is
+  refused under every security profile: a `strict` gateway refuses every request that carries one,
+  and behind a `lenient` gateway a hop that strips path parameters would ask for another path. The path is matched by exact equality
   with the canonical request path (see the link:authentication-and-oidc.adoc#_oidc[`oidc`] field
   reference).
 * The four reserved paths the `redirect_uri` and `logout` keys register -- the callback (the path of

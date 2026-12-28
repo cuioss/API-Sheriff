@@ -6,7 +6,7 @@
 :source-highlighter: highlight.js
 
 // adr-metadata
-// summary: The inbound-filter profile set is strict/paranoid/lenient/minimal and an omitted profile resolves to strict; paranoid is strict plus cui-http's content block-lists and does not move the default; minimal is a bounded partial disable that turns off only the url-parameter name/value validation and the per-route pipeline re-run, keeps the pre-route floor, the body cap and the path allowlist, and is a boot refusal on effectively-authenticated and BFF routes
+// summary: The inbound-filter profile set is strict/paranoid/lenient/minimal and an omitted profile resolves to strict; paranoid is strict plus cui-http's content block-lists and does not move the default; minimal is a bounded partial disable that turns off only the url-parameter name/value validation and the per-route pipeline re-run, keeps the pre-route floor, the body cap and the path allowlist, and is a boot refusal on effectively-authenticated and BFF routes; a path (matrix) parameter follows the cui-http preset under the gateway-wide profile, so only a gateway-wide lenient admits a ';' in a request path, with no key of its own
 // tags: security, input-validation, security-profile, inbound-filter, fail-closed, blast-radius, boot-validation, partial-disable
 // affects: api-sheriff
 // supersedes:
@@ -36,7 +36,8 @@ switch is the dangerous answer, because nobody can say afterwards what it disabl
 
 Two structural facts constrain the answer. First, the pre-route floor (`BasicChecksStage`) cannot be
 skipped. It yields the canonical path that route selection consumes. The profile is a per-route
-setting, and no route exists until the floor has run, so no profile can reach the floor.
+setting, and no route exists until the floor has run, so no route's profile can reach the floor; it
+runs under the gateway-wide one.
 link:0019-Reserved_BFF_paths_bypass_the_url-parameter_value_pipeline_and_the_cookie-header_length_relaxation_is_gateway-wide.adoc[ADR-0019]
 states the same property from the side of the header carve-outs. Second, a `minimal` route can be an
 authenticated route. The profile sits in a policy block, and the auth floor can come from another
@@ -142,6 +143,47 @@ link:0026-A_security_bound_declared_at_one_inbound-validation_stage_is_re-assert
 owns the principle that a bound declared at one stage holds at every later stage that re-validates
 the same input; this record fixes which check lives at which stage.
 
+=== Amendment 2026-12-27: (5) a path parameter follows the library preset, under the gateway-wide profile
+
+The first version of this record did not decide the path parameter. Until cui-http 3.4 the library
+left it to the gateway, and the canonical-path guard refused a literal `;` under every profile while
+a `%3B` passed every one. This amendment supersedes that guard rule; decisions (1) to (4) stand as
+written.
+
+A path (matrix) parameter is a `;` in a path segment, written literally or as `%3B` / `%3b`.
+cui-http 3.4 decides it in its path pipeline: `strict` and `paranoid` refuse it, `lenient` admits
+it. The gateway follows that preset and adds no rule of its own (operator decision of 2026-12-27).
+`SecurityProfile.LENIENT` is the unmodified library preset. The canonical-path guard no longer
+judges a `;`.
+
+The pre-route floor judges the path, and it runs under the gateway-wide profile. So the rule is:
+
+* A `;` passes the floor only where `security_defaults.profile` is `lenient`. A route's own
+  `lenient` on any other gateway admits nothing.
+* A gateway-wide `minimal` takes the `strict` limits and refuses the `;`.
+* On a `lenient` gateway a route that resolves to `strict` or `paranoid` refuses the `;` after
+  route selection, in its re-run. A route that resolves to `lenient`, with or without limits of
+  its own, or to `minimal` admits it.
+
+The gateway neither strips nor interprets an admitted parameter. Route selection, authentication,
+`allowed_paths` and the reserved paths match the path as written. The upstream receives the
+parameter, a `%3B` as a live `;`.
+
+*The consequence is accepted.* An upstream that strips path parameters serves `/admin` for
+`/admin;x`. The gateway selected the route of `/admin;x`, which may be a broader, public one. That
+is a route-authorisation bypass, and a gateway-wide `lenient` accepts it. The configuration
+reference states it in full, with the mitigations
+(link:../configuration/security-and-edge-hardening.adoc#_the_lenient_profile[What `lenient` admits in a path]).
+
+*Paths the gateway emits or serves follow the same policy.* A path a client will request may carry a
+`;` only on a `lenient` gateway: a `redirect` location, a portal `catalog.entry`, a login return
+URL, a rewritten upstream `Location`. The review covers gateway-relative targets: the path of an
+absolute `redirect` location admitted by `allow_external: true` is not reviewed. A path the gateway
+itself serves never carries one, under any
+profile: the reserved OIDC paths
+(link:0089-The_boot_refuses_a_reserved_path_its_configured_spelling_cannot_reach.adoc[ADR-0089])
+and `portal.path`. One shared review, `LocationPathReview`, takes the policy as its input.
+
 == Alternatives rejected
 
 *Keep `default` in the mode set.* It needs no change and breaks nothing. Rejected because a posture
@@ -182,6 +224,18 @@ reads as coverage, which is worse than no guard.
 one component. Rejected because a second copy of an enumeration must be kept in sync, and when two
 range gates drift the looser one silently wins. The schema validates the document where it is bound;
 that is the one home for a range check.
+
+*Refuse the `;` under every profile.* This keeps the bypass closed on every gateway, and it is what
+the canonical-path guard did for the literal `;`. Rejected because `lenient` exists for upstreams the
+stricter presets break, and matrix parameters and `;jsessionid=` URLs are such upstreams. A gateway
+rule on top of the preset would also give `lenient` a meaning that differs from the library's, which
+a reader of either documentation would not expect.
+
+*Add a key that admits path parameters.* A key such as `allow_path_parameters` would let a `strict`
+gateway admit the `;`, or a `lenient` one refuse it. Rejected because the floor runs before route
+selection, so the key could only be gateway-wide, like the extended-ASCII override. It would add a
+second switch for one upstream need the profile already expresses. A `lenient` gateway that wants
+the `;` refused on a route declares `strict` there.
 
 The rejected options fall into two kinds. One kind widens the escape hatch past the need: the
 wholesale skip, reaching the floor, keeping `default`. The other kind refuses to commit to a bound:
@@ -224,6 +278,10 @@ keeps, with a closed list and a boot refusal on the one combination that is neve
 * *A permitted `minimal` route is really unvalidated.* The refusal covers authenticated and BFF routes.
   On a genuinely public surface `minimal` is permitted and its parameter values are not validated. The
   operator owns that decision.
+* *A `lenient` gateway routes a path its upstream may read differently.* Decision (5) admits a path
+  parameter under a gateway-wide `lenient`. A request then reaches a protected resource through a
+  broader route when the upstream strips the parameter. The operator owns that decision. A route
+  declaring `strict` closes it for that route.
 * *Baseline drift between the floor and a route.* The floor runs under the gateway-wide profile. A
   deployment that lowers that profile to `lenient` loosens the floor for every route, `strict` routes
   included, because the floor precedes route selection.
@@ -245,3 +303,4 @@ keeps, with a closed list and a boot refusal on the one combination that is neve
 * link:../architecture/README.adoc[Architecture] -- the inbound pipeline the bounds are stated against.
 * link:../configuration.adoc[Configuration Reference] -- the `security_defaults` and `security_filter` blocks and the `profile` key.
 * `SecurityProfile`, `ThoroughChecksStage`, `LimitRules` -- the implementation; `SecurityProfileTest`, `ThoroughChecksStageTest`, `LimitRulesTest` -- the tests.
+* `BasicChecksStage`, `LocationPathReview`, `PathParameterPolicy` -- the implementation of decision (5); `GatewayEdgePathParameterTest`, `LocationPathReviewTest` -- its tests.

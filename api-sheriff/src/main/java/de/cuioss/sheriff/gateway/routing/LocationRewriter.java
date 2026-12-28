@@ -24,6 +24,7 @@ import java.util.Optional;
 
 import de.cuioss.sheriff.gateway.config.model.ResolvedUpstream;
 import de.cuioss.sheriff.gateway.http.LocationPathReview;
+import de.cuioss.sheriff.gateway.http.PathParameterPolicy;
 import de.cuioss.sheriff.gateway.http.PathSlashes;
 
 /**
@@ -58,7 +59,7 @@ import de.cuioss.sheriff.gateway.http.PathSlashes;
  * </ul>
  * <p>
  * <strong>The refusal set is not this class's own.</strong> Both the candidate path and the computed
- * mapping are handed to {@link LocationPathReview#refusalReason(String)}, the single place the gateway
+ * mapping are handed to {@link LocationPathReview#refusalReason(String, PathParameterPolicy)}, the single place the gateway
  * decides which {@code Location} path is dangerous. That review refuses a scheme-relative {@code //}
  * prefix, a percent-encoded {@code /} or {@code \}, a {@code .} or {@code ..} segment in either
  * spelling, and everything the {@code cui-http} {@code URL_PATH} pipeline owns — double encoding,
@@ -84,6 +85,13 @@ import de.cuioss.sheriff.gateway.http.PathSlashes;
  * carries. An <em>absolute</em> same-origin URI with no path ({@code http://upstream:8080}) does name
  * the origin root, so it alone still maps through {@code /}.
  * <p>
+ * <strong>A matrix parameter follows the gateway-wide profile.</strong> An upstream {@code Location}
+ * whose path carries a {@code ;} — a servlet container's {@code ;jsessionid=}, literal or as
+ * {@code %3B} — is mapped only on a gateway whose {@code security_defaults.profile} is
+ * {@code lenient}, the one profile under which the gateway answers the request the browser then
+ * sends. On every other gateway it is relayed unchanged: the mapping would name a gateway URL the
+ * pre-route path check answers {@code 400}.
+ * <p>
  * An upstream {@code Location} path longer than the review's 1024-character cap is relayed unchanged
  * rather than mapped. That is the fail-safe direction: the browser follows the upstream's own value
  * instead of a mapping whose confinement was never proved.
@@ -108,6 +116,7 @@ public final class LocationRewriter {
     private final String matchKey;
     private final boolean exactMatch;
     private final String gatewayPrefix;
+    private final PathParameterPolicy pathParameters;
 
     /**
      * @param upstream   the route's effective upstream: scheme, host, port and the effective base path
@@ -115,8 +124,12 @@ public final class LocationRewriter {
      * @param exactMatch whether {@code matchKey} is an exact {@code path} matcher; an exact route only
      *                   maps a {@code Location} whose mapping equals the match key, because its
      *                   {@link RouteMatcher} routes nothing below it
+     * @param pathParameters whether the gateway-wide security profile admits a matrix parameter
+     *                   ({@code ;}) in a request path; a {@code Location} carrying one is mapped only
+     *                   where it does, and relayed unchanged otherwise
      */
-    public LocationRewriter(ResolvedUpstream upstream, String matchKey, boolean exactMatch) {
+    public LocationRewriter(ResolvedUpstream upstream, String matchKey, boolean exactMatch,
+            PathParameterPolicy pathParameters) {
         Objects.requireNonNull(upstream, "upstream");
         Objects.requireNonNull(matchKey, "matchKey");
         this.scheme = upstream.scheme().toLowerCase(Locale.ROOT);
@@ -126,6 +139,7 @@ public final class LocationRewriter {
         this.matchKey = matchKey;
         this.exactMatch = exactMatch;
         this.gatewayPrefix = PathSlashes.stripTrailing(matchKey);
+        this.pathParameters = Objects.requireNonNull(pathParameters, "pathParameters");
     }
 
     /**
@@ -150,7 +164,7 @@ public final class LocationRewriter {
             return location;
         }
         String rawPath = candidate.get();
-        if (LocationPathReview.refusalReason(rawPath).isPresent()) {
+        if (LocationPathReview.refusalReason(rawPath, pathParameters).isPresent()) {
             return location;
         }
         Optional<String> remainder = remainderBelowBasePath(rawPath);
@@ -164,7 +178,7 @@ public final class LocationRewriter {
         // The mapping is reviewed on its own terms, not just the candidate it came from: the gateway
         // prefix is the route's match key, which this class never parsed, so a mapping can carry a
         // shape the candidate did not.
-        if (LocationPathReview.refusalReason(mapped).isPresent()) {
+        if (LocationPathReview.refusalReason(mapped, pathParameters).isPresent()) {
             return location;
         }
         if (exactMatch && !mapped.equals(matchKey)) {

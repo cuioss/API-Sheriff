@@ -26,6 +26,7 @@ import java.util.Set;
 
 
 import de.cuioss.sheriff.gateway.http.LocationPathReview;
+import de.cuioss.sheriff.gateway.http.PathParameterPolicy;
 import de.cuioss.sheriff.token.client.flow.FlowContext;
 import de.cuioss.sheriff.token.client.flow.StepUpChallengeParser.StepUpChallenge;
 import lombok.Builder;
@@ -214,7 +215,7 @@ String quotaKey,
      * Whether {@code returnUrl} is safe to redirect a browser to: a gateway-relative
      * path ({@code /...}), or an absolute URL whose origin (scheme + host + port) matches
      * {@code gatewayOrigin} — and, in both shapes, whose path passes the shared open-redirect review
-     * {@link LocationPathReview#refusalReason(String)}.
+     * {@link LocationPathReview#refusalReason}.
      * <p>
      * <strong>Refused</strong>, so the redirect is never an open redirect:
      * <ul>
@@ -253,8 +254,6 @@ String quotaKey,
      *       default return URL on the pending record instead.</li>
      *   <li>{@code bff.login.SessionWidening} — the post-widening return target: a refused target
      *       records the default return URL instead.</li>
-     *   <li>{@code bff.refresh.StepUpCoordinator} — the URL of the request replayed after an RFC 9470
-     *       step-up: a refused target records the default return URL instead.</li>
      *   <li>{@code bff.login.ReturnTargetScopes} — the scope lookup for a return target: a refused
      *       target resolves to {@code oidc.scopes} rather than to a route's needed scopes.</li>
      *   <li>{@code config.validation.rule.OidcClientRules} — {@code oidc.login.default_return_url} at
@@ -265,12 +264,23 @@ String quotaKey,
      * OIDC paths to the same raw-backslash and control-character tests on their own terms, and to the
      * shared review through {@code PortalRules.canonicalPathRefusal}.
      *
-     * @param returnUrl     the candidate redirect target (may be absent/blank)
-     * @param gatewayOrigin the gateway's own origin (e.g. the {@code redirect_uri} origin)
+     * <p>
+     * <strong>A matrix parameter follows the gateway-wide profile.</strong> A return URL is a path the
+     * browser will request, so a {@code ;} in its path — literal or as {@code %3B} — is admitted
+     * where the gateway's pre-route check admits it on a request: where
+     * {@code security_defaults.profile} is {@code lenient}. On every other gateway the request would
+     * be answered {@code 400}, so the target is refused here and the caller falls back as for any
+     * other refused target.
+     *
+     * @param returnUrl      the candidate redirect target (may be absent/blank)
+     * @param gatewayOrigin  the gateway's own origin (e.g. the {@code redirect_uri} origin)
+     * @param pathParameters whether the gateway-wide security profile admits a matrix parameter in a
+     *                       request path
      * @return {@code true} only when the candidate is same-origin with the gateway and its path passes
      *         the shared review
      */
-    public static boolean sameOrigin(@Nullable String returnUrl, String gatewayOrigin) {
+    public static boolean sameOrigin(@Nullable String returnUrl, String gatewayOrigin,
+            PathParameterPolicy pathParameters) {
         if (returnUrl == null || returnUrl.isBlank() || returnUrl.startsWith("//")) {
             return false;
         }
@@ -290,11 +300,11 @@ String quotaKey,
             return false;
         }
         if (returnUrl.startsWith("/")) {
-            return pathAdmitted(LocationPathReview.pathPortion(returnUrl));
+            return pathAdmitted(LocationPathReview.pathPortion(returnUrl), pathParameters);
         }
         try {
             URI candidate = URI.create(returnUrl);
-            return sameOriginAbsolute(candidate, URI.create(gatewayOrigin)) && pathAdmitted(rootIfEmpty(candidate));
+            return sameOriginAbsolute(candidate, URI.create(gatewayOrigin)) && pathAdmitted(rootIfEmpty(candidate), pathParameters);
         } catch (IllegalArgumentException _) {
             return false;
         }
@@ -304,8 +314,8 @@ String quotaKey,
      * Whether the shared open-redirect review admits {@code path} — the single normalisation the
      * redirect action, the upstream {@code Location} mapping and this return-URL check all read.
      */
-    private static boolean pathAdmitted(String path) {
-        return LocationPathReview.refusalReason(path).isEmpty();
+    private static boolean pathAdmitted(String path, PathParameterPolicy pathParameters) {
+        return LocationPathReview.refusalReason(path, pathParameters).isEmpty();
     }
 
     /**

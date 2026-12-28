@@ -46,6 +46,7 @@ import de.cuioss.sheriff.gateway.config.model.Require;
 import de.cuioss.sheriff.gateway.config.model.ResolvedUpstream;
 import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.events.GatewayException;
+import de.cuioss.sheriff.gateway.http.PathParameterPolicy;
 import de.cuioss.sheriff.gateway.routing.Route;
 import de.cuioss.sheriff.gateway.routing.RouteTable;
 import de.cuioss.sheriff.token.client.flow.AuthorizationCodeFlow;
@@ -118,7 +119,7 @@ class LoginInitiationEndpointTest {
             requestedScopes.set(scopes);
             return redirect;
         };
-        loginFlow = new LoginFlow(authorization, pendingStore, bindingCodec, GATEWAY_ORIGIN, CONFIGURED_DEFAULT,
+        loginFlow = new LoginFlow(authorization, pendingStore, bindingCodec, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE, CONFIGURED_DEFAULT,
                 Clock.fixed(T0, ZoneOffset.UTC));
 
         // The idle timeout equals the absolute lifetime, so it is not in play in these cases.
@@ -126,7 +127,7 @@ class LoginInitiationEndpointTest {
         });
         sessionCodec = new SessionCookieCodec(SessionCookieCodec.DEFAULT_COOKIE_NAME, SESSION_TTL);
         endpoint = new LoginInitiationEndpoint(loginFlow, new ServerSessionBinding(sessionStore, sessionCodec),
-                GATEWAY_ORIGIN, returnTargetScopes());
+                GATEWAY_ORIGIN, PathParameterPolicy.REFUSE, returnTargetScopes());
     }
 
     /** A route table with one {@code require: session} route under {@code /dashboard}. */
@@ -139,7 +140,7 @@ class LoginInitiationEndpointTest {
                 .upstream(new ResolvedUpstream("https", "dashboard.example", 443, ""))
                 .neededScopes(DASHBOARD_SCOPES)
                 .build();
-        return new ReturnTargetScopes(new RouteTable(List.of(dashboard)), GATEWAY_ORIGIN, OIDC_SCOPES);
+        return new ReturnTargetScopes(new RouteTable(List.of(dashboard)), GATEWAY_ORIGIN, PathParameterPolicy.REFUSE, OIDC_SCOPES);
     }
 
     /** Creates a live session and returns the request {@code Cookie} header that resolves it. */
@@ -277,9 +278,9 @@ class LoginInitiationEndpointTest {
                 seamCalls.incrementAndGet();
                 throw new GatewayException(EventType.UPSTREAM_ERROR,
                         "Pushed authorization request refused (" + reason + ")");
-            }, pendingStore, bindingCodec, GATEWAY_ORIGIN, CONFIGURED_DEFAULT, Clock.fixed(T0, ZoneOffset.UTC));
+            }, pendingStore, bindingCodec, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE, CONFIGURED_DEFAULT, Clock.fixed(T0, ZoneOffset.UTC));
             return new LoginInitiationEndpoint(refusingFlow, new ServerSessionBinding(sessionStore, sessionCodec),
-                    GATEWAY_ORIGIN, returnTargetScopes());
+                    GATEWAY_ORIGIN, PathParameterPolicy.REFUSE, returnTargetScopes());
         }
 
         @ParameterizedTest(name = "refusal reason {0}")
@@ -365,6 +366,32 @@ class LoginInitiationEndpointTest {
             assertTrue(outcome.setCookieHeaders().isEmpty(), "no binding cookie — there is no new login transaction");
         }
 
+        /**
+         * A return URL is a path the browser will request, so a matrix parameter in it follows the
+         * gateway-wide profile: every gateway but a {@code lenient} one would answer the request
+         * {@code 400}. The spellings are literals on purpose.
+         */
+        @ParameterizedTest(name = "returnUrl \"{0}\" falls back unless the gateway admits path parameters")
+        @ValueSource(strings = {"/app;jsessionid=0A1B/page", "/app%3Bv=1/page", "/app%3bv=1/page?x=1",
+                "https://gw.example.com/app;v=1"})
+        @DisplayName("Should follow the gateway policy for a matrix parameter on the short-circuit")
+        void shouldFollowTheGatewayPolicyForAMatrixParameterOnShortCircuit(String returnUrl) {
+            String cookie = liveSessionCookie();
+            LoginInitiationEndpoint admitting = new LoginInitiationEndpoint(loginFlow,
+                    new ServerSessionBinding(sessionStore, sessionCodec), GATEWAY_ORIGIN, PathParameterPolicy.ADMIT,
+                    returnTargetScopes());
+
+            LoginInitiationOutcome refused = endpoint.initiate(returnUrl, cookie, QUOTA_KEY, T0);
+            LoginInitiationOutcome admitted = admitting.initiate(returnUrl, cookie, QUOTA_KEY, T0);
+
+            assertAll(returnUrl,
+                    () -> assertEquals(CONFIGURED_DEFAULT, refused.location(),
+                            "a gateway that answers the ';' 400 never sends the browser there"),
+                    () -> assertEquals(returnUrl, admitted.location(),
+                            "a lenient gateway serves the path, so the live session lands on it"),
+                    () -> assertEquals(0, authorizeCalls.get(), "neither answer drives a fresh flow"));
+        }
+
         @ParameterizedTest(name = "off-origin returnUrl \"{0}\" is refused on the short-circuit too")
         @ValueSource(strings = {"https://evil.example.com", "//evil.example.com", "not a uri"})
         @DisplayName("Should refuse an off-origin return URL on the short-circuit (never an open redirect)")
@@ -411,7 +438,7 @@ class LoginInitiationEndpointTest {
             ServerSessionBinding binding = new ServerSessionBinding(sessionStore, sessionCodec);
 
             assertThrows(NullPointerException.class,
-                    () -> new LoginInitiationEndpoint(loginFlow, binding, GATEWAY_ORIGIN, null));
+                    () -> new LoginInitiationEndpoint(loginFlow, binding, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE, null));
         }
     }
 }

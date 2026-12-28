@@ -804,6 +804,64 @@ class ThoroughChecksStageTest {
     }
 
     /**
+     * On a {@code lenient} gateway the pre-route check admits a {@code ;}; the re-run under the
+     * route's own configuration is then the only refusal, and {@code minimal} skips that re-run.
+     */
+    @Nested
+    @DisplayName("path parameter on a lenient gateway")
+    class PathParameterOnALenientGateway {
+
+        private static final String PATH_WITH_PARAMETER = "/api/a;x";
+
+        private final ThoroughChecksStage lenientGatewayStage = stageWith(SecurityConfiguration.lenient(), null);
+
+        @ParameterizedTest(name = "a {0} route refuses")
+        @EnumSource(value = SecurityProfile.class, names = {"STRICT", "PARANOID"})
+        @DisplayName("a route declaring strict or paranoid refuses the path parameter")
+        void tighterRouteRefuses(SecurityProfile profile) {
+            SecurityConfiguration routeConfig = profile == SecurityProfile.PARANOID
+                    ? SecurityConfiguration.paranoid()
+                    : SecurityConfiguration.strict();
+            PipelineRequest request = requestFor(PATH_WITH_PARAMETER, route(profile, routeConfig));
+
+            GatewayException thrown = assertThrows(GatewayException.class,
+                    () -> lenientGatewayStage.process(request, List.of()));
+
+            assertEquals(EventType.SECURITY_FILTER_VIOLATION, thrown.getEventType());
+        }
+
+        @Test
+        @DisplayName("a route that stays lenient admits the path parameter")
+        void lenientRouteAdmits() {
+            PipelineRequest request = requestFor(PATH_WITH_PARAMETER,
+                    route(SecurityProfile.LENIENT, SecurityConfiguration.lenient()));
+
+            assertDoesNotThrow(() -> lenientGatewayStage.process(request, List.of()));
+        }
+
+        @Test
+        @DisplayName("a lenient route that declares a limit still admits the path parameter")
+        void lenientRouteWithALimitAdmits() {
+            SecurityConfiguration lenientWithLimit = SecurityConfigurations
+                    .builderSeededFrom(SecurityConfiguration.lenient()).maxHeaderNameLength(77).build();
+            PipelineRequest request = requestFor(PATH_WITH_PARAMETER,
+                    route(SecurityProfile.LENIENT, lenientWithLimit));
+
+            assertDoesNotThrow(() -> lenientGatewayStage.process(request, List.of()),
+                    "the re-run runs, since the configuration differs, and its seed keeps the lenient flag");
+        }
+
+        @Test
+        @DisplayName("a minimal route admits the path parameter: the re-run is what minimal skips")
+        void minimalRouteAdmits() {
+            PipelineRequest request = requestFor(PATH_WITH_PARAMETER,
+                    route(SecurityProfile.MINIMAL, SecurityConfiguration.strict()));
+
+            assertDoesNotThrow(() -> lenientGatewayStage.process(request, List.of()));
+        }
+    }
+
+    /**
      * Builds a stage as {@code GatewayEdgeRoute} wires it: the gateway baseline plus the two
      * header-value carve-out policies the pre-route floor receives, the {@code Authorization} one
      * unconditional and the cookie one supplied only by an active cookie-mode BFF.

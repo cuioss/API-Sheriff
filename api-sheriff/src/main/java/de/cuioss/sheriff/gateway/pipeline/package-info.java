@@ -33,7 +33,7 @@
  *       HTTP/2 stream without {@code content-length}) is refused by the edge's upstream dispatch on its
  *       first byte, which never forwards a body for such a request on any protocol;</li>
  *   <li>{@link de.cuioss.sheriff.gateway.pipeline.CanonicalPathGuard} — D3b GW-01 single-canonical-path
- *       guard (encoded separator / matrix parameter rejection);</li>
+ *       guard (encoded separator rejection; a path parameter is decided by stage 1 under the gateway-wide profile);</li>
  *   <li>{@link de.cuioss.sheriff.gateway.pipeline.RouteSelectionStage} — stage 2: deny-by-default
  *       longest-prefix route selection;</li>
  *   <li>{@link de.cuioss.sheriff.gateway.pipeline.VerbGateStage} — stage 2b: the 405 verb gate with

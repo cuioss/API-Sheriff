@@ -29,14 +29,17 @@ import de.cuioss.sheriff.gateway.bff.reserved.ReservedPathRegistry;
 import de.cuioss.sheriff.gateway.config.load.ConfigError;
 import de.cuioss.sheriff.gateway.config.model.GatewayConfig;
 import de.cuioss.sheriff.gateway.config.model.OidcConfig;
+import de.cuioss.sheriff.gateway.config.model.SecurityDefaultsConfig;
 import de.cuioss.sheriff.gateway.config.validation.ConfigValidator;
 import de.cuioss.test.generator.Generators;
 import de.cuioss.test.generator.junit.EnableGeneratorController;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -449,9 +452,9 @@ class ReservedPathRulesTest {
 
     /**
      * The client JWKS path is registered verbatim and matched by exact equality with the canonical
-     * request path. A request that spells a non-canonical path as configured is therefore never
-     * answered by the key-set endpoint, and the canonical path it resolves to is left to the route
-     * table; the rule refuses such a path at boot instead. What a request can and cannot reach is
+     * request path. A non-canonical path is therefore not reliably answered by the key-set endpoint,
+     * and the canonical path a request for it resolves to is left to the route table; the rule refuses
+     * such a path at boot instead. What a request can and cannot reach is
      * proven on the request side, in {@code GatewayEdgeRouteBffWiringTest.NonCanonicalClientJwksPath}.
      * <p>
      * The parameterized cases run in both client-authentication modes, because the path is reserved in
@@ -475,6 +478,8 @@ class ReservedPathRulesTest {
                 List.of("/keys/%2e/client", "dot-segment"),
                 List.of("/keys//client", "must not contain '//'"),
                 List.of("/keys/client;v=1", "matrix parameter"),
+                List.of("/keys/client%3Bv=1", "matrix parameter"),
+                List.of("/keys/client%3bv=1", "matrix parameter"),
                 List.of("/keys/%63lient", "percent-encoded character"),
                 List.of("/keys/client%20set", "percent-encoded character"),
                 List.of("/keys%2Fclient", "percent-encoded '/'"),
@@ -544,9 +549,9 @@ class ReservedPathRulesTest {
                     () -> assertTrue(refusal.message().contains("canonical gateway path"),
                             () -> "the refusal must name the defect: " + refusal.message()),
                     () -> assertTrue(refusal.message().contains(
-                                    "A request that spells the path as configured would never be answered"),
-                            () -> "the consequence is stated for the configured spelling only — a matrix "
-                                    + "parameter path is reachable with its ';' percent-encoded: "
+                                    "would not reliably answer at the configured path"),
+                            () -> "the consequence must hold under every profile — on a lenient gateway a "
+                                    + "matrix parameter path is reached by every spelling of the request: "
                                     + refusal.message()),
                     () -> assertTrue(refusal.message().contains(reason),
                             () -> "the refusal must carry the reason '" + reason + "': " + refusal.message()),
@@ -1216,6 +1221,93 @@ class ReservedPathRulesTest {
             assertAll(
                     () -> assertEquals(1, errors.size(), () -> "one collision, one refusal, got: " + errors),
                     () -> assertEquals("/oidc/client_authentication/jwks_path", errors.getFirst().pointer()));
+        }
+    }
+
+    /**
+     * A matrix parameter in a path the gateway itself serves is refused under every security profile,
+     * in the literal and in both percent-encoded spellings (ADR-0089).
+     * <p>
+     * The reason differs by profile and the refusal does not: under {@code strict} no spelling of such a
+     * request passes the pre-route path check, so the endpoint would never be reached; under
+     * {@code lenient} every spelling passes and reaches it, but the path is matched by exact equality
+     * and a hop that strips path parameters would ask for another one. The {@code lenient} rows are the
+     * ones a refusal that followed the gateway-wide profile would lose. What a request reaches is proven
+     * on the request side, in {@code GatewayEdgeRouteBffWiringTest.NonCanonicalClientJwksPath}.
+     * <p>
+     * The suffixes are literals on purpose: each is one spelling the rule is about.
+     */
+    @Nested
+    @DisplayName("A matrix parameter in a reserved path is refused under every profile")
+    class MatrixParameterUnderEveryProfile {
+
+        private static final String ORIGIN = "https://gateway.example.com";
+        private static final String MATRIX_REFUSAL = "matrix parameter (';'";
+
+        /** Every key that names a reserved path, by the pointer its refusal is reported on. */
+        private static final List<String> POINTERS = List.of(
+                "/oidc/redirect_uri",
+                "/oidc/login/path",
+                "/oidc/user_info/path",
+                "/oidc/step_up/path",
+                "/oidc/logout/path",
+                "/oidc/logout/backchannel_path",
+                "/oidc/logout/post_logout_redirect_uri",
+                "/oidc/client_authentication/jwks_path");
+
+        private GatewayConfig gatewayDeclaringEveryPathWith(String profile, String suffix) {
+            OidcConfig oidc = OidcConfig.builder()
+                    .redirectUri(ORIGIN + "/bff/callback" + suffix)
+                    .login(new OidcConfig.Login("/bff/login" + suffix, null))
+                    .userInfo(new OidcConfig.UserInfo("/bff/session" + suffix, List.of(), List.of()))
+                    .stepUp(new OidcConfig.StepUp("/bff/step-up" + suffix))
+                    .logout(OidcConfig.Logout.builder()
+                            .path("/bff/logout" + suffix)
+                            .backchannelPath("/bff/backchannel" + suffix)
+                            .postLogoutRedirectUri(ORIGIN + "/bff/logged-out" + suffix)
+                            .build())
+                    .clientAuthentication(OidcConfig.ClientAuthenticationSettings.builder()
+                            .jwksPath("/bff/jwks" + suffix).build())
+                    .build();
+            return validGateway().oidc(oidc)
+                    .securityDefaults(SecurityDefaultsConfig.builder().profile(profile).build()).build();
+        }
+
+        @ParameterizedTest(name = "profile {0}, suffix {1}")
+        @CsvSource({
+                "strict,;x",
+                "strict,%3Bx",
+                "strict,%3bx",
+                "lenient,;x",
+                "lenient,%3Bx",
+                "lenient,%3bx"})
+        @DisplayName("Should refuse the ';' at the pointer of every reserved-path key, naming the matrix parameter")
+        void shouldRefuseAMatrixParameterInEveryReservedPath(String profile, String suffix) {
+            List<ConfigError> errors = validator.validate(gatewayDeclaringEveryPathWith(profile, suffix), List.of(),
+                    topologyWith());
+
+            assertAll(profile + " " + suffix, POINTERS.stream().<Executable>map(pointer -> () -> {
+                List<String> refusals = errors.stream()
+                        .filter(error -> pointer.equals(error.pointer()))
+                        .map(ConfigError::message)
+                        .filter(message -> message.contains(MATRIX_REFUSAL))
+                        .toList();
+                assertEquals(1, refusals.size(), () -> "exactly one matrix-parameter refusal at " + pointer
+                        + ", got: " + errors);
+                assertFalse(refusals.getFirst().contains("MATRIX_PARAMETER_DETECTED"),
+                        () -> "the refusal names the construct, not the library's failure type: " + refusals);
+            }));
+        }
+
+        @ParameterizedTest(name = "profile {0}")
+        @ValueSource(strings = {"strict", "lenient"})
+        @DisplayName("Should admit the same keys without the ';' (matched control)")
+        void shouldAdmitTheSameKeysWithoutAMatrixParameter(String profile) {
+            List<ConfigError> errors = validator.validate(gatewayDeclaringEveryPathWith(profile, ""), List.of(),
+                    topologyWith());
+
+            assertEquals(List.of(), errors.stream().filter(error -> POINTERS.contains(error.pointer())).toList(),
+                    "the refusals above are about the ';', not about declaring the keys");
         }
     }
 }

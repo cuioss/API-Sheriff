@@ -61,7 +61,9 @@ image::../resources/diagrams/inbound-filter-and-framing.svg[Inbound filter and f
 | A trusted internal caller legitimately needs headroom -- long tokens in headers, many query
   parameters, larger bodies -- and you have decided that traffic is trustworthy.
 | Relaxed caps (10 MiB body, 8192-character header values, no suspicious-pattern rejection). Null
-  bytes are *still* refused and path traversal is *still* blocked -- no mode permits either.
+  bytes are *still* refused and path traversal is *still* blocked -- no mode permits either. As the
+  gateway-wide profile it also admits a `;` in a request path, which the other three refuse: see
+  <<_lenient_path_parameters>> before you select it.
 
 | `minimal`
 | A specific route receives url-parameter values the validator rejects but your application requires
@@ -121,6 +123,38 @@ no warning-and-continue.
 The refusal applies at every site the key appears -- `security_defaults`, an anchor's
 `security_filter`, an endpoint's `security_filter`, and a route's `security_filter`.
 `auth.require: none` is a different key and is unrelated to this set.
+
+[[_lenient_path_parameters]]
+=== A gateway-wide `lenient` admits a `;` in the path
+
+A request path carrying a path (matrix) parameter -- `/admin;x`, or the same with the `;` written as
+`%3B` -- is refused `400` unless `security_defaults.profile` is `lenient`. A route's own
+`profile: lenient` does not admit it, because the path is judged before a route is selected, and no
+separate key does.
+
+On a `lenient` gateway the parameter is part of the path the gateway matches, and it is forwarded
+unless the selected route refuses it: a route that declares `profile: strict` or `paranoid` answers
+`404`, or `400` with `uniform_not_found: false`, and forwards nothing.
+An upstream that strips path parameters, as Servlet containers do, then serves `/admin` for
+`/admin;x`, while the gateway selected whichever route covers `/admin;x` -- typically a broader,
+public one. The request reaches the protected resource without that resource's route, and so
+without its authentication. `lenient` accepts this.
+
+* Select `lenient` gateway-wide only when an upstream needs matrix parameters or `;jsessionid=` URLs.
+* Then declare `security_filter: { profile: strict }` on every route that does not need them, the
+  broad and public ones first, and let no public route enclose a protected path.
+* A request the path check refuses for its parameter is counted as `MATRIX_PARAMETER_DETECTED` in
+  `sheriff_security_events_total`; an admitted one is not counted. A request a route's
+  `allowed_paths` refuses first is recorded as a path-allowlist refusal instead.
+
+The full statement, with the route example:
+link:../configuration/security-and-edge-hardening.adoc#_the_lenient_profile[Configuration Reference -- What `lenient` admits in a path].
+
+Two further refusals of `strict` and `paranoid` are worth knowing when a request answers `400`: a
+header value that *starts with* `javascript:` or `vbscript:` is refused, in a free-text header too;
+and `allowed_header_names` / `blocked_header_names` read `_` and `-` as one character and ignore
+letter case, so a blocked `X-User-Id` also rejects `X_User_Id`. `forward.headers_deny` folds the
+same way; `forward.headers_allow` compares the exact name, letter case aside.
 
 === An omitted `security_defaults` block means `strict`
 

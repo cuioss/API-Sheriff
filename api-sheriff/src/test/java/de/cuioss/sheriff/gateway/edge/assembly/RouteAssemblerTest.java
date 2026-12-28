@@ -45,6 +45,7 @@ import de.cuioss.sheriff.gateway.config.model.ResolvedUpstream;
 import de.cuioss.sheriff.gateway.config.model.SecurityFilterConfig;
 import de.cuioss.sheriff.gateway.config.model.SecurityHeadersConfig;
 import de.cuioss.sheriff.gateway.config.model.SecurityProfile;
+import de.cuioss.sheriff.gateway.http.PathParameterPolicy;
 import de.cuioss.sheriff.gateway.routing.LocationRewriter;
 import de.cuioss.sheriff.gateway.routing.ProtocolProcessorRegistry;
 import de.cuioss.sheriff.gateway.routing.Route;
@@ -417,7 +418,7 @@ class RouteAssemblerTest {
     @DisplayName("Should carry the pre-boot Location rewriter unchanged and add none to a route that did not opt in")
     void shouldBuildLocationRewriterOnlyForOptedInRoute() {
         ResolvedUpstream effectiveUpstream = new ResolvedUpstream("https", "a.example", 443, "/svc/v1");
-        LocationRewriter rewriter = new LocationRewriter(effectiveUpstream, "/api", false);
+        LocationRewriter rewriter = new LocationRewriter(effectiveUpstream, "/api", false, PathParameterPolicy.REFUSE);
         RouteTable table = new RouteTable(List.of(
                 ConfigFixtures.route("rewritten", "/api")
                         .locationRewriter(rewriter)

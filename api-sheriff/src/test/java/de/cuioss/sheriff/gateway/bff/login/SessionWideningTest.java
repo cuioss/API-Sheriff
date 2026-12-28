@@ -41,6 +41,7 @@ import de.cuioss.sheriff.gateway.bff.pending.PendingAuthorizationRecord.Widening
 import de.cuioss.sheriff.gateway.bff.session.SessionRecord;
 import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.events.GatewayException;
+import de.cuioss.sheriff.gateway.http.PathParameterPolicy;
 import de.cuioss.sheriff.gateway.testsupport.ClosingTokenValidators;
 import de.cuioss.sheriff.gateway.testsupport.SettableClock;
 import de.cuioss.sheriff.token.client.auth.ClientAuthentication;
@@ -145,7 +146,7 @@ class SessionWideningTest {
             seamCalls.add(new SeamCall(scopes, silent));
             return redirect;
         };
-        widening = new SessionWidening(authorization, pendingStore, bindingCodec, GATEWAY_ORIGIN, CONFIGURED_DEFAULT,
+        widening = new SessionWidening(authorization, pendingStore, bindingCodec, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE, CONFIGURED_DEFAULT,
                 CLOCK);
         live = liveSession(GRANTED);
     }
@@ -289,7 +290,7 @@ class SessionWideningTest {
         metadata.pushedAuthorizationRequestEndpoint = uriBuilder.addPathSegment("par").buildAsString();
         metadata.codeChallengeMethodsSupported = List.of(ProviderMetadata.CODE_CHALLENGE_METHOD_S256);
         return new SessionWidening((scopes, silent) -> seam.widen(metadata, scopes, silent), pendingStore,
-                bindingCodec, GATEWAY_ORIGIN, CONFIGURED_DEFAULT, CLOCK);
+                bindingCodec, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE, CONFIGURED_DEFAULT, CLOCK);
     }
 
     private static MockResponse json(int status, String body) {
@@ -542,6 +543,30 @@ class SessionWideningTest {
             assertEquals(CONFIGURED_DEFAULT, consumeBoundRecord(result).returnUrl());
         }
 
+        /**
+         * A return URL is a path the browser will request, so a matrix parameter in it follows the
+         * gateway-wide profile: every gateway but a {@code lenient} one would answer the request
+         * {@code 400}. The spellings are literals on purpose.
+         */
+        @ParameterizedTest(name = "return URL \"{0}\" falls back unless the gateway admits path parameters")
+        @ValueSource(strings = {"/app;jsessionid=0A1B/page", "/app%3Bv=1/page", "/app%3bv=1/page?x=1",
+                "https://gw.example.com/app;v=1"})
+        @DisplayName("Should fall back for a matrix parameter, and record it only where the gateway admits one")
+        void shouldFollowTheGatewayPolicyForAMatrixParameter(String returnUrl) {
+            SessionWidening admitting = new SessionWidening(authorization, pendingStore, bindingCodec, GATEWAY_ORIGIN,
+                    PathParameterPolicy.ADMIT, CONFIGURED_DEFAULT, CLOCK);
+
+            LoginRedirect refused = widening.initiate(live, returnUrl, NEEDED, NAVIGATION, null, QUOTA_KEY, T0);
+            String recordedUnderRefuse = consumeBoundRecord(refused).returnUrl();
+            LoginRedirect admitted = admitting.initiate(live, returnUrl, NEEDED, NAVIGATION, null, QUOTA_KEY, T0);
+
+            assertAll(returnUrl,
+                    () -> assertEquals(CONFIGURED_DEFAULT, recordedUnderRefuse,
+                            "a gateway that answers the ';' 400 never sends the browser there"),
+                    () -> assertEquals(returnUrl, consumeBoundRecord(admitted).returnUrl(),
+                            "a lenient gateway serves the path, so it is recorded verbatim"));
+        }
+
         @Test
         @DisplayName("Should fall back to the configured default when no return URL is supplied")
         void shouldFallBackForNull() {
@@ -605,12 +630,12 @@ class SessionWideningTest {
         @DisplayName("Should reject an absent collaborator")
         void shouldRejectNullCollaborators() {
             assertThrows(NullPointerException.class,
-                    () -> new SessionWidening(null, pendingStore, bindingCodec, GATEWAY_ORIGIN, CONFIGURED_DEFAULT,
+                    () -> new SessionWidening(null, pendingStore, bindingCodec, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE, CONFIGURED_DEFAULT,
                             CLOCK));
             assertThrows(NullPointerException.class,
-                    () -> new SessionWidening(authorization, pendingStore, bindingCodec, GATEWAY_ORIGIN, null, CLOCK));
+                    () -> new SessionWidening(authorization, pendingStore, bindingCodec, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE, null, CLOCK));
             assertThrows(NullPointerException.class,
-                    () -> new SessionWidening(authorization, pendingStore, bindingCodec, GATEWAY_ORIGIN,
+                    () -> new SessionWidening(authorization, pendingStore, bindingCodec, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE,
                             CONFIGURED_DEFAULT, null));
         }
     }
@@ -641,7 +666,7 @@ class SessionWideningTest {
             pushingPastExpiry = new SessionWidening((scopes, silent) -> {
                 clock.set(T0.plusSeconds(2));
                 return redirect;
-            }, full, bindingCodec, GATEWAY_ORIGIN, CONFIGURED_DEFAULT, clock);
+            }, full, bindingCodec, GATEWAY_ORIGIN, PathParameterPolicy.REFUSE, CONFIGURED_DEFAULT, clock);
         }
 
         @Test

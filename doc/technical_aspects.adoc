@@ -65,10 +65,12 @@ Dedicated validation pipelines:
 | Pipeline | Scope
 
 | `URLPathValidationPipeline`
-| Path traversal, directory traversal patterns, CVE exploits
+| Path traversal, directory traversal patterns, CVE exploits, and the path (matrix) parameter
+  policy
 
 | `HTTPHeaderValidationPipeline`
-| Header injection, CRLF attacks
+| Header names and header values: length, characters (CRLF and control characters), the header-name
+  allow/block lists, and the script-scheme check of a value
 
 | `URLParameterValidationPipeline`
 | Query-parameter values (request-*body*/form validation was removed from `cui-http` --
@@ -81,10 +83,19 @@ overlong-UTF-8 detection), `NormalizationStage` (Unicode), `AllowBlockListStage`
 pipeline orders them differently, and the order is deliberate:
 
 * *Path*: length -> character -> pattern (*pre-decode* -- patterns must run before
-  normalization can mask them) -> decode -> normalize -> pattern (again, post-decode).
+  normalization can mask them) -> decode -> normalize -> pattern (again, post-decode) ->
+  path-parameter policy. The last step judges the decoded path, so it sees a `;` written literally
+  and as `%3B` / `%3b` alike: it rejects the path with `MATRIX_PARAMETER_DETECTED` unless the
+  configuration admits path parameters, which of the presets only `lenient()` does.
 * *Parameter*: length -> character -> decode -> normalize -> pattern.
-* *Header*: length -> character -> normalize -> pattern -> allow/block list -- *no decoding
-  stage at all* (header values are not percent-encoded).
+* *Header value*: length -> character -> pattern. The pattern step holds one check, the
+  script-scheme check: under `strict()` and `paranoid()` a value that starts with `javascript:` or
+  `vbscript:` is rejected. There is *no decoding stage* (header values are not percent-encoded), no
+  Unicode normalization and no allow or block list.
+* *Header name*: length -> character -> allow/block list. The lists compare the folded name: ASCII
+  letters in lower case, `_` read as `-`.
+
+This is the composition of cui-http 3.4, the version the build resolves.
 
 Configuration via `SecurityConfiguration` with sensible defaults (path length 4096, parameter count 100, header count 50, body size 5 MB).
 

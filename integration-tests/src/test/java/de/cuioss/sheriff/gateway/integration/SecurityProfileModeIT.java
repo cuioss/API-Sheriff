@@ -24,6 +24,8 @@ import java.util.stream.IntStream;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Proves the inbound-filter mode set (ADR-0024) end-to-end over the public HTTPS edge — the runtime
@@ -116,6 +118,47 @@ class SecurityProfileModeIT extends BaseIntegrationTest {
                             .extract());
 
             UniformNotFoundAssertions.assertUnroutedProblem(response, "a refused parameter value on the strict route");
+        }
+    }
+
+    /**
+     * A path (matrix) parameter is decided before route selection, under the gateway-wide profile
+     * alone (ADR-0024). The mounted configuration declares {@code security_defaults.profile: strict},
+     * so every spelling of the {@code ;} is refused with the pre-route {@code 400}, whatever route the
+     * path would have selected — the {@code minimal} route included, whose profile is not yet known
+     * when the path is judged. The spellings are literals on purpose, sent with URL encoding disabled
+     * so the native image sees exactly these bytes.
+     */
+    @Nested
+    @DisplayName("a path parameter is refused under the gateway-wide strict profile, whatever the route")
+    class PathParameterUnderStrict {
+
+        @ParameterizedTest(name = "GET {0} is refused 400")
+        @ValueSource(strings = {
+                "/proxy%3Bx/get",
+                "/proxy%3bx/get",
+                "/proxy;x/get",
+                "/proxy/get%3Bv=1",
+                "/proxy/minimal-mode%3Bx/echo",
+                "/proxy/minimal-mode/echo;v=1"})
+        @DisplayName("the percent-encoded and the literal ';' in a path are refused before route selection")
+        void pathParameterIsRefusedBeforeRouteSelection(String path) {
+            given()
+                    .urlEncodingEnabled(false)
+                    .when()
+                    .get(path)
+                    .then()
+                    .statusCode(400);
+        }
+
+        @Test
+        @DisplayName("the same route answers the path without the ';' (matched control)")
+        void plainPathIsForwarded() {
+            given()
+                    .when()
+                    .get("/proxy/get")
+                    .then()
+                    .statusCode(200);
         }
     }
 

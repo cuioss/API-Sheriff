@@ -20,8 +20,8 @@ import static de.cuioss.sheriff.gateway.config.validation.rule.RuleSupport.*;
 import java.util.List;
 import java.util.Optional;
 
-
 import de.cuioss.sheriff.gateway.bff.reserved.ReservedPathRegistry;
+import de.cuioss.sheriff.gateway.config.RouteTableBuilder;
 import de.cuioss.sheriff.gateway.config.load.ConfigError;
 import de.cuioss.sheriff.gateway.config.model.CatalogConfig;
 import de.cuioss.sheriff.gateway.config.model.EndpointConfig;
@@ -29,6 +29,7 @@ import de.cuioss.sheriff.gateway.config.model.GatewayConfig;
 import de.cuioss.sheriff.gateway.config.model.PortalConfig;
 import de.cuioss.sheriff.gateway.config.model.RouteConfig;
 import de.cuioss.sheriff.gateway.http.LocationPathReview;
+import de.cuioss.sheriff.gateway.http.PathParameterPolicy;
 import lombok.experimental.UtilityClass;
 
 /**
@@ -41,8 +42,10 @@ import lombok.experimental.UtilityClass;
  *   <li><strong>Canonical {@code portal.path}</strong> ({@link #validatePortalPathCanonical}). The
  *       portal matches the canonical request path by exact string equality, so a path that is not
  *       itself canonical — a doubled {@code /}, a dot segment, a {@code ?} or {@code #}, a
- *       percent-encoded separator, or anything the {@code cui-http} URL path review refuses — could
- *       never equal a request path and would silently never answer.</li>
+ *       percent-encoded character, a matrix parameter ({@code ;}), or anything the {@code cui-http}
+ *       URL path review refuses — would not answer at the URL an operator publishes for it. The
+ *       {@code ;} is refused under every security profile: a hop that strips path parameters would
+ *       see another path than the one the portal is matched on.</li>
  *   <li><strong>No reserved OIDC path</strong> ({@link #validatePortalPathNotReserved}). The portal
  *       matches on any host, so its path is compared host-independently against
  *       {@link ReservedPathRegistry#reservedPaths(de.cuioss.sheriff.gateway.config.model.OidcConfig)}
@@ -55,7 +58,10 @@ import lombok.experimental.UtilityClass;
  *       Every enabled endpoint's entry must stay on the gateway's own origin: a single leading
  *       {@code /}, no scheme, no authority, no backslash, no percent-encoded separator, and a path
  *       the {@link LocationPathReview} admits. Anything else would turn the portal into an open
- *       redirect.</li>
+ *       redirect. An entry is a path a client will request, so a matrix parameter ({@code ;}) in it
+ *       follows the gateway-wide security profile: admitted where {@code security_defaults.profile}
+ *       is {@code lenient}, refused otherwise, because the gateway would answer the link
+ *       {@code 400}.</li>
  * </ol>
  * Disabled endpoints have already been dropped by the enablement filter; rules 3 and 4 additionally
  * skip any endpoint whose {@code enabled} flag is {@code false}, so a disabled endpoint is never
@@ -154,16 +160,21 @@ public class PortalRules {
      * gateway's own origin. The endpoint's id is echoed through {@link RuleSupport#renderForMessage}
      * (CWE-117).
      *
+     * @param gateway          the bound gateway document, whose gateway-wide security profile decides
+     *                         whether an entry may carry a matrix parameter
      * @param enabledEndpoints the endpoints filtered to those enabled
      * @param errors           the shared error accumulator
      */
-    public static void validateCatalogEntries(List<EndpointConfig> enabledEndpoints, List<ConfigError> errors) {
+    public static void validateCatalogEntries(GatewayConfig gateway, List<EndpointConfig> enabledEndpoints,
+            List<ConfigError> errors) {
+        PathParameterPolicy pathParameters = RouteTableBuilder.pathParameterPolicy(gateway);
         for (EndpointConfig endpoint : enabledEndpoints) {
             CatalogConfig catalog = endpoint.catalog();
             if (endpoint.enabled() && catalog != null) {
-                entryRefusal(catalog.entry()).ifPresent(reason -> errors.add(new ConfigError(
+                entryRefusal(catalog.entry(), pathParameters).ifPresent(reason -> errors.add(new ConfigError(
                         endpointFile(endpoint), CATALOG_ENTRY_POINTER,
-                        "catalog.entry of endpoint '%s' points outside the gateway's own origin: %s"
+                        ("catalog.entry of endpoint '%s' points outside the gateway's own origin, or to a path "
+                                + "this gateway does not answer: %s")
                                 .formatted(renderForMessage(endpoint.id()), reason))));
             }
         }
@@ -172,13 +183,27 @@ public class PortalRules {
     /**
      * The canonical-path review of a gateway-owned path that is matched by exact string equality with
      * the canonical request path: a single leading {@code /}, no {@code //}, no {@code ?} or
-     * {@code #}, and a path the {@link LocationPathReview} admits (no dot segment, no percent-encoded
-     * separator, nothing the {@code cui-http} URL path review refuses).
+     * {@code #}, a path the {@link LocationPathReview} admits (no dot segment, no percent-encoded
+     * separator, nothing the {@code cui-http} URL path review refuses), no matrix parameter and no
+     * percent-encoded character.
      * <p>
-     * {@link #validatePortalPathCanonical} applies it to {@code portal.path}; the configuration
-     * validator applies it to the client JWKS path and adds two refusals of its own there. It judges
-     * a path and canonicalizes nothing.
-     * The returned reason is fixed text and never echoes the reviewed value.
+     * It is the one review of every path the gateway itself serves: {@link #validatePortalPathCanonical}
+     * applies it to {@code portal.path} and {@link ReservedPathRules} to every reserved OIDC path, so
+     * the two cannot hold different lists. Two of its refusals are specific to a served path:
+     * <ul>
+     *   <li><strong>A matrix parameter</strong> ({@code ;}, literal or as {@code %3B}), under every
+     *       security profile — the shared review is run under {@link PathParameterPolicy#REFUSE}. A
+     *       {@code strict} gateway answers a request carrying one {@code 400}, so the path would
+     *       never be reached; a {@code lenient} gateway admits the request, but a hop in front of the
+     *       gateway that strips path parameters would then send another path than the one matched
+     *       here.</li>
+     *   <li><strong>A {@code %}.</strong> The request path is percent-decoded before it is matched, so
+     *       an encoded character in the configured path never equals the decoded one the request
+     *       yields; and a request path carrying a second encoding layer is refused, so no request
+     *       yields the configured string either.</li>
+     * </ul>
+     * It judges a path and canonicalizes nothing. The returned reason is fixed text and never echoes
+     * the reviewed value.
      *
      * @param path the configured path to review, never {@code null}
      * @return the refusal reason, or {@link Optional#empty()} when the path is canonical
@@ -193,10 +218,17 @@ public class PortalRules {
         if (path.indexOf('?') >= 0 || path.indexOf('#') >= 0) {
             return Optional.of("it must not carry a query or a fragment");
         }
-        return LocationPathReview.refusalReason(path);
+        Optional<String> shared = LocationPathReview.refusalReason(path, PathParameterPolicy.REFUSE);
+        if (shared.isPresent()) {
+            return shared;
+        }
+        if (path.indexOf('%') >= 0) {
+            return Optional.of("a percent-encoded character is decoded before the request path is matched");
+        }
+        return Optional.empty();
     }
 
-    private static Optional<String> entryRefusal(String entry) {
+    private static Optional<String> entryRefusal(String entry, PathParameterPolicy pathParameters) {
         if (!entry.startsWith(SLASH) || entry.startsWith(DOUBLE_SLASH)) {
             return Optional.of("it must be an absolute path starting with a single '/' and carry no scheme or "
                     + "authority");
@@ -207,6 +239,6 @@ public class PortalRules {
         if (LocationPathReview.carriesEncodedSeparator(entry)) {
             return Optional.of("a percent-encoded '/' or '\\' is decoded by intermediaries");
         }
-        return LocationPathReview.refusalReason(LocationPathReview.pathPortion(entry));
+        return LocationPathReview.refusalReason(LocationPathReview.pathPortion(entry), pathParameters);
     }
 }

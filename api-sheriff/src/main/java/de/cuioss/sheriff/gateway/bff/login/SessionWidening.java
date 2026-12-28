@@ -30,6 +30,7 @@ import de.cuioss.sheriff.gateway.bff.pending.PendingAuthorizationRecord;
 import de.cuioss.sheriff.gateway.bff.pending.PendingAuthorizationRecord.Widening;
 import de.cuioss.sheriff.gateway.bff.pending.PendingAuthorizationStore;
 import de.cuioss.sheriff.gateway.bff.session.SessionRecord;
+import de.cuioss.sheriff.gateway.http.PathParameterPolicy;
 import de.cuioss.sheriff.token.client.flow.AuthorizationCodeFlow;
 import de.cuioss.tools.logging.CuiLogger;
 import org.jspecify.annotations.Nullable;
@@ -106,6 +107,7 @@ public final class SessionWidening {
     private final PendingAuthorizationStore pendingStore;
     private final BindingCookieCodec bindingCookieCodec;
     private final String gatewayOrigin;
+    private final PathParameterPolicy pathParameters;
     private final String defaultReturnUrl;
     private final Clock clock;
 
@@ -117,17 +119,21 @@ public final class SessionWidening {
      * @param pendingStore       the single-use pending-authorization store
      * @param bindingCookieCodec the browser-binding cookie codec
      * @param gatewayOrigin      the gateway's own origin used to same-origin-validate the return URL
+     * @param pathParameters     whether the gateway-wide security profile admits a matrix parameter
+     *                           ({@code ;}) in a request path, and so in a return URL
      * @param defaultReturnUrl   the resolved {@code oidc.login.default_return_url} ({@code /} when
      *                           unset): the landing when no valid same-origin return URL is supplied
      * @param clock              the clock read once the authorization push returned, for the instant
      *                           the pending store purges expired records at
      */
     public SessionWidening(AuthorizationWidening authorization, PendingAuthorizationStore pendingStore,
-            BindingCookieCodec bindingCookieCodec, String gatewayOrigin, String defaultReturnUrl, Clock clock) {
+            BindingCookieCodec bindingCookieCodec, String gatewayOrigin, PathParameterPolicy pathParameters,
+            String defaultReturnUrl, Clock clock) {
         this.authorization = Objects.requireNonNull(authorization, "authorization");
         this.pendingStore = Objects.requireNonNull(pendingStore, "pendingStore");
         this.bindingCookieCodec = Objects.requireNonNull(bindingCookieCodec, "bindingCookieCodec");
         this.gatewayOrigin = Objects.requireNonNull(gatewayOrigin, "gatewayOrigin");
+        this.pathParameters = Objects.requireNonNull(pathParameters, "pathParameters");
         this.defaultReturnUrl = Objects.requireNonNull(defaultReturnUrl, "defaultReturnUrl");
         this.clock = Objects.requireNonNull(clock, "clock");
     }
@@ -169,7 +175,7 @@ public final class SessionWidening {
         Objects.requireNonNull(now, "now");
         Set<String> requested = new TreeSet<>(live.grantedScopes());
         requested.addAll(neededScopes);
-        String validatedReturnUrl = returnUrl != null && PendingAuthorizationRecord.sameOrigin(returnUrl, gatewayOrigin)
+        String validatedReturnUrl = returnUrl != null && PendingAuthorizationRecord.sameOrigin(returnUrl, gatewayOrigin, pathParameters)
                 ? returnUrl : defaultReturnUrl;
         // A scope widening demands no authentication, so it carries no step-up demand.
         Widening widening = new Widening(live.sub(), Widening.Attempt.SILENT, landing, Widening.Purpose.SCOPE, null);

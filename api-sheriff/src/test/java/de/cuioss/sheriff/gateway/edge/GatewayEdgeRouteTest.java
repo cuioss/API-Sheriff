@@ -1046,7 +1046,7 @@ class GatewayEdgeRouteTest {
         @DisplayName("fails when the cui-http SecurityConfiguration record grows a component the copy does not know")
         void tripwiresOnSecurityConfigurationComponentDrift() {
             // Arrange — the number of components SecurityConfigurations.builderSeededFrom copies
-            int copiedByBuilderSeededFrom = 29;
+            int copiedByBuilderSeededFrom = 30;
 
             // Act
             int declaredComponents = SecurityConfiguration.class.getRecordComponents().length;

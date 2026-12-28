@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 
 import de.cuioss.sheriff.gateway.config.model.ResolvedUpstream;
+import de.cuioss.sheriff.gateway.http.PathParameterPolicy;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -36,7 +37,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 class LocationRewriterTest {
 
     private static final ResolvedUpstream UPSTREAM = new ResolvedUpstream("https", "backend", 8443, "/svc/v1");
-    private static final LocationRewriter REWRITER = new LocationRewriter(UPSTREAM, "/api", false);
+    private static final LocationRewriter REWRITER = new LocationRewriter(UPSTREAM, "/api", false, PathParameterPolicy.REFUSE);
     /** Plain HTTP on a non-default port with an empty base path. */
     private static final ResolvedUpstream BACKEND_UPSTREAM = new ResolvedUpstream("http", "backend", 8080, "");
 
@@ -66,7 +67,7 @@ class LocationRewriterTest {
         @DisplayName("ignores trailing slashes on the base path and the match key")
         void ignoresTrailingSlashesOnBaseAndMatchKey() {
             var rewriter = new LocationRewriter(new ResolvedUpstream("https", "backend", 8443, "/svc/v1/"), "/api/",
-                    false);
+                    false, PathParameterPolicy.REFUSE);
 
             assertEquals("/api/x", rewriter.rewrite("https://backend:8443/svc/v1/x"));
             assertEquals("/api", rewriter.rewrite("/svc/v1"));
@@ -84,7 +85,7 @@ class LocationRewriterTest {
     @DisplayName("exact-route match key")
     class ExactMatchKey {
 
-        private final LocationRewriter rewriter = new LocationRewriter(UPSTREAM, "/login", true);
+        private final LocationRewriter rewriter = new LocationRewriter(UPSTREAM, "/login", true, PathParameterPolicy.REFUSE);
 
         @Test
         @DisplayName("maps a Location at the base path onto the exact match key")
@@ -115,7 +116,7 @@ class LocationRewriterTest {
         @Test
         @DisplayName("a prefix route with the same match key still maps the whole subtree")
         void prefixRouteWithTheSameMatchKeyStillMapsBelowIt() {
-            var prefixRewriter = new LocationRewriter(UPSTREAM, "/login", false);
+            var prefixRewriter = new LocationRewriter(UPSTREAM, "/login", false, PathParameterPolicy.REFUSE);
 
             assertEquals("/login/child", prefixRewriter.rewrite("/svc/v1/child"),
                     "the refusal above must be driven by the matcher's exactness, not by the match-key"
@@ -125,7 +126,7 @@ class LocationRewriterTest {
         @Test
         @DisplayName("honours a trailing slash on the exact match key")
         void honoursTrailingSlashOnExactMatchKey() {
-            var slashRewriter = new LocationRewriter(UPSTREAM, "/login/", true);
+            var slashRewriter = new LocationRewriter(UPSTREAM, "/login/", true, PathParameterPolicy.REFUSE);
 
             assertEquals("/svc/v1", slashRewriter.rewrite("/svc/v1"),
                     "an exact matcher treats a trailing slash as significant, so the mapping '/login'"
@@ -135,11 +136,70 @@ class LocationRewriterTest {
         @Test
         @DisplayName("maps onto a root exact match key")
         void mapsOntoRootExactMatchKey() {
-            var rootRewriter = new LocationRewriter(BACKEND_UPSTREAM, "/", true);
+            var rootRewriter = new LocationRewriter(BACKEND_UPSTREAM, "/", true, PathParameterPolicy.REFUSE);
 
             assertEquals("/", rootRewriter.rewrite("http://backend:8080/"));
             assertEquals("http://backend:8080/login", rootRewriter.rewrite("http://backend:8080/login"),
                     "the exact match key '/' only routes '/', so a deeper path must be relayed unchanged");
+        }
+    }
+
+    /**
+     * A matrix parameter in the path of an upstream {@code Location} — a servlet container's
+     * {@code ;jsessionid=} above all — follows the gateway-wide profile. A gateway that admits a
+     * {@code ;} on a request maps the value; every other gateway relays it unchanged, because the
+     * mapping would name a gateway URL it answers {@code 400}. The spellings are literals on purpose.
+     */
+    @Nested
+    @DisplayName("matrix parameters")
+    class MatrixParameters {
+
+        private final LocationRewriter admitting = new LocationRewriter(UPSTREAM, "/api", false,
+                PathParameterPolicy.ADMIT);
+
+        @ParameterizedTest
+        @ValueSource(strings = {
+                "/svc/v1/login;jsessionid=0A1B2C",
+                "https://backend:8443/svc/v1/login;jsessionid=0A1B2C",
+                "/svc/v1/login%3Bjsessionid=0A1B2C",
+                "/svc/v1/login%3bjsessionid=0A1B2C",
+                "/svc/v1;v=2/login?next=/x"})
+        @DisplayName("relays a path carrying a matrix parameter unchanged where the gateway refuses one")
+        void relaysMatrixParameterPathsUnchangedUnderRefuse(String location) {
+            assertEquals(location, REWRITER.rewrite(location),
+                    "the mapping would name a gateway URL the pre-route path check answers 400");
+        }
+
+        @ParameterizedTest
+        @CsvSource({
+                "/svc/v1/login;jsessionid=0A1B2C,/api/login;jsessionid=0A1B2C",
+                "https://backend:8443/svc/v1/login;jsessionid=0A1B2C,/api/login;jsessionid=0A1B2C",
+                "/svc/v1/login%3Bjsessionid=0A1B2C,/api/login%3Bjsessionid=0A1B2C",
+                "/svc/v1/login%3bjsessionid=0A1B2C?next=/x,/api/login%3bjsessionid=0A1B2C?next=/x"})
+        @DisplayName("maps a path carrying a matrix parameter where the gateway admits one, parameter kept verbatim")
+        void mapsMatrixParameterPathsUnderAdmit(String location, String expected) {
+            // Mapped on purpose: a lenient gateway answers the request the browser then sends (ADR-0024).
+            assertEquals(expected, admitting.rewrite(location));
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {
+                "/svc/v1;v=2/login",
+                "/svc/v1/..;/admin",
+                "/svc/v1/a;x/../login",
+                "/svc/v1/.;x/login",
+                "/svc/v1/a/..%3Bx/login",
+                "/svc/v1/a;x%2fb"})
+        @DisplayName("admitting the ';' relaxes nothing else: confinement and every other refusal stand")
+        void keepsEveryOtherRefusalUnderAdmit(String location) {
+            assertEquals(location, admitting.rewrite(location),
+                    "'/svc/v1;v=2' is not the base path, and a dot segment or encoded separator is refused as ever");
+        }
+
+        @Test
+        @DisplayName("rejects a missing policy")
+        void rejectsANullPolicy() {
+            assertThrows(NullPointerException.class, () -> new LocationRewriter(UPSTREAM, "/api", false, null));
         }
     }
 
@@ -212,7 +272,7 @@ class LocationRewriterTest {
          * separator lands at the front of a gateway-relative value.
          */
         private final LocationRewriter rootRewriter =
-                new LocationRewriter(BACKEND_UPSTREAM, "/", false);
+                new LocationRewriter(BACKEND_UPSTREAM, "/", false, PathParameterPolicy.REFUSE);
 
         /**
          * The origin-change arm, and the one the mapping would <em>manufacture</em>: each value below is
@@ -394,7 +454,7 @@ class LocationRewriterTest {
     class EmptyBasePath {
 
         private final LocationRewriter rewriter =
-                new LocationRewriter(BACKEND_UPSTREAM, "/app/", false);
+                new LocationRewriter(BACKEND_UPSTREAM, "/app/", false, PathParameterPolicy.REFUSE);
 
         @ParameterizedTest(name = "{0} -> {1}")
         @CsvSource({
@@ -429,7 +489,7 @@ class LocationRewriterTest {
         @Test
         @DisplayName("never emits a scheme-relative mapping")
         void neverEmitsSchemeRelativeMapping() {
-            var rootRewriter = new LocationRewriter(BACKEND_UPSTREAM, "/", false);
+            var rootRewriter = new LocationRewriter(BACKEND_UPSTREAM, "/", false, PathParameterPolicy.REFUSE);
             String location = "http://backend:8080//evil.example/steal";
 
             assertEquals(location, rootRewriter.rewrite(location),
@@ -508,7 +568,7 @@ class LocationRewriterTest {
         @DisplayName("resolves an omitted https port to 443")
         void resolvesHttpsDefaultPort(String location) {
             var rewriter = new LocationRewriter(new ResolvedUpstream("https", "backend", 443, "/svc/v1"), "/api",
-                    false);
+                    false, PathParameterPolicy.REFUSE);
 
             assertEquals("/api/x", rewriter.rewrite(location));
         }
@@ -518,7 +578,7 @@ class LocationRewriterTest {
         @DisplayName("resolves an omitted http port to 80")
         void resolvesHttpDefaultPort(String location) {
             var rewriter = new LocationRewriter(new ResolvedUpstream("http", "backend", 80, "/svc/v1"), "/api",
-                    false);
+                    false, PathParameterPolicy.REFUSE);
 
             assertEquals("/api/x", rewriter.rewrite(location));
         }
@@ -527,7 +587,7 @@ class LocationRewriterTest {
         @DisplayName("does not treat a default port as equal to a non-default upstream port")
         void defaultPortDoesNotMatchNonDefaultUpstreamPort() {
             var rewriter = new LocationRewriter(new ResolvedUpstream("https", "backend", 8443, "/svc/v1"), "/api",
-                    false);
+                    false, PathParameterPolicy.REFUSE);
             String location = "https://backend/svc/v1/x";
 
             assertEquals(location, rewriter.rewrite(location));
@@ -541,8 +601,8 @@ class LocationRewriterTest {
         @Test
         @DisplayName("rejects null arguments")
         void rejectsNullArguments() {
-            assertThrows(NullPointerException.class, () -> new LocationRewriter(null, "/api", false));
-            assertThrows(NullPointerException.class, () -> new LocationRewriter(UPSTREAM, null, false));
+            assertThrows(NullPointerException.class, () -> new LocationRewriter(null, "/api", false, PathParameterPolicy.REFUSE));
+            assertThrows(NullPointerException.class, () -> new LocationRewriter(UPSTREAM, null, false, PathParameterPolicy.REFUSE));
             assertThrows(NullPointerException.class, () -> REWRITER.rewrite(null));
         }
     }

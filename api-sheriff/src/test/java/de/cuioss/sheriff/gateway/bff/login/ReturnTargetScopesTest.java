@@ -33,6 +33,7 @@ import de.cuioss.sheriff.gateway.config.model.MatchConfig;
 import de.cuioss.sheriff.gateway.config.model.Require;
 import de.cuioss.sheriff.gateway.config.model.ResolvedUpstream;
 import de.cuioss.sheriff.gateway.config.model.SecurityProfile;
+import de.cuioss.sheriff.gateway.http.PathParameterPolicy;
 import de.cuioss.sheriff.gateway.pipeline.BasicChecksStage;
 import de.cuioss.sheriff.gateway.pipeline.CanonicalPathGuard;
 import de.cuioss.sheriff.gateway.pipeline.PipelineRequest;
@@ -82,7 +83,7 @@ class ReturnTargetScopesTest {
             route("tenant-fallback", MatchConfig.builder().pathPrefix("/tenant").build(), Require.SESSION,
                     APP_SCOPES));
 
-    private final ReturnTargetScopes resolver = new ReturnTargetScopes(new RouteTable(ROUTES), ORIGIN, OIDC_SCOPES);
+    private final ReturnTargetScopes resolver = new ReturnTargetScopes(new RouteTable(ROUTES), ORIGIN, PathParameterPolicy.REFUSE, OIDC_SCOPES);
 
     /**
      * The route the edge's inbound pipeline selects for a {@code GET} navigation to {@code returnUrl}:
@@ -162,7 +163,7 @@ class ReturnTargetScopesTest {
         @DisplayName("Should fold interior empty segments the way stage-1 normalization does before matching")
         void shouldFoldInteriorEmptySegments(String returnUrl) {
             assertAll(
-                    () -> assertTrue(PendingAuthorizationRecord.sameOrigin(returnUrl, ORIGIN),
+                    () -> assertTrue(PendingAuthorizationRecord.sameOrigin(returnUrl, ORIGIN, PathParameterPolicy.REFUSE),
                             "the same-origin check admits an interior empty segment"),
                     () -> assertEquals(REPORTS_SCOPES, resolver.resolve(returnUrl),
                             "the folded path selects the longer /app/reports prefix, not /app"));
@@ -277,10 +278,44 @@ class ReturnTargetScopesTest {
         @DisplayName("Should fall back for an encoded separator or a dot segment, refused by the same-origin check alone")
         void shouldFallBackForPathTheSameOriginCheckRefuses(String returnUrl) {
             assertAll(
-                    () -> assertFalse(PendingAuthorizationRecord.sameOrigin(returnUrl, ORIGIN),
+                    () -> assertFalse(PendingAuthorizationRecord.sameOrigin(returnUrl, ORIGIN, PathParameterPolicy.REFUSE),
                             "the shared Location review behind sameOrigin refuses the path"),
                     () -> assertEquals(OIDC_SCOPES, resolver.resolve(returnUrl),
                             "a refused target selects no route"));
+        }
+
+        /**
+         * On a gateway whose profile admits a path parameter, the target is matched as the gateway
+         * matches the request: the decoded path, parameter included, as written. A {@code ;} in the
+         * segment that names a prefix therefore takes the target out of that prefix, exactly as
+         * route selection takes the request out of it. The spellings are literals on purpose.
+         */
+        @Test
+        @DisplayName("Should match a matrix-parameter target as written where the gateway admits one")
+        void shouldMatchAMatrixParameterTargetAsWritten() {
+            ReturnTargetScopes admitting = new ReturnTargetScopes(new RouteTable(ROUTES), ORIGIN,
+                    PathParameterPolicy.ADMIT, OIDC_SCOPES);
+
+            assertAll(
+                    () -> assertEquals(APP_SCOPES, admitting.resolve("/app/orders;v=1"),
+                            "the parameter sits below the /app prefix"),
+                    () -> assertEquals(APP_SCOPES, admitting.resolve("/app/orders%3Bv=1"),
+                            "the percent-encoded spelling is the same target"),
+                    () -> assertEquals(APP_SCOPES, admitting.resolve("/app/reports;v=1/monthly"),
+                            "'reports;v=1' is not the segment 'reports', so the longer prefix does not match"),
+                    () -> assertEquals(OIDC_SCOPES, admitting.resolve("/app;v=1/orders"),
+                            "'app;v=1' is not the segment 'app', so no route matches"));
+        }
+
+        @ParameterizedTest(name = "\"{0}\" resolves to oidc.scopes")
+        @ValueSource(strings = {"/app/orders;v=1", "/app/orders%3Bv=1", "/app/orders%3bv=1",
+                ORIGIN + "/app/orders%3Bv=1"})
+        @DisplayName("Should fall back for either spelling of a matrix parameter where the gateway refuses one")
+        void shouldFallBackForEitherSpellingOfAMatrixParameter(String returnUrl) {
+            assertAll(
+                    () -> assertFalse(PendingAuthorizationRecord.sameOrigin(returnUrl, ORIGIN,
+                            PathParameterPolicy.REFUSE), "the shared Location review refuses both spellings"),
+                    () -> assertEquals(OIDC_SCOPES, resolver.resolve(returnUrl), "a refused target selects no route"));
         }
 
         @Test
@@ -298,7 +333,7 @@ class ReturnTargetScopesTest {
         @Test
         @DisplayName("Should resolve everything to oidc.scopes over an empty route table")
         void shouldFallBackOverEmptyTable() {
-            ReturnTargetScopes empty = new ReturnTargetScopes(new RouteTable(List.of()), ORIGIN, OIDC_SCOPES);
+            ReturnTargetScopes empty = new ReturnTargetScopes(new RouteTable(List.of()), ORIGIN, PathParameterPolicy.REFUSE, OIDC_SCOPES);
 
             assertEquals(OIDC_SCOPES, empty.resolve("/app/orders"));
         }
@@ -307,9 +342,9 @@ class ReturnTargetScopesTest {
         @DisplayName("Should reject absent constructor arguments")
         void shouldRejectNulls() {
             RouteTable table = new RouteTable(List.of());
-            assertThrows(NullPointerException.class, () -> new ReturnTargetScopes(null, ORIGIN, OIDC_SCOPES));
-            assertThrows(NullPointerException.class, () -> new ReturnTargetScopes(table, null, OIDC_SCOPES));
-            assertThrows(NullPointerException.class, () -> new ReturnTargetScopes(table, ORIGIN, null));
+            assertThrows(NullPointerException.class, () -> new ReturnTargetScopes(null, ORIGIN, PathParameterPolicy.REFUSE, OIDC_SCOPES));
+            assertThrows(NullPointerException.class, () -> new ReturnTargetScopes(table, null, PathParameterPolicy.REFUSE, OIDC_SCOPES));
+            assertThrows(NullPointerException.class, () -> new ReturnTargetScopes(table, ORIGIN, PathParameterPolicy.REFUSE, null));
         }
     }
 }

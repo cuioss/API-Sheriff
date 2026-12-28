@@ -39,6 +39,7 @@ import de.cuioss.sheriff.gateway.config.model.RedirectConfig;
 import de.cuioss.sheriff.gateway.config.model.Require;
 import de.cuioss.sheriff.gateway.config.model.ResolvedTopology;
 import de.cuioss.sheriff.gateway.config.model.RouteConfig;
+import de.cuioss.sheriff.gateway.config.model.SecurityDefaultsConfig;
 import de.cuioss.sheriff.gateway.config.validation.ConfigValidator;
 import de.cuioss.test.generator.Generators;
 import de.cuioss.test.generator.junit.EnableGeneratorController;
@@ -47,6 +48,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -80,6 +82,12 @@ class PortalRulesTest {
 
     private static GatewayConfig gateway(@Nullable PortalConfig portal, @Nullable OidcConfig oidc) {
         return GatewayConfig.builder().version(1).portal(portal).oidc(oidc).build();
+    }
+
+    /** A gateway declaring the portal under the given gateway-wide {@code security_defaults.profile}. */
+    private static GatewayConfig gatewayUnder(String profile, @Nullable PortalConfig portal) {
+        return GatewayConfig.builder().version(1).portal(portal)
+                .securityDefaults(SecurityDefaultsConfig.builder().profile(profile).build()).build();
     }
 
     private static RouteConfig exactRedirectRoute(String path) {
@@ -142,6 +150,49 @@ class PortalRulesTest {
         @Test
         void noPortalBlockReportsNothing() {
             assertEquals(List.of(), portalErrors(gateway(null, null), List.of()));
+        }
+
+        /**
+         * {@code portal.path} is a path the gateway itself serves, matched by exact equality, so a
+         * matrix parameter is refused under every profile: a {@code strict} gateway never receives
+         * such a request, and in front of a {@code lenient} one a hop that strips path parameters
+         * would ask for another path. The spellings are literals on purpose.
+         */
+        @ParameterizedTest(name = "profile {0} refuses {1}")
+        @CsvSource({
+                "strict,/portal;v=1",
+                "strict,/portal%3Bv=1",
+                "strict,/portal%3bv=1",
+                "lenient,/portal;v=1",
+                "lenient,/portal%3Bv=1",
+                "lenient,/portal%3bv=1"})
+        @DisplayName("Should refuse a matrix parameter under every profile, naming it")
+        void refusesAMatrixParameterUnderEveryProfile(String profile, String path) {
+            List<ConfigError> errors = portalErrors(gatewayUnder(profile, portal(path)), List.of());
+
+            assertRefused(errors, PortalRules.PORTAL_PATH_POINTER, "matrix parameter (';'");
+            assertTrue(errors.stream().noneMatch(error -> error.message().contains("MATRIX_PARAMETER_DETECTED")),
+                    () -> "the refusal names the construct, not the library's failure type: " + errors);
+        }
+
+        @ParameterizedTest(name = "profile {0} refuses {1}")
+        @CsvSource({
+                "strict,/p%6frtal",
+                "strict,/portal%20page",
+                "lenient,/p%6frtal",
+                "lenient,/portal%20page"})
+        @DisplayName("Should refuse a percent-encoded character, as the reserved paths do")
+        void refusesAPercentEncodedCharacter(String profile, String path) {
+            List<ConfigError> errors = portalErrors(gatewayUnder(profile, portal(path)), List.of());
+
+            assertRefused(errors, PortalRules.PORTAL_PATH_POINTER, "percent-encoded character");
+        }
+
+        @ParameterizedTest(name = "profile {0}")
+        @ValueSource(strings = {"strict", "lenient"})
+        @DisplayName("Should accept a canonical path under either profile (matched control)")
+        void acceptsACanonicalPathUnderEitherProfile(String profile) {
+            assertEquals(List.of(), portalErrors(gatewayUnder(profile, portal("/portal")), List.of()));
         }
     }
 
@@ -335,6 +386,54 @@ class PortalRulesTest {
             EndpointConfig endpoint = endpoint(true, catalog(entry), prefixRedirectRoute("/apps"));
 
             assertEquals(List.of(), portalErrors(gateway(null, null), List.of(endpoint)));
+        }
+
+        /**
+         * An entry is a path a client will request, so a matrix parameter in it follows the
+         * gateway-wide profile: a {@code strict} gateway would answer the link {@code 400}, a
+         * {@code lenient} one serves it. The spellings are literals on purpose.
+         */
+        @ParameterizedTest(name = "refuses {0}")
+        @ValueSource(strings = {"/apps/orders;v=1", "/apps/orders%3Bv=1", "/apps/orders%3bv=1",
+                "/apps;jsessionid=0A/orders?tab=open"})
+        @DisplayName("Should refuse a matrix parameter in the path on a strict gateway, naming it")
+        void refusesAMatrixParameterOnAStrictGateway(String entry) {
+            EndpointConfig endpoint = endpoint(true, catalog(entry), prefixRedirectRoute("/apps"));
+
+            List<ConfigError> errors = portalErrors(gatewayUnder("strict", null), List.of(endpoint));
+
+            assertRefused(errors, PortalRules.CATALOG_ENTRY_POINTER, "matrix parameter (';'");
+        }
+
+        @ParameterizedTest(name = "accepts {0}")
+        @ValueSource(strings = {"/apps/orders;v=1", "/apps/orders%3Bv=1", "/apps/orders%3bv=1",
+                "/apps;jsessionid=0A/orders?tab=open"})
+        @DisplayName("Should accept a matrix parameter in the path on a lenient gateway")
+        void acceptsAMatrixParameterOnALenientGateway(String entry) {
+            EndpointConfig endpoint = endpoint(true, catalog(entry), prefixRedirectRoute("/apps"));
+
+            // Admitted on purpose: a lenient gateway answers a request for this path (ADR-0024).
+            assertEquals(List.of(), portalErrors(gatewayUnder("lenient", null), List.of(endpoint)));
+        }
+
+        @ParameterizedTest(name = "profile {0}")
+        @ValueSource(strings = {"strict", "lenient"})
+        @DisplayName("Should accept a ';' in the query under either profile: only the path is reviewed")
+        void acceptsASemicolonInTheQuery(String profile) {
+            EndpointConfig endpoint = endpoint(true, catalog("/apps/orders?a=1;b=2"), prefixRedirectRoute("/apps"));
+
+            assertEquals(List.of(), portalErrors(gatewayUnder(profile, null), List.of(endpoint)));
+        }
+
+        @ParameterizedTest(name = "refuses {0}")
+        @ValueSource(strings = {"//evil.example;x", "/apps;x/../admin", "/apps;x%2fy"})
+        @DisplayName("Should keep every other refusal on a lenient gateway")
+        void keepsEveryOtherRefusalOnALenientGateway(String entry) {
+            EndpointConfig endpoint = endpoint(true, catalog(entry), prefixRedirectRoute("/apps"));
+
+            List<ConfigError> errors = portalErrors(gatewayUnder("lenient", null), List.of(endpoint));
+
+            assertRefused(errors, PortalRules.CATALOG_ENTRY_POINTER, "outside the gateway's own origin");
         }
 
         @Test
