@@ -693,7 +693,7 @@ link:#_oidc_client_authentication[Client authentication].
   cross-origin, unparseable, unmatched or a `require: none` route.
 
 | `login.default_return_url`
-| String; *default `/`*. Landing after a login without a usable return target (absent, cross-origin
+| String; *default `/`* -- refused at boot where `/` is itself a reserved OIDC path. Landing after a login without a usable return target (absent, cross-origin
   or unparseable `returnUrl`, or a step-up replay without one); also replaces an absent or off-origin
   `returnUrl` given to `step_up.path`. Must be same-origin with `redirect_uri`: a path with a single
   leading `/`, or an absolute URL on the `redirect_uri` origin. Scheme-relative, backslash, blank or
@@ -784,13 +784,15 @@ link:#_oidc_client_authentication[Client authentication].
   verified round-trip, a logout without a session, and a logout the IdP takes no part in. A gateway
   path with a single leading `/`, or an absolute `http` or `https` URL, which may lie on another
   origin. Refused at boot (`CONFIG_INVALID`): a blank, scheme-relative or backslash value, a value
-  holding whitespace or a control character, another scheme, a URL without a host or with a port above 65535, user information,
+  holding whitespace or a control character, another scheme, a URL without a host or with a port above 65535, a numeric host that is not a
+  dotted-quad IPv4 address (a browser rewrites `2130706433` to `127.0.0.1`), user information,
   and a gateway path the `Location` review refuses. A value on the gateway's own host -- a gateway
   path, or an absolute URL naming the host of `redirect_uri` whatever its scheme and port -- is
   refused as well when the review refuses its path, when its path cannot be percent-decoded, and when
   it names a reserved OIDC path other than `login.path`: naming `logout.path` would redirect a
   browser without a session to itself without end. The reserved path is recognised behind a query or
-  a fragment, with a percent-encoded character and with a doubled `/`.
+  a fragment, with a percent-encoded character and with a doubled `/`. Where the key is omitted and
+  `logout.path` is configured, its default `/` is held to the same rule.
 
 | `logout.backchannel_path`
 | Receiver for OIDC back-channel logout tokens, a gateway path (a full URI, a blank or a relative value

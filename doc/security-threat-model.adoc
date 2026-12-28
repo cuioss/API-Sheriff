@@ -3597,12 +3597,13 @@ No such condition answers a logout with an error, and none leaves the session in
 *The landing target cannot lead back into the logout.* `oidc.logout.final_redirect` is the
 operator's value and may lie on another origin, so it is no open-redirect input; what the boot
 check refuses is a value a browser cannot follow as written (blank, scheme-relative, a backslash,
-whitespace or a control character, a scheme other than `http` and `https`, no host, a port above 65535, user
-information) and a value on the gateway's own host that names a reserved OIDC path other than the
+whitespace or a control character, a scheme other than `http` and `https`, no host, a port above 65535, a numeric host
+other than a dotted-quad IPv4 address, which a browser rewrites, user information) and a value on the gateway's own host that names a reserved OIDC path other than the
 login path. A value naming the logout path would send a browser without a session from the logout
 to the logout without end. The gateway's host is the host of `oidc.redirect_uri` whatever the scheme
 and port, because a reserved path is matched by host; on that host a path the `Location` review
-refuses, or one that cannot be percent-decoded, is refused instead of compared.
+refuses, or one that cannot be percent-decoded, is refused instead of compared. An omitted
+`final_redirect` or `default_return_url` is judged by the `/` the runtime puts in its place.
 
 *An RP-initiated logout revokes the session's refresh token.* After the local destruction and
 before the end-session redirect is built, the logout sends one RFC 7009 request for the session's

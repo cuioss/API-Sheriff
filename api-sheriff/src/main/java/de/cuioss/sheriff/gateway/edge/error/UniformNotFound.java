@@ -87,9 +87,10 @@ import org.jspecify.annotations.Nullable;
  *       {@link EventType#UPSTREAM_TIMEOUT} and {@link EventType#UPSTREAM_STEP_UP_REQUIRED} — raised after
  *       stage 4 completed: the caller is trusted, or the route is anonymous and its own success
  *       answer already discloses that it exists. The one {@code UPSTREAM_ERROR} raised before that
- *       is the refusal of a login start whose identity provider cannot be reached (failed
- *       discovery, failed pushed authorization request): it is raised on the session branch, whose
- *       route the login negotiation discloses already (the verify-first clause, ADR-0055). {@code UPSTREAM_STEP_UP_REQUIRED} is raised only for a
+ *       is the refusal of a login start, or of the widening of a live session, whose identity
+ *       provider cannot be reached (failed discovery, failed pushed authorization request): it is
+ *       raised on the session branch, whose route the login negotiation discloses already (the
+ *       verify-first clause, ADR-0055). {@code UPSTREAM_STEP_UP_REQUIRED} is raised only for a
  *       session-admitted request and is an authenticated {@code 403} problem whose {@code step_up_url}
  *       the application must read, so rendering it as the unrouted {@code 404} would break the step-up
  *       leg;</li>

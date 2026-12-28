@@ -89,7 +89,7 @@ import org.jspecify.annotations.Nullable;
  *       and carries no detection weight. It is still answered as the uniform {@code 404} and counted
  *       under its own event, but a failure behind the edge must not charge the source addresses of
  *       the users retrying through it. A failed identity-provider back-channel during a login start
- *       is not reported under this event: it is the {@code 502} refusal of
+ *       or a session widening is not reported under this event: it is the {@code 502} refusal of
  *       {@link EventType#UPSTREAM_ERROR}, which is excluded above for the same reason;</li>
  *   <li>the boot, session-lifecycle and informational events, {@link EventType#SOURCE_TRIPPED} among
  *       them — they are not rejections of a request.</li>

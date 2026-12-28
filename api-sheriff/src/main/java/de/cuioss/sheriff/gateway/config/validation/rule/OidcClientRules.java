@@ -101,6 +101,12 @@ public class OidcClientRules {
 
     /** A run of {@code /}, folded to one before a landing target is compared with a reserved path. */
     private static final Pattern SLASH_RUN = Pattern.compile("/{2,}");
+    /** A host label a browser reads as a number: decimal or octal digits, or {@code 0x} hexadecimal. */
+    private static final Pattern NUMERIC_LABEL = Pattern.compile("\\d+|0[xX][0-9a-fA-F]*");
+    private static final String IPV4_OCTET = "(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)";
+    /** The one spelling of an IPv4 address a browser leaves as written. */
+    private static final Pattern CANONICAL_IPV4 = Pattern
+            .compile(IPV4_OCTET + "\\." + IPV4_OCTET + "\\." + IPV4_OCTET + "\\." + IPV4_OCTET);
     private static final String ROOT_PATH = "/";
     /** A fixed scheme and authority a path is parsed behind; never dialled, never compared. */
     private static final String DECODING_BASE = "path://decode";
@@ -399,7 +405,9 @@ public class OidcClientRules {
      * {@code lenient}, as on a request. The value is echoed
      * through {@link RuleSupport#renderForMessage}, so it cannot forge boot log lines (CWE-117).
      * <p>
-     * An admitted value must also name no reserved OIDC path ({@link #landingPath}). The
+     * An omitted key is judged by the {@code /} the runtime puts in its place
+     * ({@link #refuseReservedDefault}). An admitted value must also name no reserved OIDC path
+     * ({@link #landingPath}). The
      * login-initiation endpoint sends a browser that already holds a session to this value, so a value
      * naming the login path redirects that browser to the login path for ever; naming the callback,
      * the logout or any other reserved path lands every such browser on an endpoint that is no page of
@@ -416,6 +424,8 @@ public class OidcClientRules {
         OidcConfig.Login login = oidc.login();
         String declared = login == null ? null : login.defaultReturnUrl();
         if (declared == null) {
+            refuseReservedDefault(oidc, OIDC_LOGIN_DEFAULT_RETURN_URL_POINTER, "oidc login default_return_url",
+                    false, errors);
             return;
         }
         String redirectUri = oidc.redirectUri();
@@ -477,8 +487,9 @@ public class OidcClientRules {
      *       leg and the other reserved paths are no page to land on. The login path is admitted: a
      *       logout that leads straight to a new login is a deliberate choice.</li>
      * </ul>
-     * The value is echoed through {@link RuleSupport#renderForMessage}, so it cannot forge boot log
-     * lines (CWE-117).
+     * An omitted key is judged by the {@code /} the runtime puts in its place, where a logout path
+     * is configured to redirect there ({@link #refuseReservedDefault}). The value is echoed through
+     * {@link RuleSupport#renderForMessage}, so it cannot forge boot log lines (CWE-117).
      *
      * @param gateway the bound gateway document, whose {@code oidc} block is judged
      * @param errors  the shared violation list every refusal is appended to
@@ -491,6 +502,10 @@ public class OidcClientRules {
         OidcConfig.Logout logout = oidc.logout();
         String declared = logout == null ? null : logout.finalRedirect();
         if (declared == null) {
+            if (logout != null && logout.path() != null) {
+                refuseReservedDefault(oidc, OIDC_LOGOUT_FINAL_REDIRECT_POINTER, "oidc logout final_redirect",
+                        true, errors);
+            }
             return;
         }
         PathParameterPolicy pathParameters = RouteTableBuilder.pathParameterPolicy(gateway);
@@ -521,10 +536,33 @@ public class OidcClientRules {
     }
 
     /**
+     * Refuses the default of an omitted landing key when it names a reserved path. The runtime sends
+     * the browser to {@code /} where the key is omitted, so a reserved path configured as {@code /}
+     * makes the default the loop a declared value is refused for.
+     *
+     * @param oidc         the {@code oidc} block whose reserved paths are read
+     * @param pointer      the pointer of the omitted key
+     * @param key          the key as the message names it
+     * @param loginAllowed whether the login path is a landing target for this key
+     * @param errors       the shared violation list the refusal is appended to
+     */
+    private static void refuseReservedDefault(OidcConfig oidc, String pointer, String key, boolean loginAllowed,
+            List<ConfigError> errors) {
+        ReservedPathRegistry.reservedKind(oidc, ROOT_PATH)
+                .filter(endpoint -> !loginAllowed || endpoint != ReservedEndpoint.LOGIN)
+                .ifPresent(endpoint -> errors.add(new ConfigError(GATEWAY_FILE, pointer,
+                        ("%s is omitted, so its default '/' is in effect, and '/' is the reserved path of %s; "
+                                + "declare a %s that is a page of the application")
+                                .formatted(key, ReservedPathRules.reservedPathKey(endpoint), key))));
+    }
+
+    /**
      * Whether {@code target} is a landing target a browser can follow: a gateway path the shared
      * review admits, or an absolute {@code http}/{@code https} URL that names a host, carries no
-     * user information and names no port above 65535, which {@link URI} parses and a browser does not. A raw backslash, control character or whitespace is refused in either form,
-     * because a browser rewrites or strips them before it resolves the {@code Location}.
+     * user information, names no port above 65535, which {@link URI} parses and a browser does not,
+     * and names no host a browser rewrites ({@link #isNumericAlias}). A raw backslash, control
+     * character or whitespace is refused in either form, because a browser rewrites or strips them
+     * before it resolves the {@code Location}.
      */
     private static boolean isUsableLanding(String target, PathParameterPolicy pathParameters) {
         if (target.isBlank() || target.indexOf('\\') >= 0
@@ -540,10 +578,28 @@ public class OidcClientRules {
             String scheme = parsed.getScheme();
             return (SCHEME_HTTP.equalsIgnoreCase(scheme) || SCHEME_HTTPS.equalsIgnoreCase(scheme))
                     && parsed.getHost() != null && parsed.getRawUserInfo() == null
-                    && parsed.getPort() <= HIGHEST_PORT;
+                    && parsed.getPort() <= HIGHEST_PORT && !isNumericAlias(parsed.getHost());
         } catch (IllegalArgumentException _) {
             return false;
         }
+    }
+
+    /**
+     * Whether {@code host} is a number a browser reads as an IPv4 address and rewrites. A browser
+     * takes a host whose last label is a number — decimal, octal or {@code 0x} hexadecimal — for an
+     * IPv4 address in any of its short forms and normalises it: {@code 2130706433}, {@code 127.1} and
+     * {@code 0x7f.0.0.1} all become {@code 127.0.0.1}. Compared as written, such a host is another
+     * host than the gateway's and would pass as one. Only the dotted quad of four decimal numbers
+     * without a leading zero is the same host before and after, so every other numeric form is
+     * refused. An IPv6 literal is not a numeric alias.
+     */
+    private static boolean isNumericAlias(String host) {
+        if (host.startsWith("[")) {
+            return false;
+        }
+        String written = host.endsWith(".") ? host.substring(0, host.length() - 1) : host;
+        String lastLabel = written.substring(written.lastIndexOf('.') + 1);
+        return NUMERIC_LABEL.matcher(lastLabel).matches() && !CANONICAL_IPV4.matcher(host).matches();
     }
 
     /**

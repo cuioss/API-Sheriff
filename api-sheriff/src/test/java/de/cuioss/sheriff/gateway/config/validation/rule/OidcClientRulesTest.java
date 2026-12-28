@@ -286,7 +286,8 @@ class OidcClientRulesTest {
                 "https://app.example.com/", "https://app.example.com/auth/logout", "http://app.example.com/bye",
                 "HTTPS://app.example.com/bye?x=1#frag", "https://app.example.com/x/../auth/logout",
                 "https://gateway.example.com/signed-out", "http://gateway.example.com:8080/signed-out?x=1",
-                "/signed-out?x=|", "https://app.example.com:65535/bye"})
+                "/signed-out?x=|", "https://app.example.com:65535/bye", "http://127.0.0.1/bye",
+                "https://192.168.10.20:8443/bye", "https://[::1]/bye", "https://app1.example.com/bye"})
         @DisplayName("Should accept a final_redirect that is an application page, the login path or another origin")
         void shouldAcceptAUsableFinalRedirect(String value) {
             List<ConfigError> errors = validateFinalRedirect(REDIRECT_URI, value);
@@ -304,12 +305,55 @@ class OidcClientRulesTest {
                 "https://gateway.example.com/%2e/auth/logout", "http://gateway.example.com/x/../auth/logout",
                 "https://gateway.example.com/auth%2Flogout", "/auth/%zz",
                 "https://app.example.com/bye?x=|", "https://app.example.com:65536/bye",
-                "https://gateway.example.com:65536/signed-out"})
+                "https://gateway.example.com:65536/signed-out", "http://2130706433/auth/logout",
+                "http://127.1/auth/logout", "http://0x7f.0.0.1/auth/logout", "http://0177.0.0.1/auth/logout",
+                "http://127.0.0.01/auth/logout", "http://256.0.0.1/bye", "https://app.example.123/bye"})
         @DisplayName("Should refuse a final_redirect that is no usable landing target")
         void shouldRefuseAnUnusableFinalRedirect(String value) {
             List<ConfigError> errors = validateFinalRedirect(REDIRECT_URI, value);
 
             assertHasError(errors, FINAL_REDIRECT_POINTER, "is not a usable landing target");
+        }
+
+        @Test
+        @DisplayName("Should refuse an omitted final_redirect whose default '/' is the logout path")
+        void shouldRefuseTheDefaultFinalRedirectThatIsTheLogoutPath() {
+            OidcConfig looping = OidcConfig.builder().redirectUri(REDIRECT_URI)
+                    .logout(new OidcConfig.Logout("/", null, null, null)).build();
+            OidcConfig control = OidcConfig.builder().redirectUri(REDIRECT_URI)
+                    .logout(new OidcConfig.Logout(LOGOUT_PATH, null, null, null)).build();
+
+            List<ConfigError> refused = validator.validate(validGateway().oidc(looping).build(), List.of(),
+                    topologyWith());
+            List<ConfigError> admitted = validator.validate(validGateway().oidc(control).build(), List.of(),
+                    topologyWith());
+
+            assertAll("the '/' the runtime uses for an omitted final_redirect",
+                    () -> assertHasError(refused, FINAL_REDIRECT_POINTER, "is omitted, so its default '/' is in effect"),
+                    () -> assertFalse(refusedAt(admitted, FINAL_REDIRECT_POINTER),
+                            () -> "control: '/' is a landing page when no reserved path is '/': " + admitted));
+        }
+
+        @Test
+        @DisplayName("Should refuse an omitted default_return_url whose default '/' is the login path, and admit that default for a logout")
+        void shouldRefuseTheDefaultReturnUrlThatIsTheLoginPath() {
+            OidcConfig looping = OidcConfig.builder().redirectUri(REDIRECT_URI)
+                    .login(new OidcConfig.Login("/", null))
+                    .logout(new OidcConfig.Logout(LOGOUT_PATH, null, null, null)).build();
+            OidcConfig control = OidcConfig.builder().redirectUri(REDIRECT_URI)
+                    .login(new OidcConfig.Login("/auth/login", null)).build();
+
+            List<ConfigError> refused = validator.validate(validGateway().oidc(looping).build(), List.of(),
+                    topologyWith());
+            List<ConfigError> admitted = validator.validate(validGateway().oidc(control).build(), List.of(),
+                    topologyWith());
+
+            assertAll("the '/' the runtime uses for an omitted default_return_url",
+                    () -> assertHasError(refused, DEFAULT_RETURN_POINTER, "is omitted, so its default '/' is in effect"),
+                    () -> assertFalse(refusedAt(refused, FINAL_REDIRECT_POINTER),
+                            () -> "a logout may land on the login path, as a default too: " + refused),
+                    () -> assertFalse(refusedAt(admitted, DEFAULT_RETURN_POINTER),
+                            () -> "control: '/' is a landing page when no reserved path is '/': " + admitted));
         }
 
         @Test
