@@ -151,8 +151,9 @@ Findings carried: 43 (3 MEDIUM, 33 LOW, 7 INFO). This is a deliberately large pl
 
 ## Dependencies and Sequencing
 
-- Depends on: none
+- Depends on: PLAN-10
 - Overlaps with: every code plan on `doc/security-threat-model.adoc` and single guide pages. Prefer to run it after PLAN-01..06 have landed, so it corrects the pages against the fixed code.
+- Builds on PLAN-10: it brings the cui-http version, the GW-01 path-parameter text with its matrix row and "Gaps to close" entry, ADR-0024 and ADR-0089 to cui-http 3.4. QR-193 (its GW-01 part), QR-199 and QR-200 (its cui-http part) are re-read against that text; what PLAN-10 already corrected is reported as not reproducible.
 - Adjacent to: QR-022, QR-023 and QR-040 (token validation) and the fifteen session findings in code Token Sheriff 0.9.11 replaces are owned by the epic `api-sheriff-tokensheriff-dedup` (PLAN-05 there), not by this epic.
 
 ## Hand-Off Command

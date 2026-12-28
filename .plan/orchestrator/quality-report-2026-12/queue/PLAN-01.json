@@ -2,7 +2,7 @@
   "id": "PLAN-01",
   "slug": "edge-relay-upstream-availability",
   "workstream": "WS-01",
-  "status": "staged",
+  "status": "running",
   "lane": "runbook",
   "plan_marshall_plan_id": "",
   "pr": "",

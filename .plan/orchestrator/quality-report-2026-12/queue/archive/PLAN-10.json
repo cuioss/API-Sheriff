@@ -1,0 +1,11 @@
+{
+  "id": "PLAN-10",
+  "slug": "cui-http-3-4-upgrade",
+  "workstream": "WS-01",
+  "status": "shipped",
+  "lane": "runbook",
+  "plan_marshall_plan_id": "10-cui-http-3-4-upgrade",
+  "pr": "758",
+  "landing": "landings/PLAN-10.md",
+  "seq": 10
+}

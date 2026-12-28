@@ -11,7 +11,7 @@ slug: quality-report-2026-12
 The full code, test, documentation and security review at `1547a67d` (reports archived in this epic under
 `archive/quality-report/`; first published under `doc/quality-report/` by PR #735, `f77c0834`) recorded 250 findings, none refuted by the adversarial verification:
 20 HIGH, 48 MEDIUM, 148 LOW, 34 INFO. This epic fixes them in API Sheriff. It is too large for one plan, so it
-is cut by code area into nine large plans, each fixing every finding of its area in one pull request through
+is cut by code area into ten plans, each fixing every finding of its area in one pull request through
 `/land-spec`. Done means every finding id is fixed, shown not reproducible, or handed to a named owner, and
 the threat model states only what a test proves.
 
@@ -28,7 +28,8 @@ project is pre-1.0, so breaking changes are free.
 - PLAN-06 — 17 findings (1 HIGH, 5 MEDIUM, 9 LOW, 2 INFO), 4 deliverables.
 - PLAN-07 — 45 findings (3 MEDIUM, 33 LOW, 9 INFO), 4 deliverables.
 - PLAN-08 — 43 findings (3 MEDIUM, 33 LOW, 7 INFO), 5 deliverables. Prefer after PLAN-01..06.
-- PLAN-09 — 11 findings (4 HIGH, 3 MEDIUM, 4 LOW), 3 deliverables. PARKED: needs cui-http 3.4 on Maven Central (cui-http epic `cui-http-3-4-gateway-contract`) and the operator's approval of the version change; un-park with `queue --transition PLAN-09 --status staged` after re-grounding the spec against the released API.
+- PLAN-09 — 8 findings (3 HIGH, 3 MEDIUM, 2 LOW) plus the asset-route gap found in the landing of PLAN-10, 3 deliverables. Runs after PLAN-01 and PLAN-02.
+- PLAN-10 — SHIPPED 2026-12-28 as #758 (`89ab86e5`). QR-003 closed under `strict`, `paranoid` and `minimal` and an accepted, documented risk under `lenient`; QR-188 and QR-194 fixed. Record: `landings/PLAN-10.md`.
 - Not in this epic: QR-022, QR-023, QR-040 (token validation) were sent to the epic
   `api-sheriff-tokensheriff-dedup` as an inbox finding on 2026-12-25. The library-side changes behind
   PLAN-09 are the cui-http epic `cui-http-3-4-gateway-contract` in the cui-http repository.
@@ -59,12 +60,33 @@ project is pre-1.0, so breaking changes are free.
   QR-062, QR-082, QR-102, QR-109, QR-121, QR-159, QR-161, QR-165, QR-191, QR-192, QR-243). They moved to
   `api-sheriff-tokensheriff-dedup` PLAN-05 as acceptance checks of the session-module adoption. This epic now
   carries 232 findings in its own plans.
+- 2026-12-27 — PLAN-10 staged as the first plan (operator: "Stage a new first plan to analyz and fix ... adapt the
+  configuration / documentation of it as well reflecting the new behavior. Adapt the other plains on the
+  correspodning topoic as well"). It carries the parent update of the blocked pull request #757 and the findings the
+  new library rule settles: QR-003, QR-188 and QR-194 moved from PLAN-09. The request to fix #757 is recorded in the
+  spec as the operator's approval of `cui-quarkus-parent` 2.3.1.
+- 2026-12-27 — Operator decision: `lenient` admits a `;` or `%3B` in a path, as in cui-http, and the effects and
+  consequences are documented ("lenient should allow this, like in cui-http"). QR-003 is thereby closed under
+  `strict`, `paranoid` and `minimal` and an accepted, documented risk under `lenient`. Rejected: refuse it under every
+  profile (the orchestrator's first draft of PLAN-10); add a key.
+- 2026-12-27 — Orchestrator decision following from it: paths a client will request (redirect targets, portal entries,
+  return URLs, a rewritten `Location`) follow the gateway-wide profile; the reserved paths and `portal.path` refuse a
+  `;` under every profile.
+- 2026-12-27 — PLAN-10 ships the version change on its own branch and closes #757 as superseded, because the fix
+  needs changes the update bot's branch does not carry.
+- 2026-12-27 — PLAN-01 to PLAN-09 depend on PLAN-10. Alternative: run PLAN-01 beside it; not taken, because PLAN-01
+  shares `GatewayEdgeRouteTest`, the hardening pages and the threat model with it and would build on the old library.
+- 2026-12-28 — PLAN-10 landing: the asset-route gap (`lenient` refuses a `;` there, the documentation says it admits
+  it) goes into PLAN-09 deliverable 2, which rewrites the same class. The minor and info findings stay in
+  `landings/PLAN-10.md`, as the plan profile `consolidating` asks.
 
 ## Open Defects
 
-- none
+- Inbox message `rb-10-cui-http-3-4-upgrade-001.md` (PLAN-10) is incomplete: `total_tokens=unknown`. The harness
+  measured none, so the figure cannot be recovered. Every other required fact is present.
 
 ## Watches
 
-- cui-http 3.4 release — re-check when the cui-http epic `cui-http-3-4-gateway-contract` reports its two
-  plans landed and the release cut; then re-ground and un-park PLAN-09.
+- `SniFrontListenerTest.aBudgetAtTheCapLetsADarkTargetTakeTheWholeCap` timed out once (30 s) on Java 27 in the Maven
+  Build run 52209502272 of `89ab86e5` on `main` and passed on the rerun. PLAN-10 did not touch that code. PLAN-04 owns
+  `SniFrontListener`; a second occurrence makes it a deliverable there.
