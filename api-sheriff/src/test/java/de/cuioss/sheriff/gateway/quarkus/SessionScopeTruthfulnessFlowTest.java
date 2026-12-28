@@ -304,7 +304,7 @@ class SessionScopeTruthfulnessFlowTest {
         String bindingCookie = cookiePair(navigation.responseSetCookies().getLast());
         String state = wideningCalls.getLast().context().state();
         CallbackEndpoint callback = new CallbackEndpoint((context, params) -> authorizationGrant(grantScope),
-                pendingStore, bindingCodec, binding, SESSION_TTL, sessionWidening, new StepUpCompletionPage(ORIGIN),
+                errorResponse -> { }, pendingStore, bindingCodec, binding, SESSION_TTL, sessionWidening, new StepUpCompletionPage(ORIGIN),
                 new StepUpResultVerifier(CLOCK, Duration.ZERO));
         CallbackOutcome outcome = callback.handle("code=widening-code&state=" + state,
                 bindingCookie + "; " + sessionCookie, "192.0.2.10", NOW);

@@ -202,6 +202,12 @@ or a decoder message.
 | The content decodes to another length
 | `decodes to 16 bytes; it must decode to exactly 32 bytes (AES-256)` (with the length found)
 | Use a 32-byte key: `openssl rand -base64 32`.
+
+| The 32 bytes are a placeholder: one byte or a block of up to 16 bytes repeated, or a sequence
+  that counts in equal steps (all zero, `0x00 0x01 0x02 ...`)
+| `holds a placeholder key`
+| Create the key with `openssl rand -base64 32`. The check catches a placeholder left in a
+  template; it does not measure how random a key is.
 |===
 
 In server mode the configuration check refuses a declared key file at `/oidc/session/key_file`
@@ -212,8 +218,10 @@ reads the cookie sealing key`. Remove the line, or use cookie mode.
 
 There is exactly *one* sealing key. The gateway holds no decrypt-only companion key, so there is no
 rotation window and nothing to stage: replacing the key is a clean break. Every cookie sealed under
-the withdrawn key carries a key id the gateway no longer holds, is refused as "no session", and
-those users simply log in again. Moving the same key into another file, or to another path, changes
+the withdrawn key is refused as "no session", and those users simply log in again. As a rule the
+refusal is the key id, which the gateway no longer holds (`unknown-key-id` in `ApiSheriff-113`);
+the id is one byte, so for one replacement key in 256 it is the same and the refusal is the
+authentication tag instead (`authentication-tag`). Moving the same key into another file, or to another path, changes
 nothing.
 
 The gateway reads the key file only at startup. Replacing the file alone changes nothing: a running
@@ -359,7 +367,8 @@ carries; the question is only how much room is left over.
 
 Measured in the project's integration suite, against the pinned Keycloak image and its `integration`
 realm, with refresh enabled and DPoP-bound access tokens that carry their `cnf` claim, at the current
-sealed layout of eleven fields (format version `2`, both scope sets included): the `ApiSheriff-15`
+sealed layout of eleven fields (both scope sets included; measured at format version `2`, and
+version `3` changed the authenticated data only, not the sealed bytes): the `ApiSheriff-15`
 records of the cookie-refresh stack show four login seals of *2566 to 2576 bytes* for a three-token
 session. Against the 4019-byte budget the largest leaves *1443 bytes* unused, *35.9 %* of the
 budget.

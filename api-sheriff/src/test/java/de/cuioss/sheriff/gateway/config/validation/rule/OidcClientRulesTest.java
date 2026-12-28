@@ -149,6 +149,158 @@ class OidcClientRulesTest {
     }
 
     /**
+     * QR-166: both landing URLs are written into a {@code Location} header by a reserved endpoint, so
+     * a value that names a reserved path sends the browser back into the flow it just left. The
+     * reserved paths are compared the way the edge matches a request, so the equivalent spellings of
+     * a reserved path are refused with it.
+     */
+    @Nested
+    @DisplayName("oidc.login.default_return_url and oidc.logout.final_redirect name no reserved path")
+    class LandingTargets {
+
+        private static final String REDIRECT_URI = "https://gateway.example.com/callback";
+        private static final String DEFAULT_RETURN_POINTER = "/oidc/login/default_return_url";
+        private static final String FINAL_REDIRECT_POINTER = "/oidc/logout/final_redirect";
+
+        /** An {@code oidc} block that reserves every path a landing URL could name. */
+        private OidcConfig.OidcConfigBuilder reserving() {
+            return OidcConfig.builder().redirectUri(REDIRECT_URI)
+                    .stepUp(new OidcConfig.StepUp("/auth/step-up"))
+                    .userInfo(new OidcConfig.UserInfo("/auth/me", List.of(), List.of()));
+        }
+
+        private List<ConfigError> validateDefaultReturn(String defaultReturnUrl) {
+            OidcConfig oidc = reserving().login(new OidcConfig.Login("/auth/login", defaultReturnUrl))
+                    .logout(new OidcConfig.Logout("/auth/logout", "https://gateway.example.com/auth/logged-out",
+                            null, "/auth/backchannel"))
+                    .build();
+            return validator.validate(validGateway().oidc(oidc).build(), List.of(), topologyWith());
+        }
+
+        private List<ConfigError> validateFinalRedirect(@Nullable String redirectUri, String finalRedirect) {
+            OidcConfig oidc = reserving().redirectUri(redirectUri).login(new OidcConfig.Login("/auth/login", null))
+                    .logout(new OidcConfig.Logout("/auth/logout", "https://gateway.example.com/auth/logged-out",
+                            finalRedirect, "/auth/backchannel"))
+                    .build();
+            return validator.validate(validGateway().oidc(oidc).build(), List.of(), topologyWith());
+        }
+
+        private static boolean refusedAt(List<ConfigError> errors, String pointer) {
+            return errors.stream().anyMatch(error -> pointer.equals(error.pointer()));
+        }
+
+        @ParameterizedTest(name = "{0} names {1}")
+        @CsvSource({
+                "/auth/login,oidc.login.path",
+                "/auth/login?next=1,oidc.login.path",
+                "/auth/login#top,oidc.login.path",
+                "/auth/log%69n,oidc.login.path",
+                "/auth//login,oidc.login.path",
+                "https://gateway.example.com/auth/login,oidc.login.path",
+                "https://GATEWAY.example.com:443/auth/login?x=1,oidc.login.path",
+                "/callback,oidc.redirect_uri",
+                "/auth/logout,oidc.logout.path",
+                "/auth/logged-out,oidc.logout.post_logout_redirect_uri",
+                "/auth/backchannel,oidc.logout.backchannel_path",
+                "/auth/me,oidc.user_info.path",
+                "/auth/step-up,oidc.step_up.path",
+                "/bff/jwks,oidc.client_authentication.jwks_path"})
+        @DisplayName("Should refuse a default_return_url that names a reserved path, in any equivalent spelling")
+        void shouldRefuseADefaultReturnUrlNamingAReservedPath(String value, String key) {
+            List<ConfigError> errors = validateDefaultReturn(value);
+
+            assertHasError(errors, DEFAULT_RETURN_POINTER, "names the reserved path of " + key);
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"/", "/app", "/auth/login/help", "/auth/loginx", "/app?next=/auth/login",
+                "/Auth/Login", "https://gateway.example.com/app#/auth/login"})
+        @DisplayName("Should accept a default_return_url that names an application page (control)")
+        void shouldAcceptADefaultReturnUrlNamingNoReservedPath(String value) {
+            List<ConfigError> errors = validateDefaultReturn(value);
+
+            assertFalse(refusedAt(errors, DEFAULT_RETURN_POINTER), () -> value + " names no reserved path: " + errors);
+        }
+
+        @ParameterizedTest(name = "{0} names {1}")
+        @CsvSource({
+                "/auth/logout,oidc.logout.path",
+                "/auth/logout?again=1,oidc.logout.path",
+                "/auth/log%6Fut,oidc.logout.path",
+                "/auth//logout,oidc.logout.path",
+                "https://gateway.example.com/auth/logout,oidc.logout.path",
+                "/auth/logged-out,oidc.logout.post_logout_redirect_uri",
+                "/callback,oidc.redirect_uri",
+                "/auth/backchannel,oidc.logout.backchannel_path",
+                "/auth/me,oidc.user_info.path",
+                "/auth/step-up,oidc.step_up.path",
+                "/bff/jwks,oidc.client_authentication.jwks_path"})
+        @DisplayName("Should refuse a final_redirect that names a reserved path other than the login path")
+        void shouldRefuseAFinalRedirectNamingAReservedPath(String value, String key) {
+            List<ConfigError> errors = validateFinalRedirect(REDIRECT_URI, value);
+
+            assertHasError(errors, FINAL_REDIRECT_POINTER, "names the reserved path of " + key);
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"/", "/signed-out", "/auth/login", "https://gateway.example.com/auth/login",
+                "https://app.example.com/", "https://app.example.com/auth/logout", "http://app.example.com/bye",
+                "HTTPS://app.example.com/bye?x=1#frag"})
+        @DisplayName("Should accept a final_redirect that is an application page, the login path or another origin")
+        void shouldAcceptAUsableFinalRedirect(String value) {
+            List<ConfigError> errors = validateFinalRedirect(REDIRECT_URI, value);
+
+            assertFalse(refusedAt(errors, FINAL_REDIRECT_POINTER), () -> value + " is a usable landing: " + errors);
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"", "  ", "signed-out", "//evil.example/bye", "/\\evil.example", "\\evil.example",
+                "javascript:alert(1)", "data:text/html,x", "ftp://app.example.com/bye", "https:///bye",
+                "https://user@app.example.com/bye", "https://app.example.com/a b", "/bye\t", "/a/../auth/logout",
+                "/a/%2e%2e/auth/logout", "/auth%2Flogout", "/auth/%252e%252e/x", "https://app.example.com:bad/"})
+        @DisplayName("Should refuse a final_redirect that is no usable landing target")
+        void shouldRefuseAnUnusableFinalRedirect(String value) {
+            List<ConfigError> errors = validateFinalRedirect(REDIRECT_URI, value);
+
+            assertHasError(errors, FINAL_REDIRECT_POINTER, "is not a usable landing target");
+        }
+
+        @Test
+        @DisplayName("Should judge an absolute final_redirect as another origin when no redirect_uri is configured")
+        void shouldJudgeFinalRedirectAgainstAnAbsentRedirectUri() {
+            assertAll(
+                    () -> assertFalse(refusedAt(validateFinalRedirect(null, "https://gateway.example.com/auth/logout"),
+                            FINAL_REDIRECT_POINTER), "without redirect_uri no absolute URL is on the gateway origin"),
+                    () -> assertTrue(refusedAt(validateFinalRedirect(null, "/auth/logout"), FINAL_REDIRECT_POINTER),
+                            "a gateway path is on the gateway origin whatever redirect_uri says"));
+        }
+
+        @Test
+        @DisplayName("Should not refuse an omitted final_redirect or an oidc block without a logout block")
+        void shouldAcceptAnOmittedFinalRedirect() {
+            OidcConfig withoutLogout = OidcConfig.builder().redirectUri(REDIRECT_URI).build();
+            OidcConfig omitted = OidcConfig.builder().redirectUri(REDIRECT_URI)
+                    .logout(new OidcConfig.Logout("/auth/logout", null, null, null)).build();
+
+            assertAll(
+                    () -> assertFalse(refusedAt(validator.validate(validGateway().oidc(withoutLogout).build(),
+                            List.of(), topologyWith()), FINAL_REDIRECT_POINTER)),
+                    () -> assertFalse(refusedAt(validator.validate(validGateway().oidc(omitted).build(), List.of(),
+                            topologyWith()), FINAL_REDIRECT_POINTER)));
+        }
+
+        @Test
+        @DisplayName("Should echo a refused final_redirect without its control characters (CWE-117)")
+        void shouldNeutraliseTheEchoedValue() {
+            List<ConfigError> errors = validateFinalRedirect(REDIRECT_URI, "/bye\nforged line");
+
+            ConfigError refusal = errors.stream().filter(error -> FINAL_REDIRECT_POINTER.equals(error.pointer()))
+                    .findFirst().orElseThrow();
+            assertFalse(refusal.message().contains("\n"), "a line feed never reaches the boot log: " + refusal.message());
+        }
+    }
+
+    /**
      * {@code oidc.client_secret} and {@code oidc.client_authentication.key_file} select different
      * client authentications. The three documents that name at most one of them are admitted; the
      * document naming both, and a declared secret that resolves blank, are refused at

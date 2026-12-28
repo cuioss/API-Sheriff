@@ -50,7 +50,9 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Tests for {@link SealedSessionCookieCodec} — the AES-256-GCM crypto core of the stateless
@@ -77,6 +79,10 @@ class SealedSessionCookieCodecTest {
 
     private static final String COOKIE_NAME = "__Host-sheriff-session";
     private static final String OTHER_COOKIE_NAME = "__Host-other-session";
+    private static final String ISSUER = "https://idp.example.test";
+    private static final String OTHER_ISSUER = "https://other-idp.example.test";
+    private static final String CLIENT_ID = "test-client";
+    private static final String OTHER_CLIENT_ID = "other-client";
     private static final Duration TTL = Duration.ofHours(8);
     private static final int BUDGET = SealedSessionCookieCodec.DEFAULT_COOKIE_VALUE_BUDGET;
     private static final Instant LOGIN = Instant.parse("2026-07-27T10:00:00Z");
@@ -100,7 +106,7 @@ class SealedSessionCookieCodecTest {
     @BeforeEach
     void setUp() {
         key = aesKey((byte) 0x11);
-        codec = new SealedSessionCookieCodec(COOKIE_NAME, TTL, BUDGET, key, KEY_ID);
+        codec = new SealedSessionCookieCodec(COOKIE_NAME, ISSUER, CLIENT_ID, TTL, BUDGET, key, KEY_ID);
     }
 
     private static SecretKey aesKey(byte fill) {
@@ -125,8 +131,13 @@ class SealedSessionCookieCodecTest {
         byte[] nonce = new byte[12];
         new SecureRandom().nextBytes(nonce);
         byte[] name = COOKIE_NAME.getBytes(StandardCharsets.UTF_8);
-        byte[] associatedData = ByteBuffer.allocate(name.length + 2)
-                .put(name).put(version).put(KEY_ID).array();
+        byte[] issuer = ISSUER.getBytes(StandardCharsets.UTF_8);
+        byte[] client = CLIENT_ID.getBytes(StandardCharsets.UTF_8);
+        byte[] associatedData = ByteBuffer.allocate(3 * Integer.BYTES + name.length + issuer.length + client.length + 2)
+                .putInt(name.length).put(name)
+                .putInt(issuer.length).put(issuer)
+                .putInt(client.length).put(client)
+                .put(version).put(KEY_ID).array();
 
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(128, nonce));
@@ -247,12 +258,13 @@ class SealedSessionCookieCodecTest {
         }
 
         @Test
-        @DisplayName("Should stamp format version 2 — the eleven-field layout carrying both scope sets")
-        void shouldStampFormatVersionTwo() {
-            assertEquals(2, SealedSessionCookieCodec.FORMAT_VERSION,
-                    "version 2 is the eleven-field, length-prefixed, deflated layout carrying A and S; any "
-                            + "change to the sealed field set must increment it by exactly one, and this pin "
-                            + "moves with it");
+        @DisplayName("Should stamp format version 3 — the eleven-field layout bound to issuer and client id")
+        void shouldStampFormatVersionThree() {
+            assertEquals(3, SealedSessionCookieCodec.FORMAT_VERSION,
+                    "version 3 is the eleven-field, length-prefixed, deflated layout carrying A and S, "
+                            + "authenticated with the issuer and the client id in the associated data; any "
+                            + "change to the sealed field set or to the associated data must increment it by "
+                            + "exactly one, and this pin moves with it");
         }
     }
 
@@ -291,10 +303,78 @@ class SealedSessionCookieCodecTest {
         @DisplayName("Should reject a value sealed for a different cookie name (AAD binding)")
         void shouldRejectCookieNameMismatch() throws Exception {
             String sealed = codec.seal(payload());
-            SealedSessionCookieCodec otherName = new SealedSessionCookieCodec(OTHER_COOKIE_NAME, TTL, BUDGET, key, KEY_ID);
+            SealedSessionCookieCodec otherName = new SealedSessionCookieCodec(OTHER_COOKIE_NAME, ISSUER, CLIENT_ID, TTL, BUDGET, key, KEY_ID);
 
             assertTrue(otherName.unseal(sealed).isEmpty(),
                     "the cookie name is bound into the associated data, so a value cannot be replayed under another name");
+        }
+
+        @Test
+        @DisplayName("Should reject a value sealed for another issuer under the same key (QR-215)")
+        void shouldRejectIssuerMismatch() throws Exception {
+            String sealed = codec.seal(payload());
+            SealedSessionCookieCodec otherIssuer = new SealedSessionCookieCodec(COOKIE_NAME, OTHER_ISSUER, CLIENT_ID,
+                    TTL, BUDGET, key, KEY_ID);
+
+            assertTrue(otherIssuer.unseal(sealed).isEmpty(),
+                    "the issuer is bound into the associated data, so a deployment that shares the key and "
+                            + "the cookie name but trusts another identity provider reads no session from it");
+            LogAsserts.assertSingleLogMessagePresentContaining(TestLogLevel.WARN, "authentication-tag");
+        }
+
+        @Test
+        @DisplayName("Should reject a value sealed for another client id under the same key (QR-215)")
+        void shouldRejectClientIdMismatch() throws Exception {
+            String sealed = codec.seal(payload());
+            SealedSessionCookieCodec otherClient = new SealedSessionCookieCodec(COOKIE_NAME, ISSUER, OTHER_CLIENT_ID,
+                    TTL, BUDGET, key, KEY_ID);
+
+            assertTrue(otherClient.unseal(sealed).isEmpty(),
+                    "the client id is bound into the associated data, so another client of the same identity "
+                            + "provider reads no session from it");
+            LogAsserts.assertSingleLogMessagePresentContaining(TestLogLevel.WARN, "authentication-tag");
+        }
+
+        @Test
+        @DisplayName("Should unseal a value under the same name, issuer and client id in another instance (control)")
+        void shouldUnsealUnderTheSameBinding() throws Exception {
+            String sealed = codec.seal(payload());
+            SealedSessionCookieCodec replica = new SealedSessionCookieCodec(COOKIE_NAME, ISSUER, CLIENT_ID, TTL, BUDGET,
+                    key, KEY_ID);
+
+            assertTrue(replica.unseal(sealed).isPresent(),
+                    "a replica of the same deployment holds the same key, name, issuer and client id and reads "
+                            + "the session — the binding names the deployment, not the instance");
+        }
+
+        @ParameterizedTest(name = "name ''{0}'', issuer ''{1}'', client ''{2}''")
+        @CsvSource({
+                "__Host-ab, c, d",
+                "__Host-a, bc, d",
+                "__Host-a, b, cd",
+                "__Host-abc, d, ''"
+        })
+        @DisplayName("Should keep name, issuer and client id apart: a shifted boundary is another binding")
+        void shouldNotConfuseShiftedBoundaries(String name, String issuer, String clientId) throws Exception {
+            SealedSessionCookieCodec sealing = new SealedSessionCookieCodec("__Host-a", "b", "c", TTL, BUDGET, key,
+                    KEY_ID);
+            SealedSessionCookieCodec shifted = new SealedSessionCookieCodec(name, issuer, clientId, TTL, BUDGET, key,
+                    KEY_ID);
+
+            String sealed = sealing.seal(payload());
+
+            assertAll("the three bound values are length-prefixed",
+                    () -> assertTrue(sealing.unseal(sealed).isPresent(), "the sealing codec reads its own value"),
+                    () -> assertTrue(shifted.unseal(sealed).isEmpty(),
+                            "the same characters cut at another boundary bind other associated data"));
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"", " ", "\t"})
+        @DisplayName("Should refuse a blank issuer at construction: an unbound value is never sealed")
+        void shouldRefuseABlankIssuer(String blank) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> new SealedSessionCookieCodec(COOKIE_NAME, blank, CLIENT_ID, TTL, BUDGET, key, KEY_ID));
         }
 
         /**
@@ -347,7 +427,7 @@ class SealedSessionCookieCodecTest {
         @Test
         @DisplayName("Should reject an unknown key id without trying the key it does hold")
         void shouldRejectUnknownKeyId() throws Exception {
-            SealedSessionCookieCodec otherKeyId = new SealedSessionCookieCodec(COOKIE_NAME, TTL, BUDGET, key, OTHER_KEY_ID);
+            SealedSessionCookieCodec otherKeyId = new SealedSessionCookieCodec(COOKIE_NAME, ISSUER, CLIENT_ID, TTL, BUDGET, key, OTHER_KEY_ID);
             String sealedUnderOtherId = otherKeyId.seal(payload());
 
             assertTrue(codec.unseal(sealedUnderOtherId).isEmpty(),
@@ -360,7 +440,7 @@ class SealedSessionCookieCodecTest {
         void shouldRejectValueSealedUnderWithdrawnKey() throws Exception {
             SecretKey withdrawnKey = aesKey((byte) 0x33);
             SealedSessionCookieCodec beforeTheKeyChange =
-                    new SealedSessionCookieCodec(COOKIE_NAME, TTL, BUDGET, withdrawnKey, WITHDRAWN_KEY_ID);
+                    new SealedSessionCookieCodec(COOKIE_NAME, ISSUER, CLIENT_ID, TTL, BUDGET, withdrawnKey, WITHDRAWN_KEY_ID);
             String sealedUnderWithdrawnKey = beforeTheKeyChange.seal(payload());
 
             assertTrue(codec.unseal(sealedUnderWithdrawnKey).isEmpty(),
@@ -372,7 +452,7 @@ class SealedSessionCookieCodecTest {
         @DisplayName("Should reject a value sealed under a different key")
         void shouldRejectForeignKey() throws Exception {
             SealedSessionCookieCodec foreign =
-                    new SealedSessionCookieCodec(COOKIE_NAME, TTL, BUDGET, aesKey((byte) 0x22), KEY_ID);
+                    new SealedSessionCookieCodec(COOKIE_NAME, ISSUER, CLIENT_ID, TTL, BUDGET, aesKey((byte) 0x22), KEY_ID);
             String sealedUnderForeignKey = foreign.seal(payload());
 
             assertTrue(codec.unseal(sealedUnderForeignKey).isEmpty(), "a foreign key fails the tag check");
@@ -742,7 +822,7 @@ class SealedSessionCookieCodecTest {
             // Arrange — at the login instant Max-Age carries the full TTL, which is the widest the
             // attribute ever gets, so this is the case the derivation must reproduce exactly.
             SealedSessionCookieCodec configured =
-                    new SealedSessionCookieCodec(cookieName, ttl, BUDGET, key, KEY_ID);
+                    new SealedSessionCookieCodec(cookieName, ISSUER, CLIENT_ID, ttl, BUDGET, key, KEY_ID);
             String sealed = configured.seal(payload());
 
             // Act
@@ -763,7 +843,7 @@ class SealedSessionCookieCodecTest {
             // Max-Age digits. A deliverability guard must not report a header smaller than one the
             // gateway can actually send, so the derivation is an upper bound over the whole session.
             SealedSessionCookieCodec configured =
-                    new SealedSessionCookieCodec(cookieName, ttl, BUDGET, key, KEY_ID);
+                    new SealedSessionCookieCodec(cookieName, ISSUER, CLIENT_ID, ttl, BUDGET, key, KEY_ID);
             String sealed = configured.seal(payload());
             int derived = SealedSessionCookieCodec.setCookieHeaderOverhead(cookieName, ttl);
 
@@ -785,7 +865,7 @@ class SealedSessionCookieCodecTest {
             // Max-Age digit the derivation did not count. The cap is what the javadoc already claims
             // ("at most sessionTtl"); this control is what makes the claim true rather than stated.
             SealedSessionCookieCodec configured =
-                    new SealedSessionCookieCodec(cookieName, ttl, BUDGET, key, KEY_ID);
+                    new SealedSessionCookieCodec(cookieName, ISSUER, CLIENT_ID, ttl, BUDGET, key, KEY_ID);
             String sealed = configured.seal(payload());
             int derived = SealedSessionCookieCodec.setCookieHeaderOverhead(cookieName, ttl);
 
@@ -904,7 +984,7 @@ class SealedSessionCookieCodecTest {
         @DisplayName("Should record ONE WARN for a whole re-authentication window of withdrawn-key cookies")
         void shouldLatchTheUnknownKeyIdWarn() throws Exception {
             SealedSessionCookieCodec beforeTheKeyChange =
-                    new SealedSessionCookieCodec(COOKIE_NAME, TTL, BUDGET, aesKey((byte) 0x33), WITHDRAWN_KEY_ID);
+                    new SealedSessionCookieCodec(COOKIE_NAME, ISSUER, CLIENT_ID, TTL, BUDGET, aesKey((byte) 0x33), WITHDRAWN_KEY_ID);
             String sealedUnderWithdrawnKey = beforeTheKeyChange.seal(payload());
 
             for (int request = 0; request < REPEATS; request++) {

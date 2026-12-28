@@ -131,7 +131,7 @@ class ReservedEndpointLogHygieneTest {
         SessionWidening widening = new SessionWidening((scopes, silent) -> {
             throw new AssertionError("no widening is driven here");
         }, pendingStore, bindingCodec, ORIGIN, PathParameterPolicy.REFUSE, "/dashboard", Clock.fixed(NOW, ZoneOffset.UTC));
-        return new CallbackEndpoint(exchange, pendingStore, bindingCodec, sessionBinding, SESSION_TTL, widening,
+        return new CallbackEndpoint(exchange, errorResponse -> { }, pendingStore, bindingCodec, sessionBinding, SESSION_TTL, widening,
                 new StepUpCompletionPage(ORIGIN), new StepUpResultVerifier(Clock.fixed(NOW, ZoneOffset.UTC),
                         Duration.ZERO));
     }

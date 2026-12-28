@@ -104,7 +104,7 @@ class CookieSessionBindingTest {
 
     @BeforeEach
     void setUp() {
-        codec = new SealedSessionCookieCodec(COOKIE_NAME, TTL, BUDGET, aesKey((byte) 0x11), CURRENT_KEY_ID);
+        codec = new SealedSessionCookieCodec(COOKIE_NAME, "https://idp.example.test", "test-client", TTL, BUDGET, aesKey((byte) 0x11), CURRENT_KEY_ID);
         activityCodec = new SessionActivityCookieCodec(COOKIE_NAME, aesKey((byte) 0x44), ACTIVITY_KEY_ID);
         binding = new CookieSessionBinding(codec, identitySalt(), activityCodec, TTL);
         idleBinding = new CookieSessionBinding(codec, identitySalt(), activityCodec, IDLE_TIMEOUT);
@@ -792,7 +792,7 @@ class CookieSessionBindingTest {
         @DisplayName("Should treat a cookie sealed under a withdrawn key as no session, never an error")
         void shouldRefuseCookieSealedUnderWithdrawnKey() {
             CookieSessionBinding beforeTheKeyChange = new CookieSessionBinding(
-                    new SealedSessionCookieCodec(COOKIE_NAME, TTL, BUDGET, aesKey((byte) 0x33), WITHDRAWN_KEY_ID),
+                    new SealedSessionCookieCodec(COOKIE_NAME, "https://idp.example.test", "test-client", TTL, BUDGET, aesKey((byte) 0x33), WITHDRAWN_KEY_ID),
                     identitySalt(), activityCodec, TTL);
             BoundSession sealedBeforeTheKeyChange =
                     beforeTheKeyChange.bind(session(ACCESS_TOKEN, LOGIN.plus(TTL)), LOGIN);

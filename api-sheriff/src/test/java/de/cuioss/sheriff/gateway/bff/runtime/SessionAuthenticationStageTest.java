@@ -1006,7 +1006,7 @@ class SessionAuthenticationStageTest {
             byte[] activityKey = new byte[32];
             Arrays.fill(activityKey, (byte) 0x44);
             cookieBinding = new CookieSessionBinding(
-                    new SealedSessionCookieCodec(SessionCookieCodec.DEFAULT_COOKIE_NAME, Duration.ofHours(1),
+                    new SealedSessionCookieCodec(SessionCookieCodec.DEFAULT_COOKIE_NAME, "https://idp.example.test", "test-client", Duration.ofHours(1),
                             SealedSessionCookieCodec.DEFAULT_COOKIE_VALUE_BUDGET, new SecretKeySpec(key, "AES"),
                             (byte) 1),
                     salt,

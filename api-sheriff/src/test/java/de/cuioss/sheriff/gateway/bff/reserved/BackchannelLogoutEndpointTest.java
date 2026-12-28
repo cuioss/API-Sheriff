@@ -133,7 +133,7 @@ class BackchannelLogoutEndpointTest {
         byte[] activityKey = new byte[32];
         Arrays.fill(activityKey, (byte) 0x44);
         return new CookieSessionBinding(
-                new SealedSessionCookieCodec(COOKIE_NAME, Duration.ofHours(8),
+                new SealedSessionCookieCodec(COOKIE_NAME, "https://idp.example.test", "test-client", Duration.ofHours(8),
                         SealedSessionCookieCodec.DEFAULT_COOKIE_VALUE_BUDGET, sealingKey, CURRENT_KEY_ID), salt,
                 new SessionActivityCookieCodec(COOKIE_NAME, new SecretKeySpec(activityKey, "AES"), (byte) 2),
                 Duration.ofHours(8));

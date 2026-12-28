@@ -42,6 +42,9 @@ import org.jspecify.annotations.Nullable;
  * that decodes to exactly 32 bytes; whitespace around that line, a trailing LF or CRLF included, is
  * allowed and stripped, and nothing else is. One command creates a valid file:
  * <pre>{@code openssl rand -base64 32 > session.key}</pre>
+ * A key of the right length that is plainly a placeholder — one byte or one block of bytes repeated,
+ * the all-zero key included, or a counting sequence — is refused as well: such a file is a template
+ * nobody replaced, and anyone who knows the template could seal a session of their own.
  * The file is read once, bounded to {@value #MAX_KEY_FILE_BYTES} bytes, through the read it shares
  * with the signing-key files ({@link KeyFiles}); the PEM parser of those files is never reached. Every
  * refusal names the field and the defect — never the path, the file content or a decoder message.
@@ -55,8 +58,12 @@ import org.jspecify.annotations.Nullable;
  * <p>
  * Exactly one sealing key is ever active — there is no decrypt-only companion key and no in-flight
  * rotation state. Replacing the configured key is therefore a clean break: every cookie still sealed
- * under the withdrawn key carries an unknown key id, unseals to "no session", and the browser simply
- * re-authenticates.
+ * under the withdrawn key unseals to "no session" and the browser simply re-authenticates. Which
+ * check refuses such a cookie depends on the two keys. The key id is one byte, so 255 of 256
+ * replacement keys carry another id than the withdrawn key and the cookie is refused at the key-id
+ * gate, as a key id the gateway does not hold; the remaining one carries the same id, and the cookie
+ * is refused by the authentication tag instead. The refusal is certain either way; only the recorded
+ * disposition differs ({@code unknown-key-id} or {@code authentication-tag}).
  * <p>
  * <strong>One configured key, three derived uses.</strong> The sealing key seals the session cookie.
  * The identity salt, the key id and the key of the activity cookie are each derived from it under a
@@ -65,7 +72,7 @@ import org.jspecify.annotations.Nullable;
  * key replaces all of them.
  * <p>
  * The type never logs, serialises, or {@link #toString()}s key bytes; the material is reachable only
- * through {@link #codec(String, Duration, int)}, {@link #activityCodec(String)} and
+ * through {@link #codec(String, String, String, Duration, int)}, {@link #activityCodec(String)} and
  * {@link #identitySalt()}, all of which consume it without disclosing it.
  *
  * @author API Sheriff Team
@@ -84,6 +91,13 @@ public final class CookieKeyMaterial {
     private static final String ACTIVITY_KEY_LABEL = "api-sheriff:cookie-session-activity-mac-key:v1";
     private static final String ACTIVITY_KEY_ALGORITHM = "HmacSHA256";
     private static final String KEY_FILE_FIELD = "oidc.session.key_file";
+
+    /** The longest repeated block {@link #isPlaceholder} looks for: half of the key. */
+    private static final int LONGEST_PLACEHOLDER_PERIOD = AES_256_KEY_BYTES / 2;
+
+    private static final String PLACEHOLDER_DEFECT = "holds a placeholder key — a repeated byte or block of "
+            + "bytes, or a counting sequence — and not random key material; create one with "
+            + "'openssl rand -base64 32'";
 
     /**
      * The upper bound, in bytes, of a provided key file: one 44-character base64 line of a 32-byte
@@ -107,7 +121,8 @@ public final class CookieKeyMaterial {
      * @return the resolved material
      * @throws IllegalStateException when the provided file is missing, unreadable, not a regular file
      *                               or larger than {@value #MAX_KEY_FILE_BYTES} bytes, holds no key,
-     *                               is not one line of base64, or does not decode to exactly 32 bytes
+     *                               is not one line of base64, does not decode to exactly 32 bytes,
+     *                               or holds a placeholder key
      */
     public static CookieKeyMaterial resolve(@Nullable String keyFile) {
         if (keyFile == null) {
@@ -130,12 +145,17 @@ public final class CookieKeyMaterial {
      * Builds the sealed-cookie codec over this material's one sealing key.
      *
      * @param cookieName          the session-cookie name bound into the associated data
+     * @param issuer              the resolved issuer of the identity provider, bound into the
+     *                            associated data
+     * @param clientId            the resolved OIDC client id, bound into the associated data
      * @param sessionTtl          the absolute session lifetime from login
      * @param maxCookieValueBytes the configured sealed cookie-value size budget
      * @return the codec sealing and unsealing under the current key
      */
-    public SealedSessionCookieCodec codec(String cookieName, Duration sessionTtl, int maxCookieValueBytes) {
-        return new SealedSessionCookieCodec(cookieName, sessionTtl, maxCookieValueBytes, currentKey, currentKeyId());
+    public SealedSessionCookieCodec codec(String cookieName, String issuer, String clientId, Duration sessionTtl,
+            int maxCookieValueBytes) {
+        return new SealedSessionCookieCodec(cookieName, issuer, clientId, sessionTtl, maxCookieValueBytes,
+                currentKey, currentKeyId());
     }
 
     /**
@@ -185,11 +205,17 @@ public final class CookieKeyMaterial {
      * Derives a key's wire id from the key itself, so a given key carries the same id in every
      * deployment that holds it.
      * <p>
-     * Deriving the id from the key — rather than fixing it positionally — is what makes a key change
-     * fail closed: a cookie sealed under the withdrawn key still carries the withdrawn key's id, so
-     * {@link SealedSessionCookieCodec#unseal} refuses it at the key-id gate before a {@link
-     * javax.crypto.Cipher} is even constructed. A positional id would instead hand that cookie to
-     * the replacement key and fall through to an authentication-tag failure.
+     * Deriving the id from the key — rather than fixing it positionally — is what lets a key change be
+     * told apart on the wire: a cookie sealed under the withdrawn key still carries the withdrawn key's
+     * id, so {@link SealedSessionCookieCodec#unseal} refuses it at the key-id gate before a {@link
+     * javax.crypto.Cipher} is even constructed. A positional id would instead hand every such cookie
+     * to the replacement key and fall through to an authentication-tag failure.
+     * <p>
+     * <strong>The id is a hint, not the control.</strong> It is one byte, so two unrelated keys share
+     * it with a probability of 1 in 256. A cookie sealed under a withdrawn key of the same id passes
+     * the key-id gate and is refused by the authentication tag: it is refused all the same, but under
+     * the {@code authentication-tag} disposition and not as an unknown key id. What keeps a withdrawn
+     * key out is the tag, for every key.
      */
     private static byte keyIdOf(SecretKey key) {
         try {
@@ -262,7 +288,8 @@ public final class CookieKeyMaterial {
      * copy. Copies held by the JDK are not wiped — the internal buffers of the file read, and the copy
      * each {@link SecretKey#getEncoded()} call returns. A byte outside ASCII lies outside the base64
      * alphabet. The strict standard decoder refuses any whitespace or line break inside the token, so
-     * a multi-line value or a PEM block is refused.
+     * a multi-line value or a PEM block is refused. A key of the right length that is a placeholder
+     * pattern ({@link #isPlaceholder}) is refused after the length check.
      */
     private static SecretKey decodeKey(byte[] content) {
         byte[] decoded;
@@ -276,11 +303,57 @@ public final class CookieKeyMaterial {
                 throw refusal("decodes to %d bytes; it must decode to exactly %d bytes (AES-256)"
                         .formatted(decoded.length, AES_256_KEY_BYTES));
             }
+            if (isPlaceholder(decoded)) {
+                throw refusal(PLACEHOLDER_DEFECT);
+            }
             // SecretKeySpec keeps its own copy, so the decoded bytes are wiped below.
             return new SecretKeySpec(decoded, ALGORITHM);
         } finally {
             Arrays.fill(decoded, (byte) 0);
         }
+    }
+
+    /**
+     * Whether a key of the right length is plainly a placeholder and not random material: one block
+     * of at most {@value #LONGEST_PLACEHOLDER_PERIOD} bytes repeated over the whole key — which covers
+     * the all-zero key and any other single repeated byte — or a counting sequence, in which each byte
+     * differs from the one before it by the same amount.
+     * <p>
+     * The test refuses a template, it does not measure randomness: a key derived from a passphrase or
+     * drawn from a weak generator passes. A key from a sound generator matches either pattern with a
+     * probability of less than 2<sup>-128</sup>, so no generated key is refused. The refusal names the
+     * defect only, never a byte of the key.
+     */
+    private static boolean isPlaceholder(byte[] key) {
+        return repeatsABlock(key) || countsInEqualSteps(key);
+    }
+
+    private static boolean repeatsABlock(byte[] key) {
+        for (int period = 1; period <= LONGEST_PLACEHOLDER_PERIOD; period++) {
+            if (repeatsWithPeriod(key, period)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean repeatsWithPeriod(byte[] key, int period) {
+        for (int index = period; index < key.length; index++) {
+            if (key[index] != key[index - period]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean countsInEqualSteps(byte[] key) {
+        byte step = (byte) (key[1] - key[0]);
+        for (int index = 2; index < key.length; index++) {
+            if ((byte) (key[index] - key[index - 1]) != step) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

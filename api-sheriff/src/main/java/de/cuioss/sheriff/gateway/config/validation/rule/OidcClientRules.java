@@ -26,13 +26,17 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.regex.Pattern;
 
 
 import de.cuioss.sheriff.gateway.bff.pending.PendingAuthorizationRecord;
+import de.cuioss.sheriff.gateway.bff.reserved.ReservedPathRegistry;
+import de.cuioss.sheriff.gateway.bff.reserved.ReservedPathRegistry.ReservedEndpoint;
 import de.cuioss.sheriff.gateway.config.RouteTableBuilder;
 import de.cuioss.sheriff.gateway.config.load.ConfigError;
 import de.cuioss.sheriff.gateway.config.model.GatewayConfig;
 import de.cuioss.sheriff.gateway.config.model.OidcConfig;
+import de.cuioss.sheriff.gateway.http.LocationPathReview;
 import de.cuioss.sheriff.gateway.http.PathParameterPolicy;
 import de.cuioss.sheriff.token.client.config.BackChannelOriginValidator;
 import de.cuioss.sheriff.token.commons.transport.EgressHostValidator;
@@ -66,7 +70,11 @@ import lombok.experimental.UtilityClass;
  * <p>
  * The default-return-URL rule ({@link #validateDefaultReturnUrl}) requires a declared
  * {@code oidc.login.default_return_url} to be same-origin with {@code oidc.redirect_uri}, judged by the
- * predicate the runtime applies to a request-supplied return target.
+ * predicate the runtime applies to a request-supplied return target, and to name no reserved OIDC path.
+ * <p>
+ * The logout-landing rule ({@link #validateLogoutFinalRedirect}) holds a declared
+ * {@code oidc.logout.final_redirect} to a gateway path or an absolute {@code http}/{@code https} URL,
+ * and refuses one that names a reserved OIDC path other than the login path.
  * <p>
  * Every rule appends file- and pointer-annotated {@link ConfigError}s to the shared list and never fails
  * fast (ADR-0009). Stateless, and free of framework dependencies as the pre-boot rule requires of this
@@ -85,7 +93,16 @@ public class OidcClientRules {
     // java:S1075 — a fixed JSON-pointer into the config document (schema key), not a customizable URI/filesystem path.
     @SuppressWarnings("java:S1075")
     private static final String OIDC_LOGIN_DEFAULT_RETURN_URL_POINTER = "/oidc/login/default_return_url";
+    // java:S1075 — a fixed JSON-pointer into the config document (schema key), not a customizable URI/filesystem path.
+    @SuppressWarnings("java:S1075")
+    private static final String OIDC_LOGOUT_FINAL_REDIRECT_POINTER = "/oidc/logout/final_redirect";
     private static final String OIDC_BACK_CHANNEL_ORIGIN_POINTER = "/oidc/back_channel_origin";
+
+    /** A run of {@code /}, folded to one before a landing target is compared with a reserved path. */
+    private static final Pattern SLASH_RUN = Pattern.compile("/{2,}");
+    private static final String ROOT_PATH = "/";
+    private static final String SCHEME_HTTP = "http";
+    private static final String SCHEME_HTTPS = "https";
 
     /** Where a refused {@code oidc.allowed_egress_hosts} entry is reported. */
     private static final String OIDC_ALLOWED_EGRESS_HOSTS_POINTER = "/oidc/allowed_egress_hosts";
@@ -376,6 +393,12 @@ public class OidcClientRules {
      * ({@code ;}) in the path is admitted only where the gateway-wide security profile is
      * {@code lenient}, as on a request. The value is echoed
      * through {@link RuleSupport#renderForMessage}, so it cannot forge boot log lines (CWE-117).
+     * <p>
+     * An admitted value must also name no reserved OIDC path ({@link #reservedEndpointNamedBy}). The
+     * login-initiation endpoint sends a browser that already holds a session to this value, so a value
+     * naming the login path redirects that browser to the login path for ever; naming the callback,
+     * the logout or any other reserved path lands every such browser on an endpoint that is no page of
+     * the application.
      *
      * @param gateway the bound gateway document, whose {@code oidc} block is judged
      * @param errors  the shared violation list every refusal is appended to
@@ -406,7 +429,140 @@ public class OidcClientRules {
                             + "fallback redirect target, so it must be a gateway path starting with a single "
                             + "'/' or an absolute URL on the redirect_uri origin")
                             .formatted(renderForMessage(declared))));
+            return;
         }
+        reservedEndpointNamedBy(oidc, declared).ifPresent(endpoint -> errors.add(new ConfigError(GATEWAY_FILE,
+                OIDC_LOGIN_DEFAULT_RETURN_URL_POINTER,
+                ("oidc login default_return_url '%s' names the reserved path of %s; it is where a browser is "
+                        + "sent after a login, so it must be a page of the application — a value naming the "
+                        + "login path redirects a browser that holds a session to itself without end")
+                        .formatted(renderForMessage(declared), ReservedPathRules.reservedPathKey(endpoint)))));
+    }
+
+    /**
+     * Rule: a declared {@code oidc.logout.final_redirect} must be a usable landing target that does
+     * not lead back into the logout.
+     * <p>
+     * The value is written into the {@code Location} header of every logout that ends at the gateway:
+     * the return leg, a logout without a session, and a logout the identity provider takes no part in.
+     * It is the application's landing page and may lie on another origin, so it is not held to the
+     * {@code redirect_uri} origin. What is refused:
+     * <ul>
+     *   <li>a value that is neither a gateway path starting with a single {@code /} nor an absolute
+     *       {@code http} or {@code https} URL naming a host — a blank value, a scheme-relative
+     *       {@code //host}, any other scheme, a value carrying user information, a backslash, a
+     *       control character or whitespace, and a value that does not parse;</li>
+     *   <li>a gateway path the shared {@code Location} review refuses, judged as a request-supplied
+     *       return target is ({@link PendingAuthorizationRecord#sameOrigin});</li>
+     *   <li>a value on the gateway's own origin that names a reserved OIDC path other than the login
+     *       path ({@link #reservedEndpointNamedBy}). Naming the logout path sends a browser without a
+     *       session from the logout path to the logout path for ever; the callback, the logout return
+     *       leg and the other reserved paths are no page to land on. The login path is admitted: a
+     *       logout that leads straight to a new login is a deliberate choice.</li>
+     * </ul>
+     * The value is echoed through {@link RuleSupport#renderForMessage}, so it cannot forge boot log
+     * lines (CWE-117).
+     *
+     * @param gateway the bound gateway document, whose {@code oidc} block is judged
+     * @param errors  the shared violation list every refusal is appended to
+     */
+    public static void validateLogoutFinalRedirect(GatewayConfig gateway, List<ConfigError> errors) {
+        OidcConfig oidc = gateway.oidc();
+        if (oidc == null) {
+            return;
+        }
+        OidcConfig.Logout logout = oidc.logout();
+        String declared = logout == null ? null : logout.finalRedirect();
+        if (declared == null) {
+            return;
+        }
+        PathParameterPolicy pathParameters = RouteTableBuilder.pathParameterPolicy(gateway);
+        if (!isUsableLanding(declared, pathParameters)) {
+            errors.add(new ConfigError(GATEWAY_FILE, OIDC_LOGOUT_FINAL_REDIRECT_POINTER,
+                    ("oidc logout final_redirect '%s' is not a usable landing target; it is written into the "
+                            + "Location header after a logout, so it must be a gateway path starting with a "
+                            + "single '/' or an absolute http or https URL")
+                            .formatted(renderForMessage(declared))));
+            return;
+        }
+        if (!onGatewayOrigin(declared, oidc.redirectUri(), pathParameters)) {
+            return;
+        }
+        reservedEndpointNamedBy(oidc, declared)
+                .filter(endpoint -> endpoint != ReservedEndpoint.LOGIN)
+                .ifPresent(endpoint -> errors.add(new ConfigError(GATEWAY_FILE, OIDC_LOGOUT_FINAL_REDIRECT_POINTER,
+                        ("oidc logout final_redirect '%s' names the reserved path of %s; it is where a browser "
+                                + "lands after a logout, so it must be a page of the application or the login "
+                                + "path — a value naming the logout path redirects a browser without a "
+                                + "session to itself without end")
+                                .formatted(renderForMessage(declared),
+                                        ReservedPathRules.reservedPathKey(endpoint)))));
+    }
+
+    /**
+     * Whether {@code target} is a landing target a browser can follow: a gateway path the shared
+     * review admits, or an absolute {@code http}/{@code https} URL that names a host and carries no
+     * user information. A raw backslash, control character or whitespace is refused in either form,
+     * because a browser rewrites or strips them before it resolves the {@code Location}.
+     */
+    private static boolean isUsableLanding(String target, PathParameterPolicy pathParameters) {
+        if (target.isBlank() || target.indexOf('\\') >= 0
+                || target.chars().anyMatch(c -> Character.isISOControl(c) || Character.isWhitespace(c))) {
+            return false;
+        }
+        if (target.startsWith(ROOT_PATH)) {
+            // sameOrigin decides a gateway path without reading the origin argument.
+            return PendingAuthorizationRecord.sameOrigin(target, ROOT_PATH, pathParameters);
+        }
+        try {
+            URI parsed = URI.create(target);
+            String scheme = parsed.getScheme();
+            return (SCHEME_HTTP.equalsIgnoreCase(scheme) || SCHEME_HTTPS.equalsIgnoreCase(scheme))
+                    && parsed.getHost() != null && parsed.getRawUserInfo() == null;
+        } catch (IllegalArgumentException _) {
+            return false;
+        }
+    }
+
+    /**
+     * Whether a usable landing target lies on the gateway's own origin: a gateway path always does, an
+     * absolute URL when it is same-origin with {@code redirect_uri}. Without a {@code redirect_uri}
+     * there is no origin an absolute URL could share.
+     */
+    private static boolean onGatewayOrigin(String target, String redirectUri, PathParameterPolicy pathParameters) {
+        if (target.startsWith(ROOT_PATH)) {
+            return true;
+        }
+        return redirectUri != null && PendingAuthorizationRecord.sameOrigin(target, redirectUri, pathParameters);
+    }
+
+    /**
+     * The reserved endpoint a landing target on the gateway's own origin names, if any. The target is
+     * compared the way the edge matches a request: by its path alone, the query and the fragment
+     * discarded, percent-decoded, and with every run of {@code /} folded to one — so {@code /login},
+     * {@code /login?next=x}, {@code /log%69n} and {@code //login} written as an absolute URL all name
+     * the login path. A dot segment and an encoded separator never reach this method: the shared
+     * review has refused them. A target that does not parse is compared by its raw path portion.
+     *
+     * @param oidc   the {@code oidc} block whose reserved paths are read
+     * @param target a landing target on the gateway's own origin
+     * @return the reserved endpoint whose path the target names, empty when it names none
+     */
+    private static Optional<ReservedEndpoint> reservedEndpointNamedBy(OidcConfig oidc, String target) {
+        return ReservedPathRegistry.reservedKind(oidc, landingPath(target));
+    }
+
+    private static String landingPath(String target) {
+        String path;
+        try {
+            path = URI.create(target).getPath();
+        } catch (IllegalArgumentException _) {
+            path = LocationPathReview.pathPortion(target);
+        }
+        if (path == null || path.isEmpty()) {
+            return ROOT_PATH;
+        }
+        return SLASH_RUN.matcher(path).replaceAll(ROOT_PATH);
     }
 
     /**

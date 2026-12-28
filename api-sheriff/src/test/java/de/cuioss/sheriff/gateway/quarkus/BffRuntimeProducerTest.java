@@ -217,6 +217,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -1072,6 +1073,44 @@ class BffRuntimeProducerTest {
             assertEquals(Optional.of(new SealedSessionCookieCodec.Unsealed(session)), secondBoot.unseal(sealed),
                     "two boots reading the same oidc.session.key_file seal under the same key, which is what "
                             + "lets a session survive a restart and replicas share it");
+        }
+
+        /**
+         * QR-215: the producer hands the codec the issuer and the client id of the {@code oidc} block,
+         * so two deployments that share the key file and the cookie name but are clients of another
+         * identity provider, or another client of the same one, do not read each other's cookies. The
+         * matched control is the second boot of the same deployment.
+         */
+        @ParameterizedTest(name = "issuer {0}, client {1}")
+        @CsvSource({
+                "https://other-idp.example.com, gateway-client",
+                "https://idp.example.com, other-client"})
+        @DisplayName("Should bind issuer and client id into the cookie: another deployment on the same key reads no session")
+        void shouldBindIssuerAndClientIdIntoTheSealedCookie(String otherIssuer, String otherClientId) {
+            String keyFileContent = Base64.getEncoder().encodeToString(distinctKey());
+            SealedSessionCookieCodec sealing = assembledCodecOf(
+                    producer(cookieModeOidcWithKey(keyFileContent, ISSUER, "gateway-client")).bffRuntime());
+            SealedSessionCookieCodec sameDeployment = assembledCodecOf(
+                    producer(cookieModeOidcWithKey(keyFileContent, ISSUER, "gateway-client")).bffRuntime());
+            SealedSessionCookieCodec otherDeployment = assembledCodecOf(
+                    producer(cookieModeOidcWithKey(keyFileContent, otherIssuer, otherClientId)).bffRuntime());
+            SealedSessionPayload session = cookieSession();
+
+            String sealed = assertDoesNotThrow(() -> sealing.seal(session));
+
+            assertAll("one key file, two deployments",
+                    () -> assertTrue(sameDeployment.unseal(sealed).isPresent(), "the same deployment reads it"),
+                    () -> assertEquals(Optional.empty(), otherDeployment.unseal(sealed),
+                            "the other deployment reads no session from it"));
+        }
+
+        /** Thirty-two key bytes that are no placeholder. */
+        private static byte[] distinctKey() {
+            byte[] key = new byte[32];
+            for (int index = 0; index < key.length; index++) {
+                key[index] = (byte) (0x27 + index * index);
+            }
+            return key;
         }
 
         /**
@@ -3070,14 +3109,57 @@ class BffRuntimeProducerTest {
             BffRuntime runtime = producer.bffRuntime();
             DiscoveryCacheStatus.State afterAssembly = producer.discoveryResolver().status().state();
 
-            assertThrows(RuntimeException.class, () -> login(runtime, "/"),
+            GatewayException refused = assertThrows(GatewayException.class, () -> login(runtime, "/"),
                     "a login cannot start without the provider metadata");
 
             assertAll("the failed resolution is recorded, not swallowed",
                     () -> assertEquals(DiscoveryCacheStatus.State.NOT_ATTEMPTED, afterAssembly,
                             "precondition: an unreachable issuer still assembles, because discovery is deferred"),
                     () -> assertEquals(DiscoveryCacheStatus.State.FAILED,
-                            producer.discoveryResolver().status().state()));
+                            producer.discoveryResolver().status().state()),
+                    () -> assertEquals(EventType.UPSTREAM_ERROR, refused.getEventType(),
+                            "a failed discovery is the 502 of the login contract"));
+        }
+
+        /**
+         * QR-049: the provider metadata is resolved inside the push seam, so a discovery that fails is
+         * the documented {@code 502} of the login and not the engine's own exception, which the edge
+         * answers as an unexpected failure.
+         */
+        @Test
+        @DisplayName("Should refuse a login with the 502 event and the discovery-failed reason when discovery fails")
+        void loginWithFailedDiscoveryIsRefusedWithThe502Event() {
+            BffRuntime runtime = stubProducer(stubOidc().build()).bffRuntime();
+            stub.script(StubIdentityProvider.Endpoint.DISCOVERY,
+                    StubIdentityProvider.Answer.json(503, "{\"error\":\"temporarily_unavailable\"}"));
+
+            GatewayException refused = assertThrows(GatewayException.class, () -> login(runtime, "/"));
+
+            assertAll("a login whose discovery fails",
+                    () -> assertEquals(EventType.UPSTREAM_ERROR, refused.getEventType()),
+                    () -> assertEquals(502, refused.getEventType().httpStatus(), "the edge answers 502"),
+                    () -> assertEquals("Pushed authorization request refused (discovery-failed)",
+                            refused.getMessage(), "the refusal names its reason and nothing else"),
+                    () -> assertInstanceOf(TransportException.class, refused.getCause(),
+                            "the engine failure is kept as the cause"),
+                    () -> assertEquals(List.of(),
+                            stub.received(StubIdentityProvider.Endpoint.PUSHED_AUTHORIZATION_REQUEST),
+                            "nothing was pushed"));
+            LogAsserts.assertLogMessagePresentContaining(TestLogLevel.WARN,
+                    BffLogMessages.WARN.AUTHORIZATION_PUSH_REFUSED.resolveIdentifierString());
+        }
+
+        @Test
+        @DisplayName("Should redirect a login and record no refusal when discovery answers (matched control)")
+        void loginWithAnsweringDiscoveryIsRedirected() {
+            BffRuntime runtime = stubProducer(stubOidc().build()).bffRuntime();
+            stub.script(StubIdentityProvider.Endpoint.PUSHED_AUTHORIZATION_REQUEST, pushAccepted(scriptedRequestUri()));
+
+            BffRuntime.ReservedHttpResponse answer = login(runtime, "/");
+
+            assertEquals(302, answer.status(), "the same login against an answering discovery endpoint goes through");
+            LogAsserts.assertNoLogMessagePresent(TestLogLevel.WARN,
+                    BffLogMessages.WARN.AUTHORIZATION_PUSH_REFUSED.resolveIdentifierString());
         }
 
         @Test
@@ -3088,7 +3170,7 @@ class BffRuntimeProducerTest {
             stub.script(StubIdentityProvider.Endpoint.DISCOVERY,
                     StubIdentityProvider.Answer.json(503, "{\"error\":\"temporarily_unavailable\"}"));
 
-            assertThrows(TransportException.class, () -> login(runtime, "/"),
+            assertThrows(GatewayException.class, () -> login(runtime, "/"),
                     "the first login meets a discovery endpoint that refuses");
             DiscoveryCacheStatus.State afterRefusal = producer.discoveryResolver().status().state();
             assertThrows(Exception.class, () -> login(runtime, "/"),
@@ -3419,6 +3501,59 @@ class BffRuntimeProducerTest {
                             "the silent record is consumed and no interactive record is stored"),
                     () -> assertEquals(granted, liveSessionOf(runtime, sessionCookie).grantedScopes(),
                             "the live session is left as it was"));
+        }
+
+        /**
+         * QR-235: the runtime holds an identity-provider error response to the engine's RFC 9207
+         * {@code iss} check before it honours it. On the silent attempt of a widening the
+         * {@code error} decides whether an interactive request is pushed, so an error response that
+         * names another issuer pushes nothing. The matched control is the same response naming the
+         * configured issuer.
+         */
+        @Test
+        @DisplayName("Should not re-drive a widening on an error response that names another issuer (QR-235)")
+        void shouldNotReDriveOnAnErrorResponseOfAnotherIssuer() {
+            BffRuntime runtime = scopedRuntime();
+            String sessionCookie = bind(runtime, sessionGranted(Set.of("openid", "profile")));
+            AtomicReference<BffRuntime.ReservedHttpResponse> silent = new AtomicReference<>();
+            StubIdentityProvider.ReceivedRequest silentPush = receivedBy(
+                    StubIdentityProvider.Endpoint.PUSHED_AUTHORIZATION_REQUEST,
+                    () -> silent.set(stepUp(runtime, sessionCookie, SCOPED_ROUTE_PREFIX + "/list")));
+            String foreign = "error=interaction_required&iss=" + encoded("https://other-idp.example.com")
+                    + "&state=" + encoded(silentPush.form().get(PARAM_STATE));
+            String bindingCookie = bindingCookieOf(silent.get());
+
+            BffRuntime.ReservedHttpResponse answer = callback(runtime, foreign, bindingCookie);
+
+            assertAll("an error response naming another issuer",
+                    () -> assertNotEquals(302, answer.status(), "the browser is not sent back to the identity provider"),
+                    () -> assertEquals(1,
+                            stub.received(StubIdentityProvider.Endpoint.PUSHED_AUTHORIZATION_REQUEST).size(),
+                            "no interactive request was pushed"),
+                    () -> assertEquals(0, pendingStoreOf(runtime).size(),
+                            "the silent record is consumed and nothing replaces it"));
+        }
+
+        @Test
+        @DisplayName("Should re-drive a widening on the same error response naming the configured issuer (control)")
+        void shouldReDriveOnAnErrorResponseOfTheConfiguredIssuer() {
+            BffRuntime runtime = scopedRuntime();
+            String sessionCookie = bind(runtime, sessionGranted(Set.of("openid", "profile")));
+            AtomicReference<BffRuntime.ReservedHttpResponse> silent = new AtomicReference<>();
+            StubIdentityProvider.ReceivedRequest silentPush = receivedBy(
+                    StubIdentityProvider.Endpoint.PUSHED_AUTHORIZATION_REQUEST,
+                    () -> silent.set(stepUp(runtime, sessionCookie, SCOPED_ROUTE_PREFIX + "/list")));
+            String own = "error=interaction_required&iss=" + encoded(stub.issuer())
+                    + "&state=" + encoded(silentPush.form().get(PARAM_STATE));
+            String bindingCookie = bindingCookieOf(silent.get());
+
+            BffRuntime.ReservedHttpResponse answer = callback(runtime, own, bindingCookie);
+
+            assertAll("an error response naming the configured issuer",
+                    () -> assertEquals(302, answer.status(), "the interactive attempt is started"),
+                    () -> assertEquals(2,
+                            stub.received(StubIdentityProvider.Endpoint.PUSHED_AUTHORIZATION_REQUEST).size(),
+                            "the interactive request was pushed"));
         }
 
         /**
@@ -5377,7 +5512,7 @@ class BffRuntimeProducerTest {
         void shouldDialTheIssuerWithoutTheKey() {
             BffRuntime runtime = stubProducer(publicIssuerOidc(null), new RouteTable(List.of())).bffRuntime();
 
-            assertThrows(TransportException.class, () -> StubIdentityProviderRuntime.login(runtime, "/"),
+            assertThrows(GatewayException.class, () -> StubIdentityProviderRuntime.login(runtime, "/"),
                     "without the key discovery dials the issuer, which nothing resolves");
 
             assertAll("the stub is reachable only through the origin",
@@ -5849,7 +5984,10 @@ class BffRuntimeProducerTest {
 
         private static OidcConfig oidc(String mode, int ttlSeconds, @Nullable Integer idleTimeoutSeconds) {
             byte[] key = new byte[32];
-            Arrays.fill(key, (byte) 0x11);
+            // Not a repeated byte: the key file refuses a placeholder key.
+            for (int index = 0; index < key.length; index++) {
+                key[index] = (byte) (0x11 + index * index);
+            }
             OidcConfig.Session session = OidcConfig.Session.builder()
                     .mode(mode)
                     .ttlSeconds(ttlSeconds)
@@ -6313,20 +6451,28 @@ class BffRuntimeProducerTest {
 
     private static OidcConfig cookieModeOidc() {
         byte[] key = new byte[32];
-        Arrays.fill(key, (byte) 0x11);
+        // Not a repeated byte: the key file refuses a placeholder key.
+        for (int index = 0; index < key.length; index++) {
+            key[index] = (byte) (0x11 + index * index);
+        }
         return cookieModeOidcWithKey(Base64.getEncoder().encodeToString(key));
     }
 
     /** A cookie-mode configuration whose sealing-key file holds {@code keyFileContent}. */
     private static OidcConfig cookieModeOidcWithKey(String keyFileContent) {
+        return cookieModeOidcWithKey(keyFileContent, ISSUER, "gateway-client");
+    }
+
+    /** A cookie-mode configuration for {@code issuer} and {@code clientId} over the given sealing key. */
+    private static OidcConfig cookieModeOidcWithKey(String keyFileContent, String issuer, String clientId) {
         OidcConfig.Session session = OidcConfig.Session.builder()
                 .mode("cookie")
                 .ttlSeconds(3600)
                 .keyFile(sealingKeyFile(keyFileContent))
                 .build();
         return OidcConfig.builder()
-                .issuer(ISSUER)
-                .clientId("gateway-client")
+                .issuer(issuer)
+                .clientId(clientId)
                 .clientSecret("secret")
                 .scopes(List.of("openid"))
                 .redirectUri(REDIRECT_URI)

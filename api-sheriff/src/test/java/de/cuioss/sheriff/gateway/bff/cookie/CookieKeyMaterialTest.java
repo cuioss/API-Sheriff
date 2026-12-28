@@ -29,10 +29,12 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.UnaryOperator;
+import java.util.stream.Stream;
 import javax.crypto.spec.SecretKeySpec;
 
 
 import de.cuioss.sheriff.gateway.bff.BffLogMessages;
+import de.cuioss.test.juli.LogAsserts;
 import de.cuioss.test.juli.TestLogLevel;
 import de.cuioss.test.juli.TestLoggerFactory;
 import de.cuioss.test.juli.junit5.EnableTestLogger;
@@ -41,7 +43,9 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /**
@@ -63,6 +67,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 class CookieKeyMaterialTest {
 
     private static final String FIELD = "oidc.session.key_file";
+    private static final String ISSUER = "https://idp.example.test";
+    private static final String CLIENT_ID = "test-client";
     private static final String COOKIE_NAME = "__Host-sheriff-session";
     private static final Duration TTL = Duration.ofHours(8);
     private static final int BUDGET = SealedSessionCookieCodec.DEFAULT_COOKIE_VALUE_BUDGET;
@@ -81,10 +87,64 @@ class CookieKeyMaterialTest {
 
     private int fileCounter;
 
-    private static byte[] keyBytes(byte fill) {
+    /**
+     * Deterministic key material that is no placeholder: the bytes neither repeat a block nor count in
+     * equal steps, so the key file admits it. Two seeds give two different keys.
+     */
+    private static byte[] keyBytes(byte seed) {
         byte[] material = new byte[32];
-        Arrays.fill(material, fill);
+        for (int index = 0; index < material.length; index++) {
+            material[index] = (byte) (seed + index * index);
+        }
         return material;
+    }
+
+    /** Key material of {@code length} bytes that repeats {@code block}. */
+    private static byte[] repeated(int length, int... block) {
+        byte[] material = new byte[length];
+        for (int index = 0; index < length; index++) {
+            material[index] = (byte) block[index % block.length];
+        }
+        return material;
+    }
+
+    /** Thirty-two bytes that start at {@code start} and count in steps of {@code step}. */
+    private static byte[] counting(int start, int step) {
+        byte[] material = new byte[32];
+        for (int index = 0; index < material.length; index++) {
+            material[index] = (byte) (start + index * step);
+        }
+        return material;
+    }
+
+    static Stream<Arguments> placeholderKeys() {
+        byte[] sixteen = Arrays.copyOf(keyBytes((byte) 0x42), 16);
+        byte[] twiceSixteen = new byte[32];
+        System.arraycopy(sixteen, 0, twiceSixteen, 0, 16);
+        System.arraycopy(sixteen, 0, twiceSixteen, 16, 16);
+        return Stream.of(
+                Arguments.of("all zero", new byte[32]),
+                Arguments.of("one byte repeated", repeated(32, 0x11)),
+                Arguments.of("0xFF repeated", repeated(32, 0xFF)),
+                Arguments.of("a two-byte block repeated", repeated(32, 0xAB, 0xCD)),
+                Arguments.of("a three-byte block repeated", repeated(32, 1, 2, 3)),
+                Arguments.of("the ASCII text 'changeme' repeated", repeated(32, 'c', 'h', 'a', 'n', 'g', 'e', 'm', 'e')),
+                Arguments.of("a random sixteen-byte block written twice", twiceSixteen),
+                Arguments.of("counting up from zero", counting(0, 1)),
+                Arguments.of("counting down from 0xFF", counting(0xFF, -1)),
+                Arguments.of("counting in steps of seven", counting(3, 7)));
+    }
+
+    static Stream<Arguments> admittedKeys() {
+        byte[] seventeen = repeated(32, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 99);
+        byte[] oneStepOff = counting(0, 1);
+        oneStepOff[31] = 0;
+        return Stream.of(
+                Arguments.of("deterministic non-repeating material", keyBytes((byte) 0x11)),
+                Arguments.of("an ASCII passphrase of 32 characters",
+                        "generated-keys-sealing-key-01234".getBytes(StandardCharsets.US_ASCII)),
+                Arguments.of("a block that repeats only after seventeen bytes", seventeen),
+                Arguments.of("a counting sequence broken in its last byte", oneStepOff));
     }
 
     private static SealedSessionPayload payload() {
@@ -178,7 +238,7 @@ class CookieKeyMaterialTest {
         @DisplayName("Should accept one base64 line in each whitespace form and round-trip through its codec")
         void shouldAcceptEachWhitespaceForm(AcceptedForm form) throws Exception {
             CookieKeyMaterial material = CookieKeyMaterial.resolve(keyFile(form.write(CURRENT_KEY_B64)).toString());
-            SealedSessionCookieCodec codec = material.codec(COOKIE_NAME, TTL, BUDGET);
+            SealedSessionCookieCodec codec = material.codec(COOKIE_NAME, ISSUER, CLIENT_ID, TTL, BUDGET);
 
             assertAll("provided key file, " + form,
                     () -> assertEquals(CookieKeyMaterial.Mode.PROVIDED, material.mode(),
@@ -202,10 +262,10 @@ class CookieKeyMaterialTest {
         @DisplayName("Should seal under exactly the 32 bytes the base64 line encodes")
         void shouldSealUnderTheEncodedBytes() throws Exception {
             CookieKeyMaterial material = provided(CURRENT_KEY_B64);
-            SealedSessionCookieCodec overEncodedBytes = new SealedSessionCookieCodec(COOKIE_NAME, TTL, BUDGET,
+            SealedSessionCookieCodec overEncodedBytes = new SealedSessionCookieCodec(COOKIE_NAME, ISSUER, CLIENT_ID, TTL, BUDGET,
                     new SecretKeySpec(CURRENT_KEY, "AES"), material.currentKeyId());
 
-            String sealed = material.codec(COOKIE_NAME, TTL, BUDGET).seal(payload());
+            String sealed = material.codec(COOKIE_NAME, ISSUER, CLIENT_ID, TTL, BUDGET).seal(payload());
 
             assertAll("sealing key",
                     () -> assertEquals(32, material.currentKeyLengthBytes(), "the key should be AES-256"),
@@ -227,10 +287,10 @@ class CookieKeyMaterialTest {
         @DisplayName("Should refuse a value sealed under a withdrawn key — a key change is a clean break")
         void shouldRefuseAValueSealedUnderAWithdrawnKey() throws Exception {
             CookieKeyMaterial withdrawn = provided(OTHER_KEY_B64);
-            String sealedUnderWithdrawnKey = withdrawn.codec(COOKIE_NAME, TTL, BUDGET).seal(payload());
+            String sealedUnderWithdrawnKey = withdrawn.codec(COOKIE_NAME, ISSUER, CLIENT_ID, TTL, BUDGET).seal(payload());
 
             CookieKeyMaterial replacement = provided(CURRENT_KEY_B64);
-            SealedSessionCookieCodec replacementCodec = replacement.codec(COOKIE_NAME, TTL, BUDGET);
+            SealedSessionCookieCodec replacementCodec = replacement.codec(COOKIE_NAME, ISSUER, CLIENT_ID, TTL, BUDGET);
 
             assertNotEquals(withdrawn.currentKeyId(), replacement.currentKeyId(),
                     "the two generations are distinguishable on the wire — the id follows the key, not its position");
@@ -238,6 +298,42 @@ class CookieKeyMaterialTest {
                     "there is no decrypt-only companion key, so the withdrawn generation is simply 'no session'");
             assertEquals(replacement.currentKeyId(), keyIdOf(replacementCodec.seal(payload())),
                     "new values are stamped with the one active key id");
+        }
+
+        /**
+         * QR-244: the key id is one byte derived from the key, so one withdrawn key in 256 carries the
+         * id of its replacement. The id is a hint that names the refusal; the control is the
+         * authentication tag, which refuses such a value all the same.
+         */
+        @Test
+        @DisplayName("Should refuse a value of a withdrawn key whose one-byte id collides, by the tag (QR-244)")
+        void shouldRefuseAWithdrawnKeyWithACollidingId() throws Exception {
+            CookieKeyMaterial replacement = provided(CURRENT_KEY_B64);
+            CookieKeyMaterial colliding = null;
+            for (int seed = 1; seed <= 20_000 && colliding == null; seed++) {
+                byte[] candidate = new byte[32];
+                for (int index = 0; index < candidate.length; index++) {
+                    candidate[index] = (byte) ((seed >> 8) * (index + 3) + seed + index * index * 5);
+                }
+                if (Arrays.equals(candidate, CURRENT_KEY)) {
+                    continue;
+                }
+                CookieKeyMaterial other = provided(Base64.getEncoder().encodeToString(candidate));
+                if (other.currentKeyId() == replacement.currentKeyId()) {
+                    colliding = other;
+                }
+            }
+            assertNotNull(colliding, "a one-byte id collides within a few hundred keys");
+            String sealedUnderWithdrawnKey = colliding.codec(COOKIE_NAME, ISSUER, CLIENT_ID, TTL, BUDGET).seal(payload());
+            SealedSessionCookieCodec replacementCodec = replacement.codec(COOKIE_NAME, ISSUER, CLIENT_ID, TTL, BUDGET);
+
+            assertAll("a withdrawn key with the id of its replacement",
+                    () -> assertEquals(replacement.currentKeyId(), keyIdOf(sealedUnderWithdrawnKey),
+                            "the value passes the key-id gate"),
+                    () -> assertTrue(replacementCodec.unseal(sealedUnderWithdrawnKey).isEmpty(),
+                            "the authentication tag refuses it: no session"));
+            LogAsserts.assertSingleLogMessagePresentContaining(TestLogLevel.WARN, "authentication-tag");
+            LogAsserts.assertNoLogMessagePresent(TestLogLevel.WARN, "unknown-key-id");
         }
     }
 
@@ -321,7 +417,7 @@ class CookieKeyMaterialTest {
         @DisplayName("Should keep the sealed session cookie and the activity cookie unreadable by each other's codec")
         void shouldKeepTheTwoCodecsApart() throws Exception {
             CookieKeyMaterial material = provided(CURRENT_KEY_B64);
-            SealedSessionCookieCodec sessionCodec = material.codec(COOKIE_NAME, TTL, BUDGET);
+            SealedSessionCookieCodec sessionCodec = material.codec(COOKIE_NAME, ISSUER, CLIENT_ID, TTL, BUDGET);
             SessionActivityCookieCodec activityCodec = material.activityCodec(COOKIE_NAME);
 
             assertTrue(activityCodec.verify(sessionCodec.seal(payload()), SESSION_IDENTITY, LOGIN).isEmpty(),
@@ -334,6 +430,22 @@ class CookieKeyMaterialTest {
     @Nested
     @DisplayName("Boot refusal of an unusable key file")
     class BootRefusal {
+
+        @ParameterizedTest(name = "{0}")
+        @MethodSource("de.cuioss.sheriff.gateway.bff.cookie.CookieKeyMaterialTest#placeholderKeys")
+        @DisplayName("Should refuse a placeholder key of the right length (QR-245)")
+        void shouldRefuseAPlaceholderKey(String description, byte[] placeholder) throws Exception {
+            assertRefusal(keyFile(Base64.getEncoder().encodeToString(placeholder) + "\n"), "holds a placeholder key");
+        }
+
+        @ParameterizedTest(name = "{0}")
+        @MethodSource("de.cuioss.sheriff.gateway.bff.cookie.CookieKeyMaterialTest#admittedKeys")
+        @DisplayName("Should admit key material that follows no placeholder pattern (control)")
+        void shouldAdmitKeyMaterialThatIsNoPlaceholder(String description, byte[] material) throws Exception {
+            CookieKeyMaterial resolved = provided(Base64.getEncoder().encodeToString(material));
+
+            assertEquals(CookieKeyMaterial.Mode.PROVIDED, resolved.mode(), description + " is admitted");
+        }
 
         @Test
         @DisplayName("Should refuse an empty file")
@@ -444,9 +556,9 @@ class CookieKeyMaterialTest {
         @DisplayName("Should generate a distinct key per boot, so a restart drops every session")
         void shouldGenerateADistinctKeyPerBoot() throws Exception {
             SealedSessionCookieCodec firstBoot =
-                    CookieKeyMaterial.resolve(null).codec(COOKIE_NAME, TTL, BUDGET);
+                    CookieKeyMaterial.resolve(null).codec(COOKIE_NAME, ISSUER, CLIENT_ID, TTL, BUDGET);
             SealedSessionCookieCodec secondBoot =
-                    CookieKeyMaterial.resolve(null).codec(COOKIE_NAME, TTL, BUDGET);
+                    CookieKeyMaterial.resolve(null).codec(COOKIE_NAME, ISSUER, CLIENT_ID, TTL, BUDGET);
 
             String sealedBeforeRestart = firstBoot.seal(payload());
 

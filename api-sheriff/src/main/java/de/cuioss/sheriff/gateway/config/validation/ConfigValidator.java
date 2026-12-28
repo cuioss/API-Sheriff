@@ -202,7 +202,9 @@ import de.cuioss.sheriff.gateway.config.validation.rule.ValidationRule;
  * {@link ForwardingRules}); an endpoint
  * declaring {@code scopes} must have at least one route that is not {@code require: none}, since
  * scopes act only on authenticated routes (owned by {@link AuthRules}); and a declared
- * {@code oidc.login.default_return_url} must be same-origin with {@code redirect_uri} (owned by
+ * {@code oidc.login.default_return_url} must be same-origin with {@code redirect_uri} and name no
+ * reserved OIDC path, while a declared {@code oidc.logout.final_redirect} must be a usable landing
+ * target that names no reserved OIDC path other than the login path (both owned by
  * {@link OidcClientRules}).
  * <p>
  * The application-portal rules ({@link PortalRules}) add four more, run after every rule above: a
@@ -335,6 +337,7 @@ public final class ConfigValidator {
             (gateway, endpoints, topology, errors) -> AuthRules.validateEndpointScopesNeedAuthentication(gateway,
                     endpoints, errors),
             (gateway, endpoints, topology, errors) -> OidcClientRules.validateDefaultReturnUrl(gateway, errors),
+            (gateway, endpoints, topology, errors) -> OidcClientRules.validateLogoutFinalRedirect(gateway, errors),
             (gateway, endpoints, topology, errors) -> TokenValidationRules.validateJwksEgressHosts(gateway, errors),
             (gateway, endpoints, topology, errors) -> TokenValidationRules.validateJwksRefresh(gateway, errors),
             (gateway, endpoints, topology, errors) -> PortalRules.validatePortalPathCanonical(gateway, errors),

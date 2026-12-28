@@ -706,7 +706,7 @@ public class BffRuntimeProducer {
         Predicate<String> sessionHeld;
         SessionBinding sessionBinding;
         if (session.isCookieMode()) {
-            sessionBinding = cookieSessionBinding(session, cookieName, sessionTtl, idleTimeout);
+            sessionBinding = cookieSessionBinding(session, cookieName, issuer, clientId, sessionTtl, idleTimeout);
             // A stateless binding holds no session, so it has nothing to report as gone.
             sessionHeld = sessionId -> true;
         } else {
@@ -733,8 +733,10 @@ public class BffRuntimeProducer {
         // pushes the request (ADR-0058), and the redirect keeps the engine's FlowContext while its URL
         // carries client_id and request_uri only. A refused push propagates from here as the 502
         // ScopedEngineFlows raises, before LoginFlow stores the pending record or sets the binding cookie.
+        // The seam is handed the metadata supplier, not a resolved document: it resolves the metadata
+        // itself, so a failed discovery is the same 502 and not the engine's own exception.
         LoginFlow loginFlow = new LoginFlow(
-                scopes -> scopedFlows.authorize(metadata.get(), scopes),
+                scopes -> scopedFlows.authorize(metadata, scopes),
                 pendingStore, bindingCookieCodec, gatewayOrigin, pathParameters, defaultReturnUrl, clock);
 
         // Session widening — the live-session sibling of the login flow, on the same pending store,
@@ -747,7 +749,7 @@ public class BffRuntimeProducer {
         // A refused push propagates from here, before SessionWidening stores the pending record or sets
         // the binding cookie.
         SessionWidening sessionWidening = new SessionWidening(
-                (scopes, silent) -> scopedFlows.widen(metadata.get(), scopes, silent),
+                (scopes, silent) -> scopedFlows.widen(metadata, scopes, silent),
                 pendingStore, bindingCookieCodec, gatewayOrigin, pathParameters, defaultReturnUrl, clock);
 
         // D2 callback — the CodeExchange seam reaches the engine's code exchange + token validation,
@@ -766,7 +768,14 @@ public class BffRuntimeProducer {
         // merged; the gateway hand-rolls no acr or auth_time comparison for it. It judges max_age on the
         // runtime clock with no added skew, as the local already-satisfied check does.
         StepUpResultVerifier stepUpResultVerifier = new StepUpResultVerifier(clock, Duration.ZERO);
-        CallbackEndpoint callbackEndpoint = new CallbackEndpoint(codeExchange, pendingStore, bindingCookieCodec,
+        // An identity-provider error response reaches no code exchange, so it is held to the engine's
+        // RFC 9207 iss check here, with the inputs the exchange checks a success response with: the
+        // issuer of the one back-channel configuration and what the provider metadata announces.
+        IssValidator issValidator = new IssValidator();
+        CallbackEndpoint.IssuerCheck issuerCheck = params -> issValidator.validate(clientConfiguration.getIssuer(),
+                params, metadata.get().supportsAuthorizationResponseIssParameter());
+        CallbackEndpoint callbackEndpoint = new CallbackEndpoint(codeExchange, issuerCheck, pendingStore,
+                bindingCookieCodec,
                 sessionBinding, sessionTtl, sessionWidening, completionPage, stepUpResultVerifier);
 
         // D7/D9 transparent refresh — near-expiry decision + engine RefreshFlow, session persistence.
@@ -852,7 +861,7 @@ public class BffRuntimeProducer {
         // leg answer such a challenge with its terminal 403 instead of a step_up_url.
         StepUpCoordinator.SilentSatisfaction sessionSatisfaction = BffRuntimeProducer::sessionSatisfiesChallenge;
         StepUpCoordinator stepUpCoordinator = new StepUpCoordinator(sessionSatisfaction,
-                challenge -> scopedFlows.stepUp(metadata.get(), challenge, oidc.scopes()),
+                challenge -> scopedFlows.stepUp(metadata, challenge, oidc.scopes()),
                 pendingStore, bindingCookieCodec, defaultReturnUrl, oidc.scopes(), clock);
 
         // D11 user-info fold — the ID token is validated through the engine first, then its claims are
@@ -1593,12 +1602,16 @@ public class BffRuntimeProducer {
      * The activity-cookie codec is built from the same key material, over a key derived for that cookie
      * alone, and handed to the binding together with the resolved idle timeout. It exists in cookie
      * mode only: server mode keeps the last access in its store.
+     * <p>
+     * The resolved issuer and client id are handed to the codec, which binds both into the associated
+     * data of every sealed value: a gateway that holds the same sealing key but is a client of another
+     * identity provider, or another client of the same one, does not accept the cookie.
      *
      * @throws GatewayException with {@link EventType#CONFIG_INVALID} when the sealing key file is
      *                          refused
      */
     private static SessionBinding cookieSessionBinding(OidcConfig.Session session, String cookieName,
-            Duration sessionTtl, Duration idleTimeout) {
+            String issuer, String clientId, Duration sessionTtl, Duration idleTimeout) {
         CookieKeyMaterial keyMaterial = resolveSealingKey(session.keyFile());
         Integer declaredMaxCookieSize = session.maxCookieSize();
         int maxCookieSize = declaredMaxCookieSize == null
@@ -1606,7 +1619,8 @@ public class BffRuntimeProducer {
                 : declaredMaxCookieSize;
         LOGGER.debug("Cookie-mode key material resolved: mode=%s, maxCookieSize=%s",
                 keyMaterial.mode().diagnosticName(), maxCookieSize);
-        return new CookieSessionBinding(keyMaterial.codec(cookieName, sessionTtl, maxCookieSize),
+        return new CookieSessionBinding(
+                keyMaterial.codec(cookieName, issuer, clientId, sessionTtl, maxCookieSize),
                 keyMaterial.identitySalt(), keyMaterial.activityCodec(cookieName), idleTimeout);
     }
 

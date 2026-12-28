@@ -980,8 +980,9 @@ trust store on this leg.
 | Bind a loadable store holding the CA.
 
 | Login stops working against a publicly trusted provider after you name a profile
-| Discovery fails PKIX and the login answers `500`, before the pushed authorization request or the
-  code exchange: the profile replaced the public roots.
+| Discovery fails PKIX and the login answers `502`, before the pushed authorization request or the
+  code exchange: the profile replaced the public roots. The gateway logs `WARN` `ApiSheriff-132`
+  with the reason `discovery-failed`, once.
 | Add the roots to the profile's store, or omit the profile.
 
 | Tokens validate but login fails

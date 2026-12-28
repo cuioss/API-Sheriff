@@ -225,7 +225,17 @@ version(1B) | key-id(1B) | GCM nonce(12B) | ciphertext | GCM tag(16B)
 The `version` and `key-id` bytes are bound into the GCM *associated data*, so tampering with either
 fails the tag check rather than silently selecting a different parse. The gateway holds exactly one
 sealing key: a stamped id that does not match it is refused outright -- never a try-every-key
-decrypt -- which is what makes withdrawing a key a clean, fail-closed break.
+decrypt -- which is what makes withdrawing a key a clean, fail-closed break. The id is one byte
+derived from the key, so one withdrawn key in 256 carries the id of its replacement; such a value
+passes the id gate and fails the tag check, with the same result.
+
+The associated data is, in this order: the cookie name, the issuer and the client id, each as a
+four-byte big-endian length followed by its UTF-8 bytes, then the `version` byte and the `key-id`
+byte. The length prefixes keep the three values apart. A value sealed under the same key for another
+cookie name, another identity provider or another client therefore fails the tag check. No
+deployment or instance id is bound: replicas of one deployment must read each other's cookies, and
+the sealing key is what separates two deployments. A change to the associated data raises the format
+version like a change to the sealed fields; version `3` is the first that binds issuer and client id.
 
 The *inner* plaintext (what `SealedSessionPayload.encode()` produces) is the eleven fields in
 record-declaration order, each written as a *2-byte big-endian unsigned length followed by its raw
