@@ -349,21 +349,27 @@ class SealedSessionCookieCodecTest {
 
         @ParameterizedTest(name = "name ''{0}'', issuer ''{1}'', client ''{2}''")
         @CsvSource({
-                "__Host-ab, c, d",
-                "__Host-a, bc, d",
-                "__Host-a, b, cd",
-                "__Host-abc, d, ''"
+                "__Host-a, bcd, ef",
+                "__Host-abc, d, ef",
+                "__Host-ab, c, def",
+                "__Host-ab, cde, f",
+                "__Host-abcd, e, f"
         })
         @DisplayName("Should keep name, issuer and client id apart: a shifted boundary is another binding")
         void shouldNotConfuseShiftedBoundaries(String name, String issuer, String clientId) throws Exception {
-            SealedSessionCookieCodec sealing = new SealedSessionCookieCodec("__Host-a", "b", "c", TTL, BUDGET, key,
-                    KEY_ID);
+            String sealingName = "__Host-ab";
+            String sealingIssuer = "cd";
+            String sealingClientId = "ef";
+            SealedSessionCookieCodec sealing = new SealedSessionCookieCodec(sealingName, sealingIssuer,
+                    sealingClientId, TTL, BUDGET, key, KEY_ID);
             SealedSessionCookieCodec shifted = new SealedSessionCookieCodec(name, issuer, clientId, TTL, BUDGET, key,
                     KEY_ID);
 
             String sealed = sealing.seal(payload());
 
             assertAll("the three bound values are length-prefixed",
+                    () -> assertEquals(sealingName + sealingIssuer + sealingClientId, name + issuer + clientId,
+                            "the case is the same characters: without a length prefix the two bindings are equal"),
                     () -> assertTrue(sealing.unseal(sealed).isPresent(), "the sealing codec reads its own value"),
                     () -> assertTrue(shifted.unseal(sealed).isEmpty(),
                             "the same characters cut at another boundary bind other associated data"));

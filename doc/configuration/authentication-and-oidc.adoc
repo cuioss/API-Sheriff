@@ -784,7 +784,7 @@ link:#_oidc_client_authentication[Client authentication].
   verified round-trip, a logout without a session, and a logout the IdP takes no part in. A gateway
   path with a single leading `/`, or an absolute `http` or `https` URL, which may lie on another
   origin. Refused at boot (`CONFIG_INVALID`): a blank, scheme-relative or backslash value, a value
-  holding whitespace or a control character, another scheme, a URL without a host, user information,
+  holding whitespace or a control character, another scheme, a URL without a host or with a port above 65535, user information,
   and a gateway path the `Location` review refuses. A value on the gateway's own host -- a gateway
   path, or an absolute URL naming the host of `redirect_uri` whatever its scheme and port -- is
   refused as well when the review refuses its path, when its path cannot be percent-decoded, and when

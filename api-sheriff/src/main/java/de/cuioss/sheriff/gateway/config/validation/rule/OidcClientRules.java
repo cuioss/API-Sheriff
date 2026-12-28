@@ -104,6 +104,8 @@ public class OidcClientRules {
     private static final String ROOT_PATH = "/";
     /** A fixed scheme and authority a path is parsed behind; never dialled, never compared. */
     private static final String DECODING_BASE = "path://decode";
+    /** The highest TCP port; {@link URI} parses a higher number, a browser refuses the URL. */
+    private static final int HIGHEST_PORT = 65_535;
     private static final String SCHEME_HTTP = "http";
     private static final String SCHEME_HTTPS = "https";
 
@@ -520,8 +522,8 @@ public class OidcClientRules {
 
     /**
      * Whether {@code target} is a landing target a browser can follow: a gateway path the shared
-     * review admits, or an absolute {@code http}/{@code https} URL that names a host and carries no
-     * user information. A raw backslash, control character or whitespace is refused in either form,
+     * review admits, or an absolute {@code http}/{@code https} URL that names a host, carries no
+     * user information and names no port above 65535, which {@link URI} parses and a browser does not. A raw backslash, control character or whitespace is refused in either form,
      * because a browser rewrites or strips them before it resolves the {@code Location}.
      */
     private static boolean isUsableLanding(String target, PathParameterPolicy pathParameters) {
@@ -537,7 +539,8 @@ public class OidcClientRules {
             URI parsed = URI.create(target);
             String scheme = parsed.getScheme();
             return (SCHEME_HTTP.equalsIgnoreCase(scheme) || SCHEME_HTTPS.equalsIgnoreCase(scheme))
-                    && parsed.getHost() != null && parsed.getRawUserInfo() == null;
+                    && parsed.getHost() != null && parsed.getRawUserInfo() == null
+                    && parsed.getPort() <= HIGHEST_PORT;
         } catch (IllegalArgumentException _) {
             return false;
         }

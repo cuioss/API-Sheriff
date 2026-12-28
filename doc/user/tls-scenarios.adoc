@@ -605,7 +605,7 @@ store REPLACES the platform bundle].
 
 | The BFF back-channel store missing, or supplied through `JAVA_TOOL_OPTIONS`
 | A native executable ignores that variable. Discovery, the first call of a login, fails PKIX and the
-  login answers `500`.
+  login answers `502` (`discovery-failed`).
 | Name `oidc_tls_profile`, or pass the store as command-line `-D` arguments.
 |===
 

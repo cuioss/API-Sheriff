@@ -27,6 +27,8 @@ import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.List;
 
+import de.cuioss.sheriff.gateway.bff.reserved.ReservedPathRegistry;
+import de.cuioss.sheriff.gateway.bff.reserved.ReservedPathRegistry.ReservedEndpoint;
 import de.cuioss.sheriff.gateway.config.load.ConfigError;
 import de.cuioss.sheriff.gateway.config.model.OidcConfig;
 import de.cuioss.sheriff.gateway.config.model.SecurityDefaultsConfig;
@@ -40,6 +42,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /**
@@ -254,12 +257,36 @@ class OidcClientRulesTest {
             assertHasError(errors, FINAL_REDIRECT_POINTER, "names the reserved path of " + key);
         }
 
+        /**
+         * Every reserved endpoint, read from the enum: a kind added there is a landing target these
+         * rules must refuse as well, and a fixture that does not reserve it fails here first.
+         */
+        @ParameterizedTest
+        @EnumSource(ReservedEndpoint.class)
+        @DisplayName("Should refuse the path of every reserved endpoint as a landing target, the login path for a logout excepted")
+        void shouldRefuseThePathOfEveryReservedEndpoint(ReservedEndpoint endpoint) {
+            OidcConfig fixture = reserving().login(new OidcConfig.Login("/auth/login", null))
+                    .logout(new OidcConfig.Logout(LOGOUT_PATH, LOGGED_OUT_URI, null, "/auth/backchannel"))
+                    .build();
+            String reserved = ReservedPathRegistry.registeredPath(fixture, endpoint)
+                    .orElseThrow(() -> new AssertionError("the fixture reserves no path for " + endpoint));
+
+            List<ConfigError> afterLogin = validateDefaultReturn(reserved);
+            List<ConfigError> afterLogout = validateFinalRedirect(REDIRECT_URI, reserved);
+
+            assertAll(endpoint + " at " + reserved,
+                    () -> assertTrue(refusedAt(afterLogin, DEFAULT_RETURN_POINTER),
+                            () -> "no reserved path is a page to land on after a login: " + afterLogin),
+                    () -> assertEquals(endpoint != ReservedEndpoint.LOGIN, refusedAt(afterLogout, FINAL_REDIRECT_POINTER),
+                            () -> "only the login path is a landing target after a logout: " + afterLogout));
+        }
+
         @ParameterizedTest
         @ValueSource(strings = {"/", "/signed-out", "/auth/login", "https://gateway.example.com/auth/login",
                 "https://app.example.com/", "https://app.example.com/auth/logout", "http://app.example.com/bye",
                 "HTTPS://app.example.com/bye?x=1#frag", "https://app.example.com/x/../auth/logout",
                 "https://gateway.example.com/signed-out", "http://gateway.example.com:8080/signed-out?x=1",
-                "/signed-out?x=|"})
+                "/signed-out?x=|", "https://app.example.com:65535/bye"})
         @DisplayName("Should accept a final_redirect that is an application page, the login path or another origin")
         void shouldAcceptAUsableFinalRedirect(String value) {
             List<ConfigError> errors = validateFinalRedirect(REDIRECT_URI, value);
@@ -276,7 +303,8 @@ class OidcClientRulesTest {
                 "https://gateway.example.com/auth/./logout", "https://gateway.example.com/x/../auth/logout",
                 "https://gateway.example.com/%2e/auth/logout", "http://gateway.example.com/x/../auth/logout",
                 "https://gateway.example.com/auth%2Flogout", "/auth/%zz",
-                "https://app.example.com/bye?x=|"})
+                "https://app.example.com/bye?x=|", "https://app.example.com:65536/bye",
+                "https://gateway.example.com:65536/signed-out"})
         @DisplayName("Should refuse a final_redirect that is no usable landing target")
         void shouldRefuseAnUnusableFinalRedirect(String value) {
             List<ConfigError> errors = validateFinalRedirect(REDIRECT_URI, value);

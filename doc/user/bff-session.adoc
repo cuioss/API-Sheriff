@@ -799,7 +799,7 @@ you need:
 | `oidc.login.path` | Login-initiation entry point that starts a login (optional).
 | `oidc.step_up.path` | Step-up entry point that widens the live session for the URL it is given (optional).
 | `oidc.user_info.path` | Curated identity view served to the SPA (optional).
-| `oidc.logout.path` | RP-initiated logout (optional; omitted, the gateway serves no logout endpoint).
+| `oidc.logout.path` | RP-initiated logout (optional; omitted, the gateway serves no RP-initiated logout endpoint).
 | `oidc.logout.post_logout_redirect_uri` (path) | Logout-return verification leg.
 | `oidc.logout.backchannel_path` | Back-channel logout receiver (server mode only). Every host. See <<backchannel-logout>>.
 | `oidc.client_authentication.jwks_path` | The client JWKS endpoint; default `/bff/jwks`, reserved
