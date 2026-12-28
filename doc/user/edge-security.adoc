@@ -132,7 +132,9 @@ A request path carrying a path (matrix) parameter -- `/admin;x`, or the same wit
 `profile: lenient` does not admit it, because the path is judged before a route is selected, and no
 separate key does.
 
-On a `lenient` gateway the parameter is part of the path the gateway matches, and it is forwarded.
+On a `lenient` gateway the parameter is part of the path the gateway matches, and it is forwarded
+unless the selected route refuses it: a route that declares `profile: strict` or `paranoid` answers
+`404`, or `400` with `uniform_not_found: false`, and forwards nothing.
 An upstream that strips path parameters, as Servlet containers do, then serves `/admin` for
 `/admin;x`, while the gateway selected whichever route covers `/admin;x` -- typically a broader,
 public one. The request reaches the protected resource without that resource's route, and so
@@ -141,8 +143,9 @@ without its authentication. `lenient` accepts this.
 * Select `lenient` gateway-wide only when an upstream needs matrix parameters or `;jsessionid=` URLs.
 * Then declare `security_filter: { profile: strict }` on every route that does not need them, the
   broad and public ones first, and let no public route enclose a protected path.
-* A refused request is counted as `MATRIX_PARAMETER_DETECTED` in `sheriff_security_events_total`; an
-  admitted one is not counted.
+* A request the path check refuses for its parameter is counted as `MATRIX_PARAMETER_DETECTED` in
+  `sheriff_security_events_total`; an admitted one is not counted. A request a route's
+  `allowed_paths` refuses first is recorded as a path-allowlist refusal instead.
 
 The full statement, with the route example:
 link:../configuration/security-and-edge-hardening.adoc#_the_lenient_profile[Configuration Reference -- What `lenient` admits in a path].

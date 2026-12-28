@@ -36,7 +36,8 @@ switch is the dangerous answer, because nobody can say afterwards what it disabl
 
 Two structural facts constrain the answer. First, the pre-route floor (`BasicChecksStage`) cannot be
 skipped. It yields the canonical path that route selection consumes. The profile is a per-route
-setting, and no route exists until the floor has run, so no profile can reach the floor.
+setting, and no route exists until the floor has run, so no route's profile can reach the floor; it
+runs under the gateway-wide one.
 link:0019-Reserved_BFF_paths_bypass_the_url-parameter_value_pipeline_and_the_cookie-header_length_relaxation_is_gateway-wide.adoc[ADR-0019]
 states the same property from the side of the header carve-outs. Second, a `minimal` route can be an
 authenticated route. The profile sits in a policy block, and the auth floor can come from another
@@ -171,7 +172,9 @@ reference states it in full, with the mitigations
 
 *Paths the gateway emits or serves follow the same policy.* A path a client will request may carry a
 `;` only on a `lenient` gateway: a `redirect` location, a portal `catalog.entry`, a login return
-URL, a rewritten upstream `Location`. A path the gateway itself serves never carries one, under any
+URL, a rewritten upstream `Location`. The review covers gateway-relative targets: the path of an
+absolute `redirect` location admitted by `allow_external: true` is not reviewed. A path the gateway
+itself serves never carries one, under any
 profile: the reserved OIDC paths
 (link:0089-The_boot_refuses_a_reserved_path_its_configured_spelling_cannot_reach.adoc[ADR-0089])
 and `portal.path`. One shared review, `LocationPathReview`, takes the policy as its input.

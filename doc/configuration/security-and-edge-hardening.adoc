@@ -911,7 +911,7 @@ took a broader route, and with it that route's authentication, or none:
 security_defaults:
   profile: lenient
 
-# endpoints/app.yaml -- both routes forward to the same Servlet application
+# endpoints/app.yaml, excerpt: the two routes of one endpoint, which forwards to a Servlet application
 routes:
   - id: admin
     match: { path_prefix: /admin }
@@ -923,7 +923,8 @@ routes:
 
 `GET /admin/users` selects `admin` and needs a token. `GET /admin;x/users` does not start with the
 segment `admin`, selects `site`, needs no token, and is forwarded as `/admin;x/users`, for which the
-application serves `/admin/users`. `lenient` accepts this bypass; `strict`, `paranoid` and `minimal`
+application serves `/admin/users`. The example is an excerpt, not a loadable descriptor: the
+`endpoint` wrapper with its `id` and `base_url` is left out. `lenient` accepts this bypass; `strict`, `paranoid` and `minimal`
 as the gateway-wide profile refuse the request.
 
 *Who needs it.* An upstream that reads matrix parameters (JAX-RS `@MatrixParam`, Spring
@@ -942,13 +943,16 @@ the path reaches every log and metric that records request paths.
 * Have the upstream enforce its own authorisation. The gateway cannot see which path the upstream
   resolves.
 
-*How to see it.* A refused request is counted as `MATRIX_PARAMETER_DETECTED` in
-`sheriff_security_events_total{failure_type}`. An admitted one leaves no such trace.
+*How to see it.* A request the path check refuses for its parameter is counted as
+`MATRIX_PARAMETER_DETECTED` in `sheriff_security_events_total{failure_type}`. That is every such
+request on a gateway that is not `lenient`. On a `lenient` gateway a route's `allowed_paths` is
+checked before the route's own profile, so a request it refuses first is recorded as a
+path-allowlist refusal and not under this failure type. An admitted request leaves no such trace.
 
 The paths the gateway itself serves never carry a path parameter: the boot refuses one in a reserved
 OIDC path and in `portal.path` under every profile. A path a client is sent to -- a `redirect`
 location, a portal `catalog.entry`, a login return URL, a rewritten upstream `Location` -- may carry
-one only on a `lenient` gateway. Rationale and rejected alternatives:
+one only on a `lenient` gateway. A `redirect` location that `allow_external: true` admits as an absolute URI is the exception: its path is not reviewed, so one that names the gateway's own origin with a `;` path passes the boot and the request it causes is then refused. Rationale and rejected alternatives:
 link:../adr/0024-Inbound_filter_modes_minimal_is_a_partial_disable_retaining_the_body_cap_and_path_allowlist_and_is_refused_on_authenticated_and_BFF_routes.adoc[ADR-0024].
 
 [[_the_minimal_mode]]
