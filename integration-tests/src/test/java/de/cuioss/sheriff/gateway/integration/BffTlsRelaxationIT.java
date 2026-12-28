@@ -149,12 +149,12 @@ import org.junit.jupiter.api.Test;
  * on the route {@value #SECURE_ASSET_ROUTE_ID} while {@code NO_ROUTE_MATCHED} on that route does not.
  * <p>
  * <strong>How a refused login is told from an absent route.</strong> A login the back-channel refuses
- * fails inside the gateway after the session route was selected and before the trust boundary, so the
- * shipped default answers it as the unrouted {@code 404} too (ADR-0073), not as a server
- * error. It is asserted the same way: the unrouted problem document — this descriptor declares no
- * portal, so no HTML error page is negotiated for the navigation — with no {@code Location}, together
- * with {@code PRE_TRUST_INTERNAL_FAILURE} moving {@code sheriff_errors_total} on the session route
- * {@value #SESSION_ROUTE_ID} while {@code NO_ROUTE_MATCHED} on that route does not. The first test,
+ * fails at discovery, the first call of a login, after the session route was selected. The gateway
+ * answers it as the refusal it is, {@code 502}, and not as the unrouted {@code 404}: a session route
+ * discloses itself by the login it negotiates (ADR-0073), so the honest answer reveals nothing new.
+ * It is asserted by that status with no {@code Location}, together with {@code UPSTREAM_ERROR}
+ * moving {@code sheriff_errors_total} on the session route {@value #SESSION_ROUTE_ID} while
+ * {@code NO_ROUTE_MATCHED} on that route does not. The first test,
  * whose login on the same route redirects and completes, is the matched control of the second.
  * <p>
  * <strong>What this suite does NOT prove.</strong> It does not exercise
@@ -226,7 +226,8 @@ class BffTlsRelaxationIT {
     private static final String SESSION_ROUTE_ID = "bff-session-mediated";
 
     /** The event an internal failure before the trust boundary is counted under (ADR-0073). */
-    private static final String PRE_TRUST_INTERNAL_FAILURE = "PRE_TRUST_INTERNAL_FAILURE";
+    private static final String UPSTREAM_ERROR = "UPSTREAM_ERROR";
+    private static final int DISCOVERY_FAILED_STATUS = 502;
 
     private static final String NETWORK = "sheriff-tls-relaxation";
     private static final String PROXY = "sheriff-tls-relaxation-idp";
@@ -432,16 +433,14 @@ class BffTlsRelaxationIT {
 
     /**
      * A navigation onto the session route, which would start a login, while the back-channel refuses
-     * the identity provider's certificate. The login fails inside the gateway after the route was
-     * selected and before the trust boundary, so the shipped default answers it as the unrouted
-     * {@code 404} (ADR-0073). Three facts together make that answer a refused login,
-     * rather than an absent route or a login that started:
+     * the identity provider's certificate. Discovery, the first call of the login, fails, and the
+     * gateway refuses the login with {@code 502}. Three facts together make that answer a refused
+     * login, rather than an absent route or a login that started:
      * <ul>
-     *   <li>it is exactly the unrouted problem document
-     *       ({@link UniformNotFoundAssertions#assertUnroutedProblem}) — the descriptor declares no
-     *       portal, so the {@code text/html} navigation negotiates no HTML error page;</li>
+     *   <li>its status is {@value #DISCOVERY_FAILED_STATUS}, the refusal of a login whose provider
+     *       metadata cannot be obtained;</li>
      *   <li>it carries no {@code Location}: the browser is redirected nowhere, so no login started;</li>
-     *   <li>it moves {@code sheriff_errors_total} for {@value #PRE_TRUST_INTERNAL_FAILURE} on the
+     *   <li>it moves {@code sheriff_errors_total} for {@value #UPSTREAM_ERROR} on the
      *       session route {@value #SESSION_ROUTE_ID}, read from the rig's own registry, while
      *       {@code NO_ROUTE_MATCHED} on that route does not
      *       ({@code UniformNotFoundAssertions.assertTrueEventMetered}): the route was selected, and the
@@ -453,10 +452,10 @@ class BffTlsRelaxationIT {
      */
     private static void assertLoginRefusedBeforeAnyRedirect(Rig rig, String why) {
         ExtractableResponse<Response> navigation = UniformNotFoundAssertions.assertTrueEventMetered(rig::metrics,
-                SESSION_ROUTE_ID, PRE_TRUST_INTERNAL_FAILURE, BffTlsRelaxationIT::loginNavigation);
+                SESSION_ROUTE_ID, UPSTREAM_ERROR, BffTlsRelaxationIT::loginNavigation);
         assertAll(why,
-                () -> UniformNotFoundAssertions.assertUnroutedProblem(navigation,
-                        "a login refused by the back-channel"),
+                () -> assertEquals(DISCOVERY_FAILED_STATUS, navigation.statusCode(),
+                        "a login refused by the back-channel answers the discovery refusal"),
                 () -> assertNull(navigation.header("Location"),
                         "a refused login must not redirect the browser"));
     }
