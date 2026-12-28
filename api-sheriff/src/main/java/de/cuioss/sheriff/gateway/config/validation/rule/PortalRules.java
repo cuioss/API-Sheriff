@@ -20,15 +20,14 @@ import static de.cuioss.sheriff.gateway.config.validation.rule.RuleSupport.*;
 import java.util.List;
 import java.util.Optional;
 
-
 import de.cuioss.sheriff.gateway.bff.reserved.ReservedPathRegistry;
+import de.cuioss.sheriff.gateway.config.RouteTableBuilder;
 import de.cuioss.sheriff.gateway.config.load.ConfigError;
 import de.cuioss.sheriff.gateway.config.model.CatalogConfig;
 import de.cuioss.sheriff.gateway.config.model.EndpointConfig;
 import de.cuioss.sheriff.gateway.config.model.GatewayConfig;
 import de.cuioss.sheriff.gateway.config.model.PortalConfig;
 import de.cuioss.sheriff.gateway.config.model.RouteConfig;
-import de.cuioss.sheriff.gateway.config.RouteTableBuilder;
 import de.cuioss.sheriff.gateway.http.LocationPathReview;
 import de.cuioss.sheriff.gateway.http.PathParameterPolicy;
 import lombok.experimental.UtilityClass;

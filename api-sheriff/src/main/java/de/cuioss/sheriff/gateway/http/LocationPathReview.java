@@ -120,9 +120,11 @@ import lombok.experimental.UtilityClass;
  * paths the gateway answers, and that follows the <em>gateway-wide</em> profile: a {@code lenient}
  * gateway admits a {@code ;} in a request path and every other gateway answers it {@code 400}. A
  * path a client will request is therefore reviewed under the gateway's policy, so the gateway never
- * emits a target its pre-route check refuses and never refuses to emit one that check admits (on a
- * {@code lenient} gateway a route declaring a tighter profile still refuses the request it then
- * receives, which is the route's answer, not this review's); a path the gateway itself serves is reviewed under {@link PathParameterPolicy#REFUSE} always. The policy is
+ * emits a target its pre-route check refuses for its {@code ;} and never refuses to emit one for a
+ * {@code ;} that check admits (on a {@code lenient} gateway a route declaring a tighter profile
+ * still refuses the request it then receives, which is the route's answer, not this review's); a
+ * path the gateway itself serves is reviewed under {@link PathParameterPolicy#REFUSE} always. The
+ * policy is
  * gateway-wide and never a route's, so two routes still cannot disagree, and every reader still
  * shares this one review (GW-13). Under {@link PathParameterPolicy#ADMIT} the pipeline is
  * {@code strict} with path parameters admitted and nothing else changed.

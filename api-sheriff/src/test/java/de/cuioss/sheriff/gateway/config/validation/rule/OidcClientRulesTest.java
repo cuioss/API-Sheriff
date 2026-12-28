@@ -27,7 +27,6 @@ import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.List;
 
-
 import de.cuioss.sheriff.gateway.config.load.ConfigError;
 import de.cuioss.sheriff.gateway.config.model.OidcConfig;
 import de.cuioss.sheriff.gateway.config.model.SecurityDefaultsConfig;
@@ -122,7 +121,7 @@ class OidcClientRulesTest {
                     .login(new OidcConfig.Login(null, value)).build();
 
             List<ConfigError> errors = validator.validate(validGateway().oidc(oidc)
-                    .securityDefaults(SecurityDefaultsConfig.builder().profile(profile).build()).build(),
+                            .securityDefaults(SecurityDefaultsConfig.builder().profile(profile).build()).build(),
                     List.of(), topologyWith());
 
             assertEquals(expectedRefused, refused(errors), () -> profile + " " + value + ", got: " + errors);
