@@ -700,9 +700,12 @@ enforces it and the test that pins it:
 The gate runs once, as the first check of stage 1, before the basic checks, the canonical-path
 guard and route selection. An answer written before the gate judged the request retires its
 HTTP/1.x connection as a framing rejection does: the `429` of a blocked source, the `503` of a
-refused admission, the `405` of an unknown method and a failure of stage 0
-(`GatewayEdgeFramingCorpusTest.refusedAdmissionRetiresTheConnection`,
-`GatewayEdgeSourceDetectionTest.declaredBlockAnswers429BeforeAdmission`). A well-framed
+refused admission, the `405` of an unknown method and a failure of stage 0. Tests pin the first three
+(`GatewayEdgeSourceDetectionTest.declaredBlockAnswers429BeforeAdmission`,
+`GatewayEdgeFramingCorpusTest.refusedAdmissionRetiresTheConnection` and
+`unknownMethodRetiresTheConnection`); no test raises a failure in stage 0. The price is paid under
+load: every refused request closes its connection, so a front proxy that pools connections to the
+gateway opens new ones while admission is saturated or a source is blocked. A well-framed
 request that a later stage refuses keeps its connection, and the request queued behind it is
 processed: its framing was judged, so both sides agree where it ends. No later stage changes the inbound
 header set, so there is no mutated set to validate again: request headers are immutable, and

@@ -616,6 +616,8 @@ public class GatewayEdgeRoute {
         // the request, so each ends its HTTP/1.x connection: what is queued behind a request whose
         // framing nobody judged is not processed.
         if (sourceGate != null && sourceGate.answersBlocked(ctx)) {
+            // Recorded after the answer was written, in the same turn of the event loop: the answer
+            // itself closes the connection, and no further request of it is handled in between.
             connectionRetirement.recordRetirement(ctx);
             return;
         }

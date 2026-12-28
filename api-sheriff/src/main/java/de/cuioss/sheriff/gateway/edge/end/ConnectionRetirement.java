@@ -194,7 +194,7 @@ public final class ConnectionRetirement {
      * connection is closed once the response has been written. Must be called on the event loop,
      * before the response is ended.
      * <p>
-     * It has four callers, all for an HTTP/1.x request only — an HTTP/2 rejection ends just its
+     * It is called for an HTTP/1.x request only — an HTTP/2 rejection ends just its
      * stream instead (see {@link ResponseEnds#endResponse}) — and all retire the connection because
      * the bytes behind the rejected request cannot be trusted to frame the next one:
      * <ul>
@@ -215,7 +215,10 @@ public final class ConnectionRetirement {
      *       could not finish reading (see {@link #markFramingRejection});</li>
      *   <li>the end of a relay that failed after a request body outlived the request-body deadline
      *       following the hand-over, told by the late refusal's event (see {@link #recordRetirement}
-     *       and {@code TerminalDispatch.retireFailedRelayConnection}).</li>
+     *       and {@code TerminalDispatch.retireFailedRelayConnection});</li>
+     *   <li>an answer written before the framing gate judged the request — the {@code 429} of a
+     *       blocked source and the {@code 503} of a refused admission or dispatch (see
+     *       {@link #retireUnjudgedConnection}).</li>
      * </ul>
      *
      * @param ctx the request whose connection is retired
