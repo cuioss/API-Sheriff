@@ -134,8 +134,12 @@ public final class UpstreamFailureMapper {
     }
 
     /**
-     * Meters and logs a circuit-breaker state transition. Installed by {@link UpstreamGuards#guardFor} as the
+     * Logs a circuit-breaker state transition. Installed by {@link UpstreamGuards#guardFor} as the
      * state-change consumer of each breaker it builds.
+     * <p>
+     * A transition is not counted as an event. {@link EventType#UPSTREAM_CIRCUIT_OPEN} is the {@code 503} a
+     * request is answered with, and {@link #toGatewayException} counts it once for every request an open
+     * breaker refuses; counting the opening as well made the series the sum of two different things.
      *
      * @param routeId the name of the breaker's upstream shape,
      *                {@code scheme://host:port:h2=<flag>:retry=<flag>}
@@ -145,10 +149,7 @@ public final class UpstreamFailureMapper {
         Objects.requireNonNull(routeId, "routeId");
         Objects.requireNonNull(state, "state");
         switch (state) {
-            case OPEN -> {
-                eventCounter.increment(EventType.UPSTREAM_CIRCUIT_OPEN);
-                LOGGER.warn(ApiSheriffLogMessages.WARN.CIRCUIT_BREAKER_OPEN, routeId);
-            }
+            case OPEN -> LOGGER.warn(ApiSheriffLogMessages.WARN.CIRCUIT_BREAKER_OPEN, routeId);
             case CLOSED -> LOGGER.warn(ApiSheriffLogMessages.WARN.CIRCUIT_BREAKER_CLOSED, routeId);
             default -> LOGGER.debug("Circuit breaker for route '%s' transitioned to %s", routeId, state);
         }

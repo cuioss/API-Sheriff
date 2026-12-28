@@ -15,6 +15,32 @@
  */
 package de.cuioss.sheriff.gateway.edge.upstream;
 
+import java.util.ArrayList;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
+import de.cuioss.sheriff.gateway.testsupport.Awaits;
+import de.cuioss.sheriff.gateway.testsupport.EgressTrustProfiles;
+import de.cuioss.sheriff.gateway.testsupport.LoopbackHost;
+import io.vertx.core.Future;
+import io.vertx.core.buffer.Buffer;
+import io.vertx.core.http.Http2Settings;
+import io.vertx.core.http.HttpClient;
+import io.vertx.core.http.HttpClientRequest;
+import io.vertx.core.http.HttpClientResponse;
+import io.vertx.core.http.HttpConnection;
+import io.vertx.core.http.HttpMethod;
+import io.vertx.core.http.HttpServer;
+import io.vertx.core.http.HttpServerOptions;
+import io.vertx.core.http.HttpServerRequest;
+import io.vertx.core.http.HttpServerResponse;
+import io.vertx.core.http.WebSocket;
+import io.vertx.core.http.WebSocketClient;
+import io.vertx.core.http.WebSocketConnectOptions;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.List;
@@ -129,7 +155,7 @@ class EgressClientsTest {
         Vertx vertx = Vertx.vertx();
         try {
             GatewayException refused = assertThrows(GatewayException.class,
-                    () -> new EgressClients(vertx, gateway, unbound, EgressClients.WAIT_QUEUE_FLOOR),
+                    () -> new EgressClients(vertx, gateway, unbound, EgressClients.WAIT_QUEUE_FLOOR, 1),
                     "an unbound profile refuses the boot after the in-effect WARN");
 
             String identifier = ConfigLogMessages.WARN.EGRESS_TRUST_PROFILE_IN_EFFECT.resolveIdentifierString();
@@ -164,5 +190,226 @@ class EgressClientsTest {
                 () -> assertTrue(EgressClients.UPSTREAM_DIAL_TIMEOUT_MILLIS < DispatchStage.UPSTREAM_CONNECTION_WAIT_MILLIS,
                         "a dial that does not complete fails as the upstream's before the connection wait bound "
                                 + "ends the attempt as the upstream's timeout"));
+    }
+
+    @ParameterizedTest(name = "admission_cap {0}")
+    @ValueSource(ints = {1, 5, 6, 100, 101, 2048})
+    @DisplayName("sizes the connection pool of an upstream from the admission cap")
+    void sizesThePoolFromTheAdmissionCap(int admissionCap) {
+        PoolOptions options = EgressClients.poolOptionsFor(admissionCap);
+
+        assertAll("the pool of one upstream client",
+                () -> assertEquals(admissionCap, options.getHttp1MaxSize(),
+                        "one HTTP/1.1 connection for every request the gateway admits"),
+                () -> assertEquals(Math.ceilDiv(admissionCap, EgressClients.HTTP2_STREAMS_PER_CONNECTION),
+                        options.getHttp2MaxSize(),
+                        "as many HTTP/2 connections as carry the admission cap in streams"));
+    }
+
+    @ParameterizedTest(name = "admission_cap {0}")
+    @ValueSource(ints = {0, -1})
+    @DisplayName("refuses a pool for an admission cap that is not positive")
+    void refusesAPoolForANonPositiveCap(int admissionCap) {
+        assertThrows(IllegalArgumentException.class, () -> EgressClients.poolOptionsFor(admissionCap));
+    }
+
+    @Test
+    @DisplayName("flow-controls a forced-HTTP/2 connection so that its streams cannot starve each other")
+    void flowControlsTheForcedHttp2Connection() {
+        HttpClientOptions forcedHttp2 = EgressClients.clientOptionsFor(
+                new UpstreamTarget("http", "upstream.example", 8080, true), true, null);
+
+        assertAll("the flow control of the forced-HTTP/2 client",
+                () -> assertEquals(EgressClients.HTTP2_STREAMS_PER_CONNECTION, forcedHttp2.getHttp2MultiplexingLimit()),
+                () -> assertEquals(EgressClients.HTTP2_STREAM_WINDOW_BYTES,
+                        forcedHttp2.getInitialSettings().getInitialWindowSize()),
+                () -> assertEquals(2 * forcedHttp2.getHttp2MultiplexingLimit()
+                        * forcedHttp2.getInitialSettings().getInitialWindowSize(),
+                        forcedHttp2.getHttp2ConnectionWindowSize(),
+                        "every stream of a connection can hold a full window at once, twice over"));
+    }
+
+    /**
+     * The clients the gateway builds, driven against live upstreams: the bounds above are values, and
+     * these cases show that the clients are built with them.
+     */
+    @Nested
+    @DisplayName("the clients as built")
+    class ClientsAsBuilt {
+
+        /** More than the fifty connections Vert.x gives a WebSocket client by default. */
+        private static final int RELAY_CAP = 60;
+
+        /** More than the five HTTP/1.1 connections Vert.x gives a client by default. */
+        private static final int ADMISSION_CAP = 24;
+
+        /** Larger than the window Vert.x grants a stream by default, so an unread answer stands still on it. */
+        private static final int ANSWER_BYTES = 2 * 1024 * 1024;
+
+        /** The size of one chunk of such an answer; {@link #ANSWER_BYTES} is a multiple of it. */
+        private static final int ANSWER_CHUNK_BYTES = 16_384;
+
+        /** More callers than fill the 16 MiB connection window Vert.x grants by default, at 1 MiB a stream. */
+        private static final int STALLED_CALLS = 20;
+
+        private Vertx vertx;
+        private EgressClients egress;
+
+        @BeforeEach
+        void setUp() {
+            vertx = Vertx.vertx();
+            egress = new EgressClients(vertx, GatewayConfig.builder().version(1).build(),
+                    EgressTrustProfiles.unconsulted(), ADMISSION_CAP, RELAY_CAP);
+        }
+
+        @AfterEach
+        void tearDown() throws Exception {
+            Awaits.teardown(vertx.close(), "Vert.x to close");
+        }
+
+        @Test
+        @DisplayName("the WebSocket dialer opens as many connections to one upstream as the relay cap, and no more")
+        void webSocketDialerOpensTheRelayCap() throws Exception {
+            // Arrange
+            AtomicInteger accepted = new AtomicInteger();
+            HttpServer upstream = Awaits.connect(vertx.createHttpServer()
+                    .webSocketHandler(ws -> accepted.incrementAndGet()).listen(0, LoopbackHost.ADDRESS),
+                    "the upstream to listen");
+            WebSocketClient dialer = egress.webSocketClient();
+            WebSocketConnectOptions dial = new WebSocketConnectOptions().setHost(LoopbackHost.ADDRESS)
+                    .setPort(upstream.actualPort()).setURI("/");
+
+            // Act — one dial more than the cap, none of them closed
+            List<Future<WebSocket>> dials = new ArrayList<>();
+            for (int index = 0; index <= RELAY_CAP; index++) {
+                dials.add(dialer.connect(dial));
+            }
+            Awaits.until(() -> dials.stream().filter(Future::succeeded).count() == RELAY_CAP,
+                    "as many dials as the relay cap to be established", 30);
+
+            // Assert
+            assertAll("one dial more than the relay cap",
+                    () -> assertEquals(RELAY_CAP, accepted.get(), "the upstream accepted the relay cap"),
+                    () -> assertEquals(1, dials.stream().filter(dialed -> !dialed.isComplete()).count(),
+                            "the dial past the cap waits; the relay sub-budget admits none"));
+        }
+
+        @Test
+        @DisplayName("the WebSocket dialer accepts the largest frame and is built with that bound")
+        void webSocketDialerIsBuiltWithTheFrameBound() {
+            assertEquals(EgressClients.WEBSOCKET_MAX_FRAME_BYTES, egress.webSocketClientOptions().getMaxFrameSize());
+        }
+
+        @Test
+        @DisplayName("an HTTP/1.1 upstream serves as many exchanges at once as the gateway admits")
+        void http1UpstreamServesTheAdmissionCapAtOnce() throws Exception {
+            // Arrange — an upstream that answers nobody until it has seen every request
+            List<HttpServerRequest> held = new CopyOnWriteArrayList<>();
+            HttpServer upstream = Awaits.connect(vertx.createHttpServer().requestHandler(held::add)
+                    .listen(0, LoopbackHost.ADDRESS), "the upstream to listen");
+            HttpClient client = egress.clientFor(
+                    new UpstreamTarget("http", LoopbackHost.ADDRESS, upstream.actualPort(), false));
+
+            // Act
+            List<Future<HttpClientResponse>> answers = new ArrayList<>();
+            for (int index = 0; index < ADMISSION_CAP; index++) {
+                answers.add(client.request(HttpMethod.GET, upstream.actualPort(), LoopbackHost.ADDRESS, "/")
+                        .compose(HttpClientRequest::send));
+            }
+
+            // Assert — every request is on the wire at once: none waits for another's connection
+            Awaits.until(() -> held.size() == ADMISSION_CAP, "every admitted request to reach the upstream at once", 30);
+            held.forEach(request -> request.response().end());
+            for (Future<HttpClientResponse> answer : answers) {
+                assertEquals(200, Awaits.connect(answer, "an answer").statusCode());
+            }
+        }
+
+        @Test
+        @DisplayName("calls whose answers are not read do not keep a further call on that HTTP/2 upstream from its answer")
+        void stalledHttp2CallsDoNotStarveAnother() throws Exception {
+            // Arrange
+            // An upstream that writes each answer only as fast as its stream takes it, as a streaming
+            // upstream does. One that hands a whole answer to its transport at once is no measure of the
+            // gateway's windows: a Vert.x server then starts no further stream once the bytes it has not
+            // sent pass the connection window, whatever the stream windows are.
+            HttpServer upstream = Awaits.connect(vertx.createHttpServer()
+                    .requestHandler(request -> writeAsTaken(request.response()))
+                    .listen(0, LoopbackHost.ADDRESS), "the h2c upstream to listen");
+            HttpClient client = egress.clientFor(
+                    new UpstreamTarget("http", LoopbackHost.ADDRESS, upstream.actualPort(), true));
+            for (int index = 0; index < STALLED_CALLS; index++) {
+                HttpClientResponse stalled = Awaits.connect(
+                        client.request(HttpMethod.POST, upstream.actualPort(), LoopbackHost.ADDRESS, "/")
+                                .compose(HttpClientRequest::send), "the head of a call nobody reads");
+                stalled.pause();
+            }
+
+            // Act
+            Buffer read = Awaits.connect(
+                    client.request(HttpMethod.POST, upstream.actualPort(), LoopbackHost.ADDRESS, "/")
+                            .compose(HttpClientRequest::send).compose(HttpClientResponse::body),
+                    "the answer of the call that is read");
+
+            // Assert
+            assertEquals(ANSWER_BYTES, read.length());
+        }
+
+        /** Writes {@link #ANSWER_BYTES} to {@code response}, a chunk whenever its write queue has room. */
+        private void writeAsTaken(HttpServerResponse response) {
+            response.setChunked(true);
+            Buffer chunk = Buffer.buffer(new byte[ANSWER_CHUNK_BYTES]);
+            AtomicInteger left = new AtomicInteger(ANSWER_BYTES);
+            vertx.setPeriodic(1, timer -> {
+                if (response.closed()) {
+                    vertx.cancelTimer(timer);
+                    return;
+                }
+                while (left.get() > 0 && !response.writeQueueFull()) {
+                    response.write(chunk);
+                    left.addAndGet(-ANSWER_CHUNK_BYTES);
+                }
+                if (left.get() <= 0) {
+                    vertx.cancelTimer(timer);
+                    response.end();
+                }
+            });
+        }
+
+        @Test
+        @DisplayName("streams past the per-connection bound go to a further HTTP/2 connection")
+        void streamsPastTheBoundUseAFurtherConnection() throws Exception {
+            // Arrange — an upstream that answers nobody, and counts its connections
+            Set<HttpConnection> connections = ConcurrentHashMap.newKeySet();
+            AtomicInteger requests = new AtomicInteger();
+            HttpServer upstream = Awaits.connect(vertx.createHttpServer(
+                    new HttpServerOptions().setInitialSettings(new Http2Settings().setMaxConcurrentStreams(1_000)))
+                    .requestHandler(request -> {
+                        connections.add(request.connection());
+                        requests.incrementAndGet();
+                    }).listen(0, LoopbackHost.ADDRESS), "the h2c upstream to listen");
+            EgressClients wide = new EgressClients(vertx, GatewayConfig.builder().version(1).build(),
+                    EgressTrustProfiles.unconsulted(), 2 * EgressClients.HTTP2_STREAMS_PER_CONNECTION, RELAY_CAP);
+            HttpClient client = wide.clientFor(
+                    new UpstreamTarget("http", LoopbackHost.ADDRESS, upstream.actualPort(), true));
+            int calls = EgressClients.HTTP2_STREAMS_PER_CONNECTION + 1;
+
+            // Act — the first call opens the connection and learns that the upstream would take a
+            // thousand streams on it; only then do the others follow, so nothing but the gateway's own
+            // bound can send one of them to a second connection
+            client.request(HttpMethod.POST, upstream.actualPort(), LoopbackHost.ADDRESS, "/")
+                    .compose(HttpClientRequest::send);
+            Awaits.until(() -> requests.get() == 1, "the first call to reach the upstream", 30);
+            assertEquals(1, connections.size(), "one call is on one connection");
+            for (int index = 1; index < calls; index++) {
+                client.request(HttpMethod.POST, upstream.actualPort(), LoopbackHost.ADDRESS, "/")
+                        .compose(HttpClientRequest::send);
+            }
+
+            // Assert
+            Awaits.until(() -> requests.get() == calls, "every call to reach the upstream", 30);
+            assertEquals(2, connections.size(),
+                    "the call past the bound travels on a second connection, as do its resets");
+        }
     }
 }

@@ -23,6 +23,24 @@ image::../resources/diagrams/downstream-client-planes.svg[Upstream client split 
   an aborted or evicted connection ends in a TCP `RST` and holds no local port in `TIME_WAIT`. The
   forced-HTTP/2 (gRPC) client leaves its shared connection open and resets only the offending
   stream. WebSocket routes use the edge-wide WebSocket client without connection pooling.
+  ** *Pool size.* A pool holds as many HTTP/1.x connections as `edge_hardening.admission_cap`, and its
+     wait queue as many requests, so admission and not the pool bounds the exchanges in flight. A
+     forced-HTTP/2 client opens at most 100 streams on one connection and as many connections as carry
+     the cap. The WebSocket client holds as many connections as `edge_hardening.websocket_relay_cap`.
+  ** *HTTP/2 flow control.* Each stream of a forced-HTTP/2 connection is granted a window of 65,535
+     bytes and the connection twice the sum of its 100 streams, so calls whose clients stopped reading
+     cannot take the window of a call on the same connection that is being read.
+  ** *Releasing an exchange.* An exchange that ended before its response was read whole is reset. On
+     HTTP/1.x that closes its connection. An exchange whose request and response both ended has given
+     its connection back to the pool, and releasing it closes nothing: the connection may already
+     serve another caller.
+  ** *A client that does not read.* The relay of a response waits for the client to take what was
+     written. A client that takes no byte for 30 s while the gateway has bytes for it is cut off:
+     on HTTP/1.x its connection is closed at once, on HTTP/2 its stream is reset, and the upstream
+     exchange is released. A slow client that keeps reading is served. An idle gRPC call that is ended
+     with `DEADLINE_EXCEEDED` gets its trailers only if the client takes them; otherwise its stream is
+     reset. One case remains: an HTTP/2 client whose TCP connection takes nothing holds the reset
+     unsent too, and that connection stays until the listener's idle timeout closes it.
 
 * *Resilience -- SmallRye Fault Tolerance retry and timeout, the gateway's own breaker.* Built at boot
   for HTTP, GraphQL, and gRPC routes: one guard per upstream target and retry setting, invoked around

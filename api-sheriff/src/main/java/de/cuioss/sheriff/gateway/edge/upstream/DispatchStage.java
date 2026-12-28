@@ -16,11 +16,13 @@
 package de.cuioss.sheriff.gateway.edge.upstream;
 
 import java.io.Serial;
+import java.util.Collections;
 import java.util.EnumSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.OptionalLong;
 import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -317,6 +319,14 @@ import org.jspecify.annotations.Nullable;
 public final class DispatchStage {
 
     private static final CuiLogger LOGGER = new CuiLogger(DispatchStage.class);
+
+    /**
+     * The upstream requests whose body is still being sent (see {@link #resetUpstreamRequest}). A request
+     * enters when its body is handed to it and leaves when the body's end has been passed on. One whose
+     * body never ends — an aborted or abandoned exchange — is held weakly, so it leaves with the request.
+     */
+    private static final Set<HttpClientRequest> OPEN_REQUEST_BODIES =
+            Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
 
     /** Bounds the cause-chain walk so a self-referential cause cycle cannot spin forever. */
     private static final int MAX_CAUSE_DEPTH = 16;
@@ -1504,6 +1514,9 @@ public final class DispatchStage {
                 }
             }
             body.onSettled(inFlight::end);
+            // Open from here until the body's end has been passed on to the request, which ends it.
+            requestBodyOpened(request);
+            body.onEndPassedOn(() -> requestBodyEnded(request));
             cappedBody.set(body);
             attempt.attachBody(body);
             body.startIdleClock();
@@ -1871,23 +1884,51 @@ public final class DispatchStage {
     }
 
     /**
-     * Resets an upstream request that was handed to the transport. On Vert.x 5 an HTTP/1.x
-     * {@link HttpClientRequest#reset()} no longer closes the connection once the upstream response
-     * has arrived, even while the request body is still open — the stream is then no longer in the
-     * connection's in-flight set and the reset only reports the stream reset. Because HTTP/1.x
-     * cannot cancel one exchange without closing its connection, the connection is closed here as
-     * well, abortively under {@code SO_LINGER 0} (see {@code EgressClients}); an HTTP/2 request
-     * still resets its own stream and leaves the shared connection open. A request whose response
-     * has not arrived keeps Vert.x's own reset: an unsent request leaves its pooled connection
+     * Resets an upstream request that was handed to the transport, and closes its HTTP/1.x connection
+     * where the exchange still owns it and Vert.x would leave it open.
+     * <p>
+     * HTTP/1.x cannot cancel one exchange without closing its connection, and Vert.x 5 closes it only
+     * while the response is still arriving. That leaves one case to this method: <strong>the response
+     * has arrived and the request body is still being sent</strong> — an upstream that answered before
+     * it read the whole body. The stream is then no longer in the connection's in-flight set, the reset
+     * only reports the stream reset, and the connection would stay with an exchange nobody ends; it is
+     * closed here, abortively under {@code SO_LINGER 0} (see {@code EgressClients}).
+     * <p>
+     * <strong>An exchange whose request has ended is never closed here.</strong> Vert.x hands a
+     * connection back to its pool as soon as the last byte of the response has been read from the
+     * network, which can be long before the gateway has relayed that response: the gateway may hold it
+     * paused for a client that reads slowly. A request that has ended and a response that has ended on
+     * the network make an exchange that is complete, and its connection may already carry the next
+     * caller's request — closing it would cut that caller. While the response is still arriving Vert.x's
+     * own reset closes the connection, so nothing is left for this method in that case either.
+     * <p>
+     * An HTTP/2 request resets its own stream and leaves the shared connection open. A request whose
+     * response has not arrived keeps Vert.x's own reset: an unsent request leaves its pooled connection
      * reusable for the next dispatch.
+     *
+     * @param request the upstream request to reset
      */
     public static void resetUpstreamRequest(HttpClientRequest request) {
         boolean responseArrived = request.response().succeeded();
+        boolean bodyStillSent = OPEN_REQUEST_BODIES.contains(request);
         request.reset();
         HttpVersion version = request.version();
-        if (responseArrived && (version == HttpVersion.HTTP_1_0 || version == HttpVersion.HTTP_1_1)) {
+        if (responseArrived && bodyStillSent && (version == HttpVersion.HTTP_1_0 || version == HttpVersion.HTTP_1_1)) {
             request.connection().close();
         }
+    }
+
+    /**
+     * Records that the body of {@code request} is being sent from now on, until
+     * {@link #requestBodyEnded} — which is what {@link #resetUpstreamRequest} reads.
+     */
+    static void requestBodyOpened(HttpClientRequest request) {
+        OPEN_REQUEST_BODIES.add(request);
+    }
+
+    /** Records that the body of {@code request} has been sent whole: the request has ended. */
+    static void requestBodyEnded(HttpClientRequest request) {
+        OPEN_REQUEST_BODIES.remove(request);
     }
 
     /**
@@ -2732,6 +2773,7 @@ public final class DispatchStage {
         private final AtomicBoolean settled = new AtomicBoolean();
         /** Runs once when the body settles; {@code null} while none is registered and once it has run. */
         private final AtomicReference<@Nullable Runnable> settledAction = new AtomicReference<>();
+        private final AtomicReference<@Nullable Runnable> endPassedOnAction = new AtomicReference<>();
 
         ByteCappedBodyStream(ReadStream<Buffer> delegate, long maxBytes, Runnable abortAction) {
             this(delegate, maxBytes, NO_DECLARED_LENGTH, abortAction, length -> {
@@ -2881,6 +2923,17 @@ public final class DispatchStage {
         }
 
         /**
+         * Registers what runs once the end of the body has been passed on to its consumer — the upstream
+         * request, which that end ends. It does not run for a body that was aborted, ended at its
+         * deadline or never read to its end: the request such a body was sent on stays open.
+         *
+         * @param action run once, on the thread that delivers the end
+         */
+        void onEndPassedOn(Runnable action) {
+            endPassedOnAction.set(Objects.requireNonNull(action, "action"));
+        }
+
+        /**
          * Registers {@code action} to run exactly once, the moment the body settles — at once when it already
          * has. A body settles when its end arrives, whatever is made of it, when an abort is claimed — a cap
          * breach, a framing refusal, an inbound failure, an expired clock or deadline, the gateway's own reset —
@@ -3022,6 +3075,10 @@ public final class DispatchStage {
             Handler<Void> handler = endHandler;
             if (handler != null) {
                 handler.handle(end);
+                Runnable passedOn = endPassedOnAction.getAndSet(null);
+                if (passedOn != null) {
+                    passedOn.run();
+                }
             }
         }
 

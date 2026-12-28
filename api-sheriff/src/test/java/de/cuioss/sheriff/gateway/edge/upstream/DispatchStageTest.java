@@ -586,6 +586,59 @@ class DispatchStageTest {
             assertFalse(aborted.get(), "the upstream call is not aborted while under the cap");
         }
 
+        @ParameterizedTest(name = "in chunks of {0} bytes")
+        @ValueSource(ints = {1, 3, 5, 10})
+        @DisplayName("forwards a body of exactly the cap whole")
+        void forwardsABodyOfExactlyTheCap(int chunkBytes) {
+            // Arrange
+            long cap = 10L;
+            TestReadStream source = new TestReadStream();
+            List<Buffer> forwarded = new ArrayList<>();
+            AtomicReference<Throwable> failure = new AtomicReference<>();
+            AtomicBoolean aborted = new AtomicBoolean();
+            DispatchStage.ByteCappedBodyStream capped =
+                    new DispatchStage.ByteCappedBodyStream(source, cap, () -> aborted.set(true));
+            capped.handler(forwarded::add);
+            capped.exceptionHandler(failure::set);
+            String body = "0123456789";
+
+            // Act — the last chunk brings the count to the cap, and not past it
+            for (int offset = 0; offset < body.length(); offset += chunkBytes) {
+                source.emit(Buffer.buffer(body.substring(offset, Math.min(body.length(), offset + chunkBytes))));
+            }
+
+            // Assert
+            assertAll("a body of exactly max_body_bytes",
+                    () -> assertEquals(cap, forwarded.stream().mapToLong(Buffer::length).sum(),
+                            "every byte up to the cap crossed to the upstream"),
+                    () -> assertNull(failure.get(), "a body at the cap is not refused"),
+                    () -> assertFalse(aborted.get(), "the upstream call is not aborted at the cap"));
+        }
+
+        @Test
+        @DisplayName("refuses a body one byte past the cap, at the byte that passes it")
+        void refusesABodyOneByteOverTheCap() {
+            // Arrange
+            TestReadStream source = new TestReadStream();
+            List<Buffer> forwarded = new ArrayList<>();
+            AtomicReference<Throwable> failure = new AtomicReference<>();
+            DispatchStage.ByteCappedBodyStream capped =
+                    new DispatchStage.ByteCappedBodyStream(source, 10L, () -> {
+                    });
+            capped.handler(forwarded::add);
+            capped.exceptionHandler(failure::set);
+
+            // Act — ten bytes fill the cap, the eleventh passes it
+            source.emit(Buffer.buffer("0123456789"));
+            source.emit(Buffer.buffer("X"));
+
+            // Assert
+            GatewayException refused = assertInstanceOf(GatewayException.class, failure.get());
+            assertAll("a body of max_body_bytes plus one",
+                    () -> assertEquals(EventType.CONTENT_TOO_LARGE, refused.getEventType()),
+                    () -> assertEquals(1, forwarded.size(), "the bytes up to the cap crossed, the byte past it did not"));
+        }
+
         @Test
         @DisplayName("aborts the in-flight upstream call and fails the stream when the cap is breached")
         void abortsOnBreach() {
@@ -5171,6 +5224,8 @@ class DispatchStageTest {
         private static final long GUARD_TIMEOUT_SECONDS = 30L;
         /** The marker of a slow client that never handed an upstream request over. */
         private static final long NOT_HANDED_OVER = Long.MIN_VALUE;
+        /** The response header in which the answering upstream reports how many body bytes it read. */
+        private static final String BYTES_READ_HEADER = "X-Bytes-Read";
 
         private Vertx vertx;
         private ExecutorService virtualThreadExecutor;
@@ -5251,6 +5306,52 @@ class DispatchStageTest {
                             () -> "the deadline is counted from the start of the attempt: counted from the hand-over"
                                     + " it would not pass before " + (CONNECTION_WAIT_MILLIS + DEADLINE_MILLIS)
                                     + " ms, but the body ended after " + endedAfterMillis + " ms"));
+        }
+
+        @Test
+        @DisplayName("a body that waits for its upstream connection longer than the idle timeout is served: the idle clock does not run during the wait")
+        void connectionWaitIsNotCountedAgainstTheIdleTimeout() throws Exception {
+            // Arrange — an upstream that answers once the body has ended, behind a connection wait of two
+            // idle timeouts that stays inside the deadline
+            HttpServer answering = Awaits.connect(vertx.createHttpServer()
+                            .requestHandler(request -> request.body()
+                                    .onSuccess(read -> request.response()
+                                            .putHeader(BYTES_READ_HEADER, Integer.toString(read.length())).end()))
+                            .listen(0, LoopbackHost.ADDRESS),
+                    "the answering upstream to start listening");
+            try {
+                Routed routed = Routed.of("slow-connection",
+                        new ResolvedUpstream("http", LoopbackHost.ADDRESS, answering.actualPort(), ""), false,
+                        slowToConnect(upstreamClient),
+                        Guard.create().withTimeout().duration(GUARD_TIMEOUT_SECONDS, ChronoUnit.SECONDS).done().build(),
+                        IDLE_TIMEOUT_MILLIS, DEADLINE_MILLIS, new UpstreamFailureMapper(new GatewayEventCounter()));
+                TestReadStream body = new TestReadStream();
+                String sent = Generators.letterStrings(8, 16).next();
+                long started = System.nanoTime();
+
+                // Act — the body is offered at once and ends as soon as the dispatch has taken it
+                Future<HttpClientResponse> dispatched = virtualThreadExecutor.submit(() -> routed.dispatch(
+                        HttpMethod.POST, "/upload", Map.of(), body,
+                        DispatchStage.BodyFraming.streamed(DispatchStage.NO_DECLARED_LENGTH)));
+                Awaits.until(body::subscribed, "the dispatch to take the body", Awaits.CONNECT_CEILING_SECONDS);
+                body.emit(Buffer.buffer(sent));
+                body.end();
+                HttpClientResponse response = dispatched.get(Awaits.CONNECT_CEILING_SECONDS, TimeUnit.SECONDS);
+                long answeredAfterMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+
+                // Assert
+                assertAll("a body behind a %d ms connection wait, its idle timeout %d ms"
+                                .formatted(CONNECTION_WAIT_MILLIS, IDLE_TIMEOUT_MILLIS),
+                        () -> assertEquals(200, response.statusCode(), "the upload is served, not ended as idle"),
+                        () -> assertEquals(Integer.toString(sent.length()), response.getHeader(BYTES_READ_HEADER),
+                                "the body reached the upstream whole"),
+                        () -> assertTrue(body.subscribed(), "the dispatch took the body"),
+                        () -> assertTrue(answeredAfterMillis >= CONNECTION_WAIT_MILLIS,
+                                () -> "the wait was longer than the idle timeout, but the answer came after "
+                                        + answeredAfterMillis + " ms"));
+            } finally {
+                Awaits.teardown(answering.close(), "the answering upstream to close");
+            }
         }
 
         /**

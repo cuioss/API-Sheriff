@@ -34,8 +34,10 @@ import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.events.GatewayEventCounter;
 import de.cuioss.sheriff.gateway.events.GatewayException;
 import de.cuioss.sheriff.gateway.testsupport.Awaits;
+import de.cuioss.sheriff.gateway.testsupport.BreakerLog;
 import de.cuioss.test.generator.Generators;
 import de.cuioss.test.generator.junit.EnableGeneratorController;
+import de.cuioss.test.juli.junit5.EnableTestLogger;
 import io.smallrye.faulttolerance.api.Guard;
 import jakarta.enterprise.util.TypeLiteral;
 import org.eclipse.microprofile.faulttolerance.exceptions.CircuitBreakerOpenException;
@@ -73,6 +75,7 @@ import org.junit.jupiter.params.provider.MethodSource;
  * rejection as anything but neutral.
  */
 @EnableGeneratorController
+@EnableTestLogger
 @DisplayName("UpstreamGuards — the production breaker records a gateway rejection as neutral and counts an upstream failure")
 class UpstreamGuardsTest {
 
@@ -147,7 +150,7 @@ class UpstreamGuardsTest {
                         "every rejected call surfaced its own gateway rejection, none a breaker refusal"),
                 () -> assertEquals(1, behindRan.get(), "the call behind the rejections ran its action"),
                 () -> assertEquals(ANSWER, answer, "the call behind the rejections returned its answer"),
-                () -> assertEquals(0L, eventCounter.getCount(EventType.UPSTREAM_CIRCUIT_OPEN),
+                () -> assertEquals(0L, BreakerLog.openings(),
                         "the breaker never reported opening"));
     }
 
@@ -175,7 +178,7 @@ class UpstreamGuardsTest {
                 () -> assertEquals(0, behindRan.get(), "the refused call never ran its action"),
                 () -> assertEquals(PRODUCTION_WINDOW, failingRan.get(),
                         "the breaker opened at its window and refused every failing call after it"),
-                () -> assertEquals(1L, eventCounter.getCount(EventType.UPSTREAM_CIRCUIT_OPEN),
+                () -> assertEquals(1L, BreakerLog.openings(),
                         "the breaker reported opening once to the failure mapper"));
     }
 
@@ -219,7 +222,7 @@ class UpstreamGuardsTest {
                 () -> assertInstanceOf(CircuitBreakerOpenException.class, refused,
                         "the breaker opened at the last failure and refuses the call behind it"),
                 () -> assertEquals(0, behindRan.get(), "the refused call never ran its action"),
-                () -> assertEquals(1L, eventCounter.getCount(EventType.UPSTREAM_CIRCUIT_OPEN),
+                () -> assertEquals(1L, BreakerLog.openings(),
                         "the breaker reported opening once to the failure mapper"));
     }
 
@@ -252,7 +255,7 @@ class UpstreamGuardsTest {
                     () -> assertTrue(secondTrialAdmitted, "the second client-ended trial was admitted and ran"),
                     () -> assertEquals(1, failingRan.get(),
                             "the failing call was admitted as a trial: the client-ended trials gave their permits back"),
-                    () -> assertEquals(2L, eventCounter.getCount(EventType.UPSTREAM_CIRCUIT_OPEN),
+                    () -> assertEquals(2L, BreakerLog.openings(),
                             "the failing trial reopened the breaker: the client-ended trials had not closed it"),
                     () -> assertInstanceOf(CircuitBreakerOpenException.class, refused,
                             "the reopened breaker refuses the call behind the failing trial"),
@@ -282,7 +285,7 @@ class UpstreamGuardsTest {
             assertAll("two answered trials, then a failing call",
                     () -> assertTrue(secondTrialAnswered, "the second answered trial was admitted and answered"),
                     () -> assertEquals(1, failingRan.get(), "the failing call was admitted"),
-                    () -> assertEquals(1L, eventCounter.getCount(EventType.UPSTREAM_CIRCUIT_OPEN),
+                    () -> assertEquals(1L, BreakerLog.openings(),
                             "the breaker never reopened: the two answered trials closed it"),
                     () -> assertEquals(1, behindRan.get(), "the call behind the failure ran its action"),
                     () -> assertEquals(ANSWER, answer, "the call behind the failure returned its answer"));
@@ -299,7 +302,7 @@ class UpstreamGuardsTest {
                     throw upstreamFailure();
                 }, String.class), "a failed upstream call is not answered");
             }
-            assertEquals(1L, eventCounter.getCount(EventType.UPSTREAM_CIRCUIT_OPEN),
+            assertEquals(1L, BreakerLog.openings(),
                     "a window of upstream failures opened the breaker");
             return guard;
         }

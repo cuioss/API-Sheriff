@@ -15,6 +15,7 @@
  */
 package de.cuioss.sheriff.gateway.edge.upstream;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 
@@ -108,18 +109,24 @@ class UpstreamFailureMapperTest {
         }
 
         @Test
-        @DisplayName("meters a breaker OPEN transition")
-        void recordsBreakerOpen() {
+        @DisplayName("counts a call an open breaker refused, and not the opening itself")
+        void countsRefusalsNotOpenings() {
+            // Arrange — a breaker that opens and closes twice, refusing one call in between
             mapper.recordBreakerTransition("orders", CircuitBreakerState.OPEN);
-            assertEquals(1L, eventCounter.getCount(EventType.UPSTREAM_CIRCUIT_OPEN));
-        }
-
-        @Test
-        @DisplayName("does not meter a breaker CLOSED / HALF_OPEN transition")
-        void ignoresNonOpenTransitions() {
-            mapper.recordBreakerTransition("orders", CircuitBreakerState.CLOSED);
             mapper.recordBreakerTransition("orders", CircuitBreakerState.HALF_OPEN);
-            assertEquals(0L, eventCounter.getCount(EventType.UPSTREAM_CIRCUIT_OPEN));
+            mapper.recordBreakerTransition("orders", CircuitBreakerState.CLOSED);
+            mapper.recordBreakerTransition("orders", CircuitBreakerState.OPEN);
+            long afterOpenings = eventCounter.getCount(EventType.UPSTREAM_CIRCUIT_OPEN);
+
+            // Act
+            GatewayException refused = mapper.toGatewayException(new CircuitBreakerOpenException("open"));
+
+            // Assert
+            assertAll("the UPSTREAM_CIRCUIT_OPEN count",
+                    () -> assertEquals(0L, afterOpenings, "a state change of a breaker is no refused request"),
+                    () -> assertEquals(EventType.UPSTREAM_CIRCUIT_OPEN, refused.getEventType()),
+                    () -> assertEquals(1L, eventCounter.getCount(EventType.UPSTREAM_CIRCUIT_OPEN),
+                            "one request was refused"));
         }
     }
 
