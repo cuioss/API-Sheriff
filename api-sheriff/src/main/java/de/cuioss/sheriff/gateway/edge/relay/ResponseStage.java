@@ -15,6 +15,7 @@
  */
 package de.cuioss.sheriff.gateway.edge.relay;
 
+import java.io.Serial;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
@@ -30,6 +31,7 @@ import de.cuioss.sheriff.gateway.http.ConnectionHeaders;
 import de.cuioss.sheriff.gateway.http.GatewayCookies;
 import de.cuioss.sheriff.gateway.http.UpstreamIdentityHeaders;
 import de.cuioss.sheriff.gateway.routing.LocationRewriter;
+import io.vertx.core.Context;
 import io.vertx.core.Future;
 import io.vertx.core.Handler;
 import io.vertx.core.Promise;
@@ -37,7 +39,9 @@ import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.HttpClientResponse;
 import io.vertx.core.http.HttpServerResponse;
+import io.vertx.core.streams.Pipe;
 import io.vertx.core.streams.ReadStream;
+import io.vertx.core.streams.WriteStream;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -108,14 +112,40 @@ public final class ResponseStage {
     /** The fixed {@code grpc-message} of a call the stream-idle bound ended; carries nothing either side sent. */
     private static final String STREAM_IDLE_MESSAGE = "stream-idle-timeout";
 
+    /**
+     * How long a client may take no byte of a relayed HTTP response before the relay ends the exchange:
+     * {@value} ms. The time runs while the client's write queue is full and stops whenever the queue
+     * drains, so a client that reads slowly, but reads, is never ended by it.
+     */
+    public static final long CLIENT_READ_STALL_MILLIS = 30_000L;
+
     private final UpstreamSetCookieFilter upstreamSetCookies;
+    private final long clientReadStallMillis;
 
     /**
      * @param gatewayCookies the gateway's own cookies — an upstream {@code Set-Cookie} line naming one
      *                       of them is not relayed under any {@code cookies} policy
      */
     public ResponseStage(GatewayCookies gatewayCookies) {
+        this(gatewayCookies, CLIENT_READ_STALL_MILLIS);
+    }
+
+    /**
+     * <strong>Test-only.</strong> A stage with the given client read-stall bound in place of the fixed
+     * {@link #CLIENT_READ_STALL_MILLIS}, so a test can observe the bound without waiting for it. Public
+     * only because those tests live outside this package; no configuration key or system property
+     * reaches it.
+     *
+     * @param gatewayCookies        the gateway's own cookies
+     * @param clientReadStallMillis the client read-stall bound in milliseconds, positive
+     * @throws IllegalArgumentException when the bound is not positive
+     */
+    public ResponseStage(GatewayCookies gatewayCookies, long clientReadStallMillis) {
+        if (clientReadStallMillis <= 0) {
+            throw new IllegalArgumentException("clientReadStallMillis must be positive: " + clientReadStallMillis);
+        }
         this.upstreamSetCookies = new UpstreamSetCookieFilter(gatewayCookies);
+        this.clientReadStallMillis = clientReadStallMillis;
     }
 
     /**
@@ -217,16 +247,38 @@ public final class ResponseStage {
      * response open: the pipe is told not to end it on either outcome, since a Vert.x pipe ends its
      * destination on a failure by default, so the caller's failure path ends it through the same end
      * rule instead.
+     * <p>
+     * <strong>A client that takes no byte for the read-stall bound is cut off.</strong> A relay whose
+     * client does not read stands still with its admission permit and its upstream connection, and the
+     * idle timeout of the client's connection does not end it: any frame the client sends restarts that.
+     * So the time the client's write queue stays full is bounded ({@link ClientReadStall}); at the bound
+     * the pipe is closed and the returned future fails with {@link ClientReadStalled}. The client
+     * response is left open, as for every other failure; the caller releases the upstream exchange and
+     * ends a response nothing can be written to
+     * ({@link de.cuioss.sheriff.gateway.edge.end.ResponseEnds#abortResponse}).
      */
-    private static Future<Void> pipeThenEnd(HttpClientResponse upstream, HttpServerResponse client,
-            ResponseEnd end) {
+    private Future<Void> pipeThenEnd(HttpClientResponse upstream, HttpServerResponse client, ResponseEnd end) {
         Promise<Void> relayed = Promise.promise();
-        upstream.pipe().endOnComplete(false).to(client).onComplete(piped -> {
+        Pipe<Buffer> pipe = upstream.pipe().endOnComplete(false);
+        ClientReadStall stall = new ClientReadStall(client, clientReadStallMillis, () -> {
+            // Failed first: closing the pipe fails it as well, and the relay is to report the stall.
+            relayed.tryFail(new ClientReadStalled("the client took no byte of the relayed response for "
+                    + clientReadStallMillis + " ms"));
+            pipe.close();
+        });
+        pipe.to(stall).onComplete(piped -> {
+            stall.stop();
             if (piped.failed()) {
-                relayed.fail(piped.cause());
+                relayed.tryFail(piped.cause());
                 return;
             }
-            end.end(client::end).onComplete(relayed);
+            end.end(client::end).onComplete(ended -> {
+                if (ended.succeeded()) {
+                    relayed.tryComplete();
+                } else {
+                    relayed.tryFail(ended.cause());
+                }
+            });
         });
         return relayed.future();
     }
@@ -281,11 +333,16 @@ public final class ResponseStage {
      * {@code idleBound} once the body stream is set up and stops it when the relay settles. Every
      * upstream frame it relays counts as activity, as does every request frame of the stream
      * {@link GrpcStreamIdleBound#watch watched} by the same bound. When the bound expires — no frame in
-     * either direction for its whole timeout — the relay resets the upstream request, which fails the
-     * body stream, and ends the client response through {@code end} with the trailers
-     * {@code grpc-status: 4} ({@code DEADLINE_EXCEEDED}) and {@code grpc-message: stream-idle-timeout}
-     * in place of the upstream's. Any other failure of the body stream fails the returned future and
-     * leaves the client response open, as before.
+     * either direction for its whole timeout — the relay ends the call itself: it closes the body
+     * stream's pipe, resets the upstream request and ends the client response through {@code end} with
+     * the trailers {@code grpc-status: 4} ({@code DEADLINE_EXCEEDED}) and
+     * {@code grpc-message: stream-idle-timeout} in place of the upstream's. It does not wait for the
+     * reset to fail the pipe: a stream the upstream has finished cannot be reset, and its pipe — paused
+     * for a client that reads nothing — would never settle. A client whose write queue is full at that
+     * moment could not be sent the trailers either: the returned future then fails with
+     * {@link ClientReadStalled} and the response is left to the caller, as it is for a stalled HTTP relay.
+     * Any other failure of the body stream fails the returned future and leaves the client response
+     * open, as before.
      *
      * @param upstream           the upstream response (body + trailers still streaming)
      * @param client             the client response write stream
@@ -328,26 +385,35 @@ public final class ResponseStage {
         client.setChunked(true);
 
         Promise<Void> relayed = Promise.promise();
-        AtomicBoolean idleExpired = new AtomicBoolean();
+        // Whichever of the pipe and the expiry comes first settles the relay; the other finds it settled.
+        AtomicBoolean settled = new AtomicBoolean();
+        Pipe<Buffer> pipe = new WatchedStream(upstream, idleBound::recordActivity).pipe().endOnComplete(false);
         idleBound.expiry().onSuccess(expired -> {
-            // Set before the reset, so the failure the reset causes below is read as this expiry.
-            idleExpired.set(true);
+            if (!settled.compareAndSet(false, true)) {
+                return;
+            }
+            pipe.close();
             DispatchStage.resetUpstreamRequest(upstream.request());
+            if (client.writeQueueFull()) {
+                relayed.fail(new ClientReadStalled("the client of an idle gRPC call takes no byte"));
+                return;
+            }
+            client.putTrailer(GRPC_STATUS_TRAILER, Integer.toString(GrpcStatusMapper.DEADLINE_EXCEEDED));
+            client.putTrailer(GRPC_MESSAGE_TRAILER, STREAM_IDLE_MESSAGE);
+            end.end(client::end).onComplete(relayed);
         });
-        new WatchedStream(upstream, idleBound::recordActivity).pipe().endOnComplete(false).to(client)
-                .onComplete(piped -> {
-                    idleBound.stop();
-                    if (piped.succeeded()) {
-                        relayTrailers(upstream, client, notModifiedEnabled, cookies, keepIdentityHeaders);
-                    } else if (idleExpired.get()) {
-                        client.putTrailer(GRPC_STATUS_TRAILER, Integer.toString(GrpcStatusMapper.DEADLINE_EXCEEDED));
-                        client.putTrailer(GRPC_MESSAGE_TRAILER, STREAM_IDLE_MESSAGE);
-                    } else {
-                        relayed.fail(piped.cause());
-                        return;
-                    }
-                    end.end(client::end).onComplete(relayed);
-                });
+        pipe.to(client).onComplete(piped -> {
+            if (!settled.compareAndSet(false, true)) {
+                return;
+            }
+            idleBound.stop();
+            if (piped.failed()) {
+                relayed.fail(piped.cause());
+                return;
+            }
+            relayTrailers(upstream, client, notModifiedEnabled, cookies, keepIdentityHeaders);
+            end.end(client::end).onComplete(relayed);
+        });
         // Started only once the body stream is set up, so a relay that fails to start arms nothing.
         idleBound.start();
         return relayed.future();
@@ -581,6 +647,124 @@ public final class ResponseStage {
             }
             // Outside the monitor: the relay's reaction resets the upstream request.
             expired.tryComplete();
+        }
+    }
+
+    /**
+     * The failure of a relay whose client takes no byte of the response: an HTTP relay whose client took
+     * none for the read-stall bound, or a gRPC relay whose stream-idle bound expired while nothing could
+     * be written to the client. Nothing can be written to such a response any more, so it is not ended
+     * but aborted. Carries no stack trace: it names a client's behaviour, not a place in the code.
+     *
+     * @since 1.0
+     */
+    public static final class ClientReadStalled extends IllegalStateException {
+
+        @Serial
+        private static final long serialVersionUID = 1L;
+
+        ClientReadStalled(String message) {
+            super(message);
+        }
+
+        @Override
+        public synchronized Throwable fillInStackTrace() {
+            return this;
+        }
+    }
+
+    /**
+     * The client response as the relay's pipe writes to it, with the time its write queue stays full
+     * bounded. The pipe asks {@link #writeQueueFull()} after every chunk and registers a drain handler
+     * when the answer is yes; the bound starts at that answer and is lifted by the drain. A queue that
+     * is still full when the bound ends has not drained once in that time: the client took nothing.
+     * <p>
+     * The timer is set on the Vert.x context the relay runs on, which is the client connection's event
+     * loop, so nothing here is shared between threads. A relay started off any context — a unit test
+     * that drives the stage directly — arms no timer.
+     */
+    private static final class ClientReadStall implements WriteStream<Buffer> {
+
+        private static final long NO_TIMER = -1L;
+
+        private final HttpServerResponse client;
+        private final long stallMillis;
+        private final Runnable onStall;
+        private final @Nullable Vertx vertx;
+        private long timer = NO_TIMER;
+        private boolean stopped;
+
+        ClientReadStall(HttpServerResponse client, long stallMillis, Runnable onStall) {
+            this.client = client;
+            this.stallMillis = stallMillis;
+            this.onStall = onStall;
+            Context context = Vertx.currentContext();
+            this.vertx = context == null ? null : context.owner();
+        }
+
+        /** Lifts the bound for good: the relay has settled. */
+        void stop() {
+            stopped = true;
+            disarm();
+        }
+
+        private void arm() {
+            if (vertx != null && !stopped && timer == NO_TIMER) {
+                timer = vertx.setTimer(stallMillis, _ -> {
+                    timer = NO_TIMER;
+                    if (!stopped) {
+                        stopped = true;
+                        onStall.run();
+                    }
+                });
+            }
+        }
+
+        private void disarm() {
+            if (vertx != null && timer != NO_TIMER) {
+                vertx.cancelTimer(timer);
+                timer = NO_TIMER;
+            }
+        }
+
+        @Override
+        public boolean writeQueueFull() {
+            boolean full = client.writeQueueFull();
+            if (full) {
+                arm();
+            }
+            return full;
+        }
+
+        @Override
+        public WriteStream<Buffer> drainHandler(@Nullable Handler<Void> handler) {
+            client.drainHandler(handler == null ? null : drained -> {
+                disarm();
+                handler.handle(drained);
+            });
+            return this;
+        }
+
+        @Override
+        public Future<Void> write(Buffer data) {
+            return client.write(data);
+        }
+
+        @Override
+        public Future<Void> end() {
+            return client.end();
+        }
+
+        @Override
+        public WriteStream<Buffer> setWriteQueueMaxSize(int maxSize) {
+            client.setWriteQueueMaxSize(maxSize);
+            return this;
+        }
+
+        @Override
+        public WriteStream<Buffer> exceptionHandler(@Nullable Handler<Throwable> handler) {
+            client.exceptionHandler(handler);
+            return this;
         }
     }
 

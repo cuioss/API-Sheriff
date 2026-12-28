@@ -1,0 +1,785 @@
+/*
+ * Copyright © 2025-present CUI-OpenSource-Software (info@cuioss.de)
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package de.cuioss.sheriff.gateway.edge.relay;
+
+import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.InetSocketAddress;
+import java.nio.ByteBuffer;
+import java.nio.channels.SocketChannel;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+
+
+import de.cuioss.sheriff.gateway.bff.session.SessionRelayRegistry;
+import de.cuioss.sheriff.gateway.config.model.AuthConfig;
+import de.cuioss.sheriff.gateway.config.model.MatchConfig;
+import de.cuioss.sheriff.gateway.config.model.Protocol;
+import de.cuioss.sheriff.gateway.config.model.Require;
+import de.cuioss.sheriff.gateway.config.model.ResolvedUpstream;
+import de.cuioss.sheriff.gateway.edge.relay.WebSocketRelayStage.RelayObserver;
+import de.cuioss.sheriff.gateway.edge.upstream.UpstreamFailureMapper;
+import de.cuioss.sheriff.gateway.events.GatewayEventCounter;
+import de.cuioss.sheriff.gateway.routing.Route;
+import de.cuioss.sheriff.gateway.testsupport.Awaits;
+import de.cuioss.sheriff.gateway.testsupport.LoopbackHost;
+import de.cuioss.test.generator.Generators;
+import de.cuioss.test.generator.junit.EnableGeneratorController;
+import io.vertx.core.Vertx;
+import io.vertx.core.buffer.Buffer;
+import io.vertx.core.http.HttpServer;
+import io.vertx.core.http.HttpServerOptions;
+import io.vertx.core.http.ServerWebSocket;
+import io.vertx.core.http.UpgradeRejectedException;
+import io.vertx.core.http.WebSocket;
+import io.vertx.core.http.WebSocketClient;
+import io.vertx.core.http.WebSocketClientOptions;
+import io.vertx.core.http.WebSocketConnectOptions;
+import io.vertx.core.http.WebSocketFrame;
+import io.vertx.core.http.WebSocketFrameType;
+import io.vertx.core.net.NetServer;
+import io.vertx.core.net.NetSocket;
+import io.vertx.ext.web.Router;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+
+/**
+ * The wire contract of an established {@link WebSocketRelayStage} relay, driven over live sockets
+ * with peers that misbehave on purpose: a peer that does not read, a peer that floods control frames,
+ * a fragment that ends inside a character, an upstream that never answers its handshake or closes
+ * without closing its connection.
+ * <p>
+ * Every test stands up a relay-only front server — one route handing the request straight to a fresh
+ * stage, as {@code WebSocketRelayStageTest} does — against an upstream of its own. Where the Vert.x
+ * WebSocket client cannot produce the bytes a case needs, the client side is a plain socket speaking
+ * the framing by hand.
+ */
+@EnableGeneratorController
+@DisplayName("WebSocketRelayStage — wire contract against peers that misbehave")
+@Tag("isolated-fork")
+class WebSocketRelayContractTest {
+
+    /** The largest payload a control frame may carry. */
+    private static final int CONTROL_PAYLOAD = 125;
+
+    /** How much a flooding client may send before the flood counts as never held back. */
+    private static final long FLOOD_CEILING_BYTES = 96L * 1024 * 1024;
+
+    /** How long a sender must be refused every byte before it counts as held back. */
+    private static final long STALL_MILLIS = 1_500;
+
+    /** Frames of this size, sent {@link #STREAM_FRAMES} times, outgrow every socket buffer on the way. */
+    private static final int STREAM_FRAME_BYTES = 16 * 1024;
+    private static final int STREAM_FRAMES = 2_000;
+
+    private static final String SUBPROTOCOL = "graphql-transport-ws";
+
+    private Vertx vertx;
+    private WebSocketClient dialer;
+    private WebSocketClient wsClient;
+    private final List<HttpServer> servers = new ArrayList<>();
+    private final List<NetServer> netServers = new ArrayList<>();
+
+    @BeforeEach
+    void setUp() {
+        vertx = Vertx.vertx();
+        dialer = vertx.createWebSocketClient();
+        wsClient = vertx.createWebSocketClient();
+    }
+
+    @AfterEach
+    void tearDown() throws Exception {
+        Awaits.teardown(wsClient.close(), "the WebSocket client to close");
+        // The servers before the dialer: a raw upstream that keeps its connection open after a close frame
+        // would otherwise hold the dialer's leg for the Vert.x closing timeout.
+        for (HttpServer server : servers) {
+            Awaits.teardown(server.close(), "a test server to close");
+        }
+        for (NetServer server : netServers) {
+            Awaits.teardown(server.close(), "a raw test server to close");
+        }
+        Awaits.teardown(dialer.close(), "the relay's dialer to close");
+        Awaits.teardown(vertx.close(), "Vert.x to close");
+    }
+
+    @Nested
+    @DisplayName("backpressure — a peer that does not read holds the relay back")
+    class Backpressure {
+
+        @Test
+        @DisplayName("a client that floods pings and reads nothing is held back")
+        void pingFloodFromANonReadingClientIsHeldBack() throws Exception {
+            // Arrange
+            int relayPort = relayOver(echoUpstream(frame -> {
+            }));
+
+            // Act
+            try (RawClient client = RawClient.upgrade(relayPort, List.of())) {
+                Flood flood = client.floodWithoutReading(maskedPing());
+
+                // Assert
+                assertTrue(flood.heldBack(), "the relay stopped reading the flood after "
+                        + flood.bytesSent() + " bytes; a relay that reads on answers every ping into a queue "
+                        + "nobody empties");
+            }
+        }
+
+        @Test
+        @DisplayName("a client that reads its pongs is not held back")
+        void pingsFromAReadingClientAllPass() throws Exception {
+            // Arrange
+            AtomicInteger pingsAtUpstream = new AtomicInteger();
+            int relayPort = relayOver(echoUpstream(frame -> {
+                if (frame.isPing()) {
+                    pingsAtUpstream.incrementAndGet();
+                }
+            }));
+            WebSocket socket = Awaits.connect(wsClient.connect(relayOptions(relayPort)), "the upgrade");
+            AtomicInteger pongs = new AtomicInteger();
+            socket.pongHandler(pong -> pongs.incrementAndGet());
+            int pings = 500;
+
+            // Act
+            for (int index = 0; index < pings; index++) {
+                socket.writePing(Buffer.buffer("p" + index));
+            }
+
+            // Assert
+            Awaits.until(() -> pingsAtUpstream.get() == pings && pongs.get() >= pings,
+                    "every ping to reach the upstream and to be answered", 30);
+            assertAll("pings of a client that reads",
+                    () -> assertEquals(pings, pingsAtUpstream.get(), "every ping reached the upstream"),
+                    () -> assertTrue(pongs.get() >= pings, "every ping was answered"));
+        }
+
+        @Test
+        @DisplayName("an upstream that does not read holds the client back, and every frame arrives once it reads")
+        void nonReadingUpstreamHoldsTheClientBack() throws Exception {
+            // Arrange
+            AtomicReference<ServerWebSocket> upstreamLeg = new AtomicReference<>();
+            List<Integer> received = new CopyOnWriteArrayList<>();
+            int upstreamPort = listen(vertx.createHttpServer().webSocketHandler(ws -> {
+                ws.pause();
+                ws.frameHandler(frame -> received.add(frame.binaryData().getInt(0)));
+                upstreamLeg.set(ws);
+            }));
+            int relayPort = relayOver(upstreamPort);
+            WebSocket socket = Awaits.connect(wsClient.connect(relayOptions(relayPort)), "the upgrade");
+            FramePump pump = new FramePump(socket);
+
+            // Act
+            pump.start();
+            boolean heldBack = pump.awaitHeldBack();
+            int sentWhileHeld = pump.sent();
+            upstreamLeg.get().resume();
+            Awaits.until(() -> received.size() == STREAM_FRAMES, "every frame to reach the upstream", 60);
+
+            // Assert
+            assertAll("a relay whose upstream stopped reading",
+                    () -> assertTrue(heldBack, "the client was held back after " + sentWhileHeld + " frames"),
+                    () -> assertEquals(sequence(STREAM_FRAMES), List.copyOf(received),
+                            "every frame arrived once, in order, after the upstream read again"));
+        }
+
+        @Test
+        @DisplayName("a client that does not read holds the upstream back, and every byte arrives once it reads")
+        void nonReadingClientHoldsTheUpstreamBack() throws Exception {
+            // Arrange
+            AtomicReference<FramePump> upstreamPump = new AtomicReference<>();
+            int upstreamPort = listen(vertx.createHttpServer().webSocketHandler(ws -> {
+                FramePump pump = new FramePump(ws);
+                upstreamPump.set(pump);
+                pump.start();
+            }));
+            int relayPort = relayOver(upstreamPort);
+
+            // Act
+            try (RawClient client = RawClient.upgrade(relayPort, List.of())) {
+                Awaits.until(() -> upstreamPump.get() != null, "the upstream to accept the relay's dial", 30);
+                boolean heldBack = upstreamPump.get().awaitHeldBack();
+                int sentWhileHeld = upstreamPump.get().sent();
+                long read = client.readAtLeast((long) STREAM_FRAMES * STREAM_FRAME_BYTES);
+
+                // Assert
+                assertAll("a relay whose client stopped reading",
+                        () -> assertTrue(heldBack, "the upstream was held back after " + sentWhileHeld + " frames"),
+                        () -> assertEquals(STREAM_FRAMES, upstreamPump.get().sent(),
+                                "the upstream sent every frame once the client read again"),
+                        () -> assertTrue(read >= (long) STREAM_FRAMES * STREAM_FRAME_BYTES,
+                                "the client read every payload byte"));
+            }
+        }
+    }
+
+    @Nested
+    @DisplayName("frames — relayed byte for byte")
+    class Frames {
+
+        @Test
+        @DisplayName("a text fragment that ends inside a character keeps its bytes")
+        void fragmentEndingInsideACharacterKeepsItsBytes() throws Exception {
+            // Arrange — "é" is C3 A9; the first fragment ends between the two bytes
+            List<Recorded> atUpstream = new CopyOnWriteArrayList<>();
+            int relayPort = relayOver(echoUpstream(frame -> atUpstream.add(Recorded.of(frame))));
+
+            // Act
+            try (RawClient client = RawClient.upgrade(relayPort, List.of())) {
+                client.write(maskedFrame(0x01, false, new byte[]{(byte) 0xC3}));
+                client.write(maskedFrame(0x00, true, new byte[]{(byte) 0xA9}));
+                Awaits.until(() -> atUpstream.size() == 2, "both fragments to reach the upstream", 30);
+            }
+
+            // Assert
+            assertAll("the fragments the upstream received",
+                    () -> assertEquals(WebSocketFrameType.TEXT, atUpstream.getFirst().type()),
+                    () -> assertFalse(atUpstream.getFirst().isFinal(), "the first fragment is not final"),
+                    () -> assertArrayEquals(new byte[]{(byte) 0xC3}, atUpstream.getFirst().payload(),
+                            "the first fragment keeps the lead byte of the character"),
+                    () -> assertEquals(WebSocketFrameType.CONTINUATION, atUpstream.get(1).type()),
+                    () -> assertTrue(atUpstream.get(1).isFinal(), "the continuation is final"),
+                    () -> assertArrayEquals(new byte[]{(byte) 0xA9}, atUpstream.get(1).payload()));
+        }
+
+        @Test
+        @DisplayName("an unfragmented text message keeps its text")
+        void unfragmentedTextIsRelayedUnchanged() throws Exception {
+            // Arrange
+            String text = "grüße-" + Generators.letterStrings(4, 24).next();
+            int relayPort = relayOver(echoUpstream(frame -> {
+            }));
+            WebSocket socket = Awaits.connect(wsClient.connect(relayOptions(relayPort)), "the upgrade");
+            CompletableFuture<String> echoed = new CompletableFuture<>();
+            socket.textMessageHandler(echoed::complete);
+
+            // Act
+            socket.writeTextMessage(text);
+
+            // Assert
+            assertEquals(text, Awaits.connect(echoed, "the echo"));
+        }
+
+        @Test
+        @DisplayName("a binary frame of the largest relayed size keeps every byte")
+        void largestBinaryFrameIsRelayedUnchanged() throws Exception {
+            // Arrange
+            byte[] payload = new byte[WebSocketRelayStage.MAX_FRAME_BYTES];
+            for (int index = 0; index < payload.length; index++) {
+                payload[index] = (byte) (index * 31);
+            }
+            CompletableFuture<byte[]> atUpstream = new CompletableFuture<>();
+            int relayPort = relayOver(echoUpstream(frame -> {
+                if (frame.isBinary()) {
+                    atUpstream.complete(frame.binaryData().getBytes());
+                }
+            }));
+            WebSocket socket = Awaits.connect(wsClient.connect(relayOptions(relayPort)), "the upgrade");
+
+            // Act
+            socket.writeFrame(WebSocketFrame.binaryFrame(Buffer.buffer(payload), true));
+
+            // Assert
+            assertArrayEquals(payload, Awaits.connect(atUpstream, "the binary frame at the upstream"));
+        }
+
+        @Test
+        @DisplayName("a frame one byte above the largest relayed size ends the relay")
+        void frameAboveTheLargestSizeEndsTheRelay() throws Exception {
+            // Arrange
+            int relayPort = relayOver(echoUpstream(frame -> {
+            }));
+            WebSocket socket = Awaits.connect(wsClient.connect(relayOptions(relayPort)), "the upgrade");
+            CompletableFuture<Void> closed = new CompletableFuture<>();
+            socket.closeHandler(closed::complete);
+
+            // Act
+            socket.writeFrame(WebSocketFrame.binaryFrame(
+                    Buffer.buffer(new byte[WebSocketRelayStage.MAX_FRAME_BYTES + 1]), true));
+
+            // Assert
+            Awaits.connect(closed, "the relay to close after the oversized frame");
+            assertTrue(socket.isClosed());
+        }
+
+        @Test
+        @DisplayName("a ping is answered by exactly one pong")
+        void pingIsAnsweredByOnePong() throws Exception {
+            // Arrange
+            AtomicInteger pingsAtUpstream = new AtomicInteger();
+            int relayPort = relayOver(echoUpstream(frame -> {
+                if (frame.isPing()) {
+                    pingsAtUpstream.incrementAndGet();
+                }
+            }));
+            WebSocket socket = Awaits.connect(wsClient.connect(relayOptions(relayPort)), "the upgrade");
+            List<String> pongs = new CopyOnWriteArrayList<>();
+            socket.pongHandler(pong -> pongs.add(pong.toString(StandardCharsets.UTF_8)));
+            CompletableFuture<String> echoed = new CompletableFuture<>();
+            socket.textMessageHandler(echoed::complete);
+            List<String> payloads = List.of("one", "two", "three");
+
+            // Act — the text frame travels behind the pings and their answers, in both directions
+            payloads.forEach(payload -> socket.writePing(Buffer.buffer(payload)));
+            socket.writeTextMessage("after-the-pings");
+            Awaits.connect(echoed, "the text frame behind the pings to come back");
+
+            // Assert
+            assertAll("the answers to three pings",
+                    () -> assertEquals(payloads, List.copyOf(pongs), "one pong per ping, in order"),
+                    () -> assertEquals(payloads.size(), pingsAtUpstream.get(),
+                            "every ping still reached the upstream"));
+        }
+
+        @Test
+        @DisplayName("an unsolicited pong still crosses the relay")
+        void unsolicitedPongIsRelayed() throws Exception {
+            // Arrange
+            CompletableFuture<String> pongAtUpstream = new CompletableFuture<>();
+            int relayPort = relayOver(echoUpstream(frame -> {
+                if (frame.type() == WebSocketFrameType.PONG) {
+                    pongAtUpstream.complete(frame.binaryData().toString(StandardCharsets.UTF_8));
+                }
+            }));
+            WebSocket socket = Awaits.connect(wsClient.connect(relayOptions(relayPort)), "the upgrade");
+
+            // Act
+            socket.writePong(Buffer.buffer("heartbeat"));
+
+            // Assert
+            assertEquals("heartbeat", Awaits.connect(pongAtUpstream, "the unsolicited pong at the upstream"));
+        }
+    }
+
+    @Nested
+    @DisplayName("handshake — what belongs to one hop stays on it")
+    class Handshake {
+
+        @Test
+        @DisplayName("a subprotocol the upstream selects is offered to it and returned to the client")
+        void subprotocolIsNegotiatedThroughTheRelay() throws Exception {
+            // Arrange
+            int upstreamPort = listen(vertx.createHttpServer(
+                    new HttpServerOptions().setWebSocketSubProtocols(List.of(SUBPROTOCOL)))
+                    .webSocketHandler(ws -> ws.textMessageHandler(ws::writeTextMessage)));
+            int relayPort = relayOver(upstreamPort);
+
+            // Act
+            WebSocket socket = Awaits.connect(
+                    wsClient.connect(relayOptions(relayPort).addSubProtocol(SUBPROTOCOL)),
+                    "the upgrade with a subprotocol");
+
+            // Assert
+            assertEquals(SUBPROTOCOL, socket.subProtocol());
+        }
+
+        @Test
+        @DisplayName("a subprotocol the upstream does not select is not confirmed to the client")
+        void unselectedSubprotocolIsNotConfirmed() throws Exception {
+            // Arrange — this upstream knows no subprotocol and selects none
+            int relayPort = relayOver(echoUpstream(frame -> {
+            }));
+
+            // Act
+            ExecutionException refused = assertThrows(ExecutionException.class, () -> Awaits.connect(
+                    wsClient.connect(relayOptions(relayPort).addSubProtocol(SUBPROTOCOL)),
+                    "the upgrade with a subprotocol the upstream does not know"));
+
+            // Assert
+            UpgradeRejectedException rejected = assertInstanceOf(UpgradeRejectedException.class, refused.getCause());
+            assertEquals(502, rejected.getStatus(), "the upstream confirmed no subprotocol, so no relay is opened");
+        }
+
+        @Test
+        @DisplayName("a client that offers compression still relays, and the offer does not reach the upstream")
+        void compressionOfferStaysOnTheClientHop() throws Exception {
+            // Arrange — the upstream accepts permessage-deflate from whoever offers it
+            AtomicReference<String> extensionsAtUpstream = new AtomicReference<>("unset");
+            int upstreamPort = listen(vertx.createHttpServer(
+                    new HttpServerOptions().setPerMessageWebSocketCompressionSupported(true))
+                    .webSocketHandler(ws -> {
+                        extensionsAtUpstream.set(ws.headers().get("Sec-WebSocket-Extensions"));
+                        ws.textMessageHandler(ws::writeTextMessage);
+                    }));
+            int relayPort = relayOver(upstreamPort);
+            WebSocketClient compressing = vertx.createWebSocketClient(
+                    new WebSocketClientOptions().setTryUsePerMessageCompression(true));
+            try {
+                WebSocket socket = Awaits.connect(compressing.connect(relayOptions(relayPort)), "the upgrade");
+                CompletableFuture<String> echoed = new CompletableFuture<>();
+                socket.textMessageHandler(echoed::complete);
+
+                // Act
+                socket.writeTextMessage("compressible-compressible-compressible");
+
+                // Assert
+                assertAll("a relay whose client offered compression",
+                        () -> assertEquals("compressible-compressible-compressible",
+                                Awaits.connect(echoed, "the echo through the relay")),
+                        () -> assertNull(extensionsAtUpstream.get(),
+                                "the client's extension offer belongs to its own hop"));
+            } finally {
+                Awaits.teardown(compressing.close(), "the compressing client to close");
+            }
+        }
+
+        @Test
+        @DisplayName("an upstream that accepts the connection and never answers the handshake is a 504")
+        void silentUpstreamIsATimeout() throws Exception {
+            // Arrange
+            int silentPort = listen(vertx.createNetServer().connectHandler(socket -> {
+                // accepts, and never answers
+            }));
+            int relayPort = relayOver(silentPort, 500);
+
+            // Act
+            ExecutionException refused = assertThrows(ExecutionException.class,
+                    () -> wsClient.connect(relayOptions(relayPort)).toCompletionStage().toCompletableFuture()
+                            .get(10, TimeUnit.SECONDS));
+
+            // Assert
+            UpgradeRejectedException rejected = assertInstanceOf(UpgradeRejectedException.class, refused.getCause());
+            assertEquals(504, rejected.getStatus());
+        }
+    }
+
+    @Nested
+    @DisplayName("close — a close frame ends the relay on both legs")
+    class Close {
+
+        @Test
+        @DisplayName("a close frame of a running relay closes the client, though the upstream keeps its connection open")
+        void upstreamCloseFrameOfARunningRelayClosesTheClient() throws Exception {
+            // Arrange — the close frame follows well after the handshake, when the relay is wired
+            int upstreamPort = listen(vertx.createNetServer().connectHandler(socket -> {
+                acceptThenSend(socket, new byte[0]);
+                vertx.setTimer(1_500, timer -> socket.write(Buffer.buffer(new byte[]{(byte) 0x88, 0x02, 0x03, (byte) 0xE9})));
+            }));
+            int relayPort = relayOver(upstreamPort);
+
+            // Act
+            WebSocket socket = Awaits.connect(wsClient.connect(relayOptions(relayPort)), "the upgrade");
+
+            // Assert — within a few seconds, far below the Vert.x closing timeout of the upstream leg
+            Awaits.until(socket::isClosed, "the client to be told the close", 5);
+            assertEquals((short) 1001, socket.closeStatusCode(), "the client is told the close, with the upstream's code");
+        }
+
+        @Test
+        @DisplayName("an upstream that sends a close frame and keeps its connection open closes the client")
+        void upstreamCloseFrameClosesTheClient() throws Exception {
+            // Arrange
+            int upstreamPort = listen(vertx.createNetServer().connectHandler(
+                    socket -> acceptThenSend(socket, new byte[]{(byte) 0x88, 0x02, 0x03, (byte) 0xE9})));
+            int relayPort = relayOver(upstreamPort);
+
+            // Act
+            WebSocket socket = Awaits.connect(wsClient.connect(relayOptions(relayPort)), "the upgrade");
+
+            // Assert — within a few seconds, far below the Vert.x closing timeout of the upstream leg
+            Awaits.until(socket::isClosed, "the client to be told the close", 5);
+            assertEquals((short) 1001, socket.closeStatusCode(), "the client is told the close, with the upstream's code");
+        }
+    }
+
+    // ---------------------------------------------------------------- fixture
+
+    /** An upstream that echoes text messages and shows every frame it receives to {@code onFrame}. */
+    private int echoUpstream(Consumer<WebSocketFrame> onFrame) throws Exception {
+        return listen(vertx.createHttpServer().webSocketHandler(ws -> ws.frameHandler(frame -> {
+            onFrame.accept(frame);
+            if (frame.isText() && frame.isFinal()) {
+                ws.writeTextMessage(frame.textData());
+            }
+        })));
+    }
+
+    private int listen(HttpServer server) throws Exception {
+        servers.add(Awaits.connect(server.listen(0, LoopbackHost.ADDRESS), "a test server to listen"));
+        return server.actualPort();
+    }
+
+    private int listen(NetServer server) throws Exception {
+        netServers.add(Awaits.connect(server.listen(0, LoopbackHost.ADDRESS), "a raw test server to listen"));
+        return server.actualPort();
+    }
+
+    /** A relay-only front server over the upstream on {@code upstreamPort}; returns its port. */
+    private int relayOver(int upstreamPort) throws Exception {
+        return relayOver(upstreamPort, WebSocketRelayStage.UPSTREAM_HANDSHAKE_TIMEOUT_MILLIS);
+    }
+
+    private int relayOver(int upstreamPort, long handshakeTimeoutMillis) throws Exception {
+        Route route = Route.builder()
+                .id("relay-contract")
+                .protocol(Protocol.WEBSOCKET)
+                .match(MatchConfig.builder().pathPrefix("/relay").build())
+                .effectiveAuth(AuthConfig.builder().require(Require.NONE).build())
+                .upstream(new ResolvedUpstream("http", LoopbackHost.ADDRESS, upstreamPort, ""))
+                .effectiveWebSocketIdleTimeoutSeconds(300)
+                .build();
+        WebSocketRelayStage stage = new WebSocketRelayStage(dialer,
+                new UpstreamFailureMapper(new GatewayEventCounter()), new GatewayEventCounter(), RelayObserver.NO_OP,
+                handshakeTimeoutMillis);
+        Router router = Router.router(vertx);
+        router.route().handler(ctx -> {
+            ctx.request().pause();
+            // A forward-all route: every request header the client sent is handed to the relay.
+            Map<String, String> forwarded = new java.util.LinkedHashMap<>();
+            ctx.request().headers().forEach(header -> forwarded.put(header.getKey(), header.getValue()));
+            forwarded.remove("Host");
+            stage.relay(ctx, Vertx.currentContext(), route, forwarded, Map.of(), "/", () -> {
+            }, SessionRelayRegistry.untracked());
+        });
+        return listen(vertx.createHttpServer().requestHandler(router));
+    }
+
+    private static WebSocketConnectOptions relayOptions(int port) {
+        return new WebSocketConnectOptions().setHost(LoopbackHost.ADDRESS).setPort(port).setURI("/relay");
+    }
+
+    private static List<Integer> sequence(int count) {
+        List<Integer> sequence = new ArrayList<>(count);
+        for (int index = 0; index < count; index++) {
+            sequence.add(index);
+        }
+        return sequence;
+    }
+
+    /** One masked ping frame carrying the largest control payload, under the all-zero mask. */
+    private static byte[] maskedPing() {
+        return maskedFrame(0x09, true, new byte[CONTROL_PAYLOAD]);
+    }
+
+    /** A client frame of at most 125 payload bytes under the all-zero mask, which leaves the payload as it is. */
+    private static byte[] maskedFrame(int opcode, boolean isFinal, byte[] payload) {
+        byte[] frame = new byte[6 + payload.length];
+        frame[0] = (byte) ((isFinal ? 0x80 : 0x00) | opcode);
+        frame[1] = (byte) (0x80 | payload.length);
+        System.arraycopy(payload, 0, frame, 6, payload.length);
+        return frame;
+    }
+
+    /** Answers a raw upstream's WebSocket handshake, then writes {@code afterHandshake} and keeps the socket open. */
+    private static void acceptThenSend(NetSocket socket, byte[] afterHandshake) {
+        Buffer request = Buffer.buffer();
+        socket.handler(chunk -> {
+            request.appendBuffer(chunk);
+            String head = request.toString(StandardCharsets.ISO_8859_1);
+            if (!head.contains("\r\n\r\n")) {
+                return;
+            }
+            socket.handler(ignored -> {
+                // whatever the relay sends afterwards is left unread and unanswered
+            });
+            String key = head.lines().filter(line -> line.toLowerCase().startsWith("sec-websocket-key:"))
+                    .map(line -> line.substring(line.indexOf(':') + 1).trim()).findFirst().orElseThrow();
+            socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                    + "Sec-WebSocket-Accept: " + acceptFor(key) + "\r\n\r\n");
+            socket.write(Buffer.buffer(afterHandshake));
+        });
+    }
+
+    private static String acceptFor(String key) {
+        try {
+            return Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-1")
+                    .digest((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").getBytes(StandardCharsets.ISO_8859_1)));
+        } catch (NoSuchAlgorithmException missing) {
+            throw new IllegalStateException("SHA-1 is a mandatory JDK algorithm", missing);
+        }
+    }
+
+    /** What an upstream recorded of one frame. */
+    private record Recorded(WebSocketFrameType type, boolean isFinal, byte[] payload) {
+
+        static Recorded of(WebSocketFrame frame) {
+            return new Recorded(frame.type(), frame.isFinal(), frame.binaryData().getBytes());
+        }
+    }
+
+    /** How a flood ended. */
+    private record Flood(boolean heldBack, long bytesSent) {
+    }
+
+    /**
+     * Writes {@link #STREAM_FRAMES} numbered binary frames to a WebSocket as fast as its write queue
+     * takes them, and waits for the queue to drain in between.
+     */
+    private final class FramePump {
+
+        private final WebSocket socket;
+        private final AtomicInteger sent = new AtomicInteger();
+        private final AtomicLong lastWriteNanos = new AtomicLong(System.nanoTime());
+
+        FramePump(WebSocket socket) {
+            this.socket = socket;
+        }
+
+        void start() {
+            vertx.runOnContext(v -> pump());
+        }
+
+        private void pump() {
+            while (sent.get() < STREAM_FRAMES && !socket.writeQueueFull()) {
+                Buffer payload = Buffer.buffer(STREAM_FRAME_BYTES).appendInt(sent.get())
+                        .appendBytes(new byte[STREAM_FRAME_BYTES - Integer.BYTES]);
+                socket.writeFrame(WebSocketFrame.binaryFrame(payload, true));
+                sent.incrementAndGet();
+                lastWriteNanos.set(System.nanoTime());
+            }
+            if (sent.get() < STREAM_FRAMES) {
+                socket.drainHandler(v -> pump());
+            }
+        }
+
+        int sent() {
+            return sent.get();
+        }
+
+        /** @return whether the pump stopped short of its last frame and wrote nothing for {@link #STALL_MILLIS} */
+        boolean awaitHeldBack() throws InterruptedException {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            while (System.nanoTime() < deadline) {
+                long quietNanos = System.nanoTime() - lastWriteNanos.get();
+                if (sent.get() >= STREAM_FRAMES) {
+                    return false;
+                }
+                if (quietNanos >= TimeUnit.MILLISECONDS.toNanos(STALL_MILLIS)) {
+                    return true;
+                }
+                TimeUnit.MILLISECONDS.sleep(50);
+            }
+            return false;
+        }
+    }
+
+    /** A WebSocket client on a plain socket: it upgrades by hand and then writes and reads raw bytes. */
+    private static final class RawClient implements AutoCloseable {
+
+        private final SocketChannel channel;
+
+        private RawClient(SocketChannel channel) {
+            this.channel = channel;
+        }
+
+        static RawClient upgrade(int port, List<String> extraHeaderLines) throws IOException {
+            SocketChannel channel = SocketChannel.open(new InetSocketAddress(LoopbackHost.ADDRESS, port));
+            StringBuilder request = new StringBuilder("GET /relay HTTP/1.1\r\nHost: relay.test\r\n"
+                    + "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                    + "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n");
+            extraHeaderLines.forEach(line -> request.append(line).append("\r\n"));
+            request.append("\r\n");
+            channel.write(ByteBuffer.wrap(request.toString().getBytes(StandardCharsets.ISO_8859_1)));
+            ByteArrayOutputStream head = new ByteArrayOutputStream();
+            InputStream in = channel.socket().getInputStream();
+            while (!head.toString(StandardCharsets.ISO_8859_1).endsWith("\r\n\r\n")) {
+                int next = in.read();
+                if (next < 0) {
+                    throw new IOException("the relay closed before answering the upgrade: " + head);
+                }
+                head.write(next);
+            }
+            if (!head.toString(StandardCharsets.ISO_8859_1).startsWith("HTTP/1.1 101")) {
+                throw new IOException("the relay refused the upgrade: " + head);
+            }
+            return new RawClient(channel);
+        }
+
+        void write(byte[] bytes) throws IOException {
+            ByteBuffer buffer = ByteBuffer.wrap(bytes);
+            while (buffer.hasRemaining()) {
+                channel.write(buffer);
+            }
+        }
+
+        /**
+         * Writes {@code frame} over and over without ever reading, until the peer takes no byte for
+         * {@link #STALL_MILLIS} or {@link #FLOOD_CEILING_BYTES} have been sent.
+         */
+        Flood floodWithoutReading(byte[] frame) throws IOException, InterruptedException {
+            byte[] batch = new byte[frame.length * 64];
+            for (int offset = 0; offset < batch.length; offset += frame.length) {
+                System.arraycopy(frame, 0, batch, offset, frame.length);
+            }
+            channel.configureBlocking(false);
+            ByteBuffer buffer = ByteBuffer.wrap(batch);
+            long sent = 0;
+            long lastProgressNanos = System.nanoTime();
+            while (sent < FLOOD_CEILING_BYTES) {
+                if (!buffer.hasRemaining()) {
+                    buffer.rewind();
+                }
+                int written = channel.write(buffer);
+                if (written > 0) {
+                    sent += written;
+                    lastProgressNanos = System.nanoTime();
+                } else if (System.nanoTime() - lastProgressNanos >= TimeUnit.MILLISECONDS.toNanos(STALL_MILLIS)) {
+                    return new Flood(true, sent);
+                } else {
+                    TimeUnit.MILLISECONDS.sleep(5);
+                }
+            }
+            return new Flood(false, sent);
+        }
+
+        /** Reads and discards until {@code bytes} have arrived; returns how many were read. */
+        long readAtLeast(long bytes) throws IOException {
+            channel.configureBlocking(true);
+            channel.socket().setSoTimeout(30_000);
+            InputStream in = channel.socket().getInputStream();
+            byte[] chunk = new byte[64 * 1024];
+            long read = 0;
+            while (read < bytes) {
+                int count = in.read(chunk);
+                if (count < 0) {
+                    break;
+                }
+                read += count;
+            }
+            return read;
+        }
+
+        @Override
+        public void close() throws IOException {
+            channel.close();
+        }
+    }
+}

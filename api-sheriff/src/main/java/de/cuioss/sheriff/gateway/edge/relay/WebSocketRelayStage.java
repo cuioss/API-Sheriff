@@ -16,7 +16,15 @@
 package de.cuioss.sheriff.gateway.edge.relay;
 
 import java.time.Duration;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.EnumMap;
 import java.util.EnumSet;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -28,14 +36,19 @@ import de.cuioss.sheriff.gateway.bff.session.SessionRelayRegistry;
 import de.cuioss.sheriff.gateway.config.model.ResolvedUpstream;
 import de.cuioss.sheriff.gateway.config.validation.rule.RuleSupport;
 import de.cuioss.sheriff.gateway.edge.end.ResponseEnds;
+import de.cuioss.sheriff.gateway.edge.upstream.EgressClients;
 import de.cuioss.sheriff.gateway.edge.upstream.UpstreamFailureMapper;
 import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.events.GatewayEventCounter;
 import de.cuioss.sheriff.gateway.routing.Route;
 import de.cuioss.tools.logging.CuiLogger;
+import io.netty.channel.Channel;
 import io.vertx.core.Context;
 import io.vertx.core.Vertx;
+import io.vertx.core.buffer.Buffer;
+import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.HttpServerResponse;
+import io.vertx.core.http.HttpConnection;
 import io.vertx.core.http.ServerWebSocket;
 import io.vertx.core.http.UpgradeRejectedException;
 import io.vertx.core.http.WebSocket;
@@ -44,6 +57,9 @@ import io.vertx.core.http.WebSocketClient;
 import io.vertx.core.http.WebSocketConnectOptions;
 import io.vertx.core.http.WebSocketFrame;
 import io.vertx.core.http.WebSocketFrameType;
+import io.vertx.core.http.impl.websocket.WebSocketFrameImpl;
+import io.vertx.core.internal.http.WebSocketInternal;
+import io.vertx.core.net.impl.ConnectionBase;
 import io.vertx.ext.web.RoutingContext;
 import org.jspecify.annotations.Nullable;
 
@@ -72,12 +88,39 @@ import org.jspecify.annotations.Nullable;
  * connection, so it carries the gateway's stage-0 security headers and is ended through the edge's one
  * end rule ({@link ResponseEnds#endResponse}).
  * <p>
- * <strong>Opaque bidirectional relay.</strong> Every frame — text, binary, continuation, ping,
- * pong — is forwarded to the other leg with fragmentation preserved and no per-frame filtering;
- * close is relayed transparently and a half-close on either leg closes both. Every forwarded
- * frame — data, ping and pong alike — applies Vert.x write-queue backpressure (pause the busy source
- * until the target drains), so control frames cannot bypass the bound the data path is held to. An
- * established relay is bounded by the route's per-route {@code idle_timeout_seconds}: a timer,
+ * <strong>Opaque bidirectional relay.</strong> Every data frame — text, binary, continuation — is
+ * forwarded to the other leg byte for byte, with fragmentation preserved and no per-frame filtering: a
+ * text fragment is forwarded as the bytes it carried, so one that ends inside a character keeps them. A
+ * close frame closes both legs at once with the peer's code and reason, whether or not the peer closes
+ * its connection, and a leg that closes without one closes the other.
+ * <p>
+ * <strong>A ping gets one answer, and it is the gateway's.</strong> Vert.x answers a ping on the leg it
+ * arrives on and offers no switch for that. The relay still forwards the ping, so the other peer sees
+ * the keep-alive, and drops the pong that peer sends for it — matched by payload against the last
+ * {@value #REMEMBERED_PINGS} forwarded pings of that direction — so the pinger receives one pong. That
+ * pong says that the gateway's leg is alive; it says nothing about the other peer. A pong that answers
+ * no remembered ping is forwarded as a pong.
+ * <p>
+ * <strong>A peer that does not read holds the relay back.</strong> After every frame the relay looks at
+ * the write queues of both legs and at whether their channels still take bytes; while either is full,
+ * both legs are paused, and they resume when both have drained. A leg whose own channel takes no more
+ * bytes is not read from either. Pausing it alone would not do: Vert.x answers a ping when it is read
+ * from the channel, paused or not, and writes the answer straight to the channel. The leg a frame
+ * arrived on counts too, so a peer that floods pings and reads nothing is no longer read from, and its
+ * unread answers stay bounded by the write buffer of its channel. Such a peer is not seen to leave
+ * while it is held back; the relay's idle timeout ends it.
+ * <p>
+ * <strong>What belongs to one hop stays on it.</strong> No {@code Sec-WebSocket-*} request header is
+ * forwarded. The dialer sends its own key and version and offers no extension, so an extension the
+ * client offered — compression above all — is negotiated with the client alone. The subprotocols the
+ * client offers are offered to the upstream through the dial, and the one the upstream selects is the
+ * one the client is told; an upstream that selects none of them fails the dial, and the upgrade is
+ * answered {@code 502}. The dial, the upstream's answer to the handshake included, is bounded by
+ * {@link #UPSTREAM_HANDSHAKE_TIMEOUT_MILLIS}; an upstream that accepts the connection and does not
+ * answer in time is answered for with {@code 504}. A frame larger than {@link #MAX_FRAME_BYTES} ends the
+ * relay.
+ * <p>
+ * An established relay is bounded by the route's per-route {@code idle_timeout_seconds}: a timer,
  * reset by any frame in either direction (ping/pong counting as activity), closes both legs with
  * WebSocket close code {@code 1001} (Going Away) on expiry and meters
  * {@link EventType#WEBSOCKET_IDLE_TIMEOUT}.
@@ -140,8 +183,10 @@ import org.jspecify.annotations.Nullable;
  * {@code RelaySession} at all. Where that branch ends the response with its {@code 502}, the edge's own
  * end handler fires as well and both releases pass the same idempotent guard; the branch's own release
  * is what returns the permit for a request it does not answer itself. The
- * upstream-dial-failure path ({@link #onUpstreamFailure}) does not invoke it: that path ends the HTTP
- * response, so the edge's own end handler releases the permit through the same idempotent guard.
+ * upstream-dial-failure path ({@link #onUpstreamFailure}) ends the HTTP response, so the edge's own end
+ * handler releases the permit, and then invokes the callback as well: a client that left while the
+ * upstream was being dialed has had that end handler run before the dial failed, and the repeated
+ * release, which passes the same idempotent guard, returns whatever it could not see yet.
  *
  * @author API Sheriff Team
  * @since 1.0
@@ -165,10 +210,45 @@ public final class WebSocketRelayStage {
     /** The one close reason sent with {@link #CLOSE_SESSION_ENDED}. */
     private static final String SESSION_ENDED_REASON = "session ended";
 
+    /**
+     * The largest WebSocket frame either leg of a relay accepts, in bytes: 65,536. A larger frame ends
+     * the relay. The edge-wide dialer is built with it ({@link EgressClients#webSocketClient()}); the
+     * listener leg accepts the same size, which is the default of
+     * {@code quarkus.http.websocket-server.max-frame-size} and is not overridden. A message larger than
+     * one frame crosses as fragments, which the relay forwards one by one and never assembles.
+     */
+    public static final int MAX_FRAME_BYTES = EgressClients.WEBSOCKET_MAX_FRAME_BYTES;
+
+    /** The request header a client offers its subprotocols in, and the response header naming the selected one. */
+    private static final String SUBPROTOCOL_HEADER = "Sec-WebSocket-Protocol";
+
+    /** The prefix of the handshake headers, which belong to one hop and are never forwarded. */
+    private static final String HANDSHAKE_HEADER_PREFIX = "sec-websocket-";
+
+    /**
+     * How many pings per direction the relay remembers as answered by the gateway's own leg, so that the
+     * pong the other peer sends for one of them is not delivered as a second answer.
+     */
+    private static final int REMEMBERED_PINGS = 16;
+
+    /**
+     * How often a relay that is held back looks whether both legs can take frames again, in milliseconds.
+     * The legs' drain handlers resume it as well; the look covers what they do not report.
+     */
+    private static final long BACKPRESSURE_POLL_MILLIS = 50L;
+
+    /**
+     * How long the upstream may take to answer the WebSocket handshake once the dial has started, in
+     * milliseconds. An upstream that accepts the connection and does not answer in time is the upstream's
+     * timeout ({@code 504}).
+     */
+    public static final long UPSTREAM_HANDSHAKE_TIMEOUT_MILLIS = 10_000L;
+
     private final WebSocketClient webSocketClient;
     private final UpstreamFailureMapper failureMapper;
     private final GatewayEventCounter eventCounter;
     private final RelayObserver observer;
+    private final long handshakeTimeoutMillis;
 
     /**
      * Creates a relay stage whose relay wiring is handed to the given {@link RelayObserver} instead of
@@ -186,6 +266,22 @@ public final class WebSocketRelayStage {
      */
     public WebSocketRelayStage(WebSocketClient webSocketClient, UpstreamFailureMapper failureMapper,
             GatewayEventCounter eventCounter, RelayObserver observer) {
+        this(webSocketClient, failureMapper, eventCounter, observer, UPSTREAM_HANDSHAKE_TIMEOUT_MILLIS);
+    }
+
+    /**
+     * <strong>Test-only.</strong> As the public constructor, with the given bound on the upstream's
+     * handshake answer in place of {@link #UPSTREAM_HANDSHAKE_TIMEOUT_MILLIS}, so a test can observe the
+     * bound without waiting for it. No configuration key or system property reaches it.
+     *
+     * @param handshakeTimeoutMillis how long the upstream may take to answer the handshake, positive
+     */
+    WebSocketRelayStage(WebSocketClient webSocketClient, UpstreamFailureMapper failureMapper,
+            GatewayEventCounter eventCounter, RelayObserver observer, long handshakeTimeoutMillis) {
+        if (handshakeTimeoutMillis <= 0) {
+            throw new IllegalArgumentException("handshakeTimeoutMillis must be positive: " + handshakeTimeoutMillis);
+        }
+        this.handshakeTimeoutMillis = handshakeTimeoutMillis;
         this.webSocketClient = Objects.requireNonNull(webSocketClient, "webSocketClient");
         this.failureMapper = Objects.requireNonNull(failureMapper, "failureMapper");
         this.eventCounter = Objects.requireNonNull(eventCounter, "eventCounter");
@@ -213,8 +309,9 @@ public final class WebSocketRelayStage {
      *                        handshake-failure response before it is ended
      * @param requestUri      the upstream request URI (path + mode-filtered query)
      * @param releaseAdmission the edge's idempotent admission-release callback, invoked once at relay
-     *                        teardown — on the established relay's {@code closeBoth} funnel and on the
-     *                        client-upgrade-failure branch — and never at upgrade completion
+     *                        teardown — on the established relay's {@code closeBoth} funnel, on the
+     *                        client-upgrade-failure branch and after a failed dial — and never at upgrade
+     *                        completion
      * @param sessionRelay    the handle under which the relay is tracked with the session the request
      *                        was let through with, or {@link SessionRelayRegistry#untracked()} for a
      *                        request without one. The relay only reads it; the caller stops the tracking
@@ -247,16 +344,79 @@ public final class WebSocketRelayStage {
                 .setHost(upstream.host())
                 .setPort(upstream.port())
                 .setSsl(HTTPS.equalsIgnoreCase(upstream.scheme()))
-                .setURI(requestUri);
-        forwardHeaders.forEach(options::addHeader);
+                .setURI(requestUri)
+                // Bounds the whole dial, the upstream's answer to the handshake included: an upstream that
+                // accepts the connection and then says nothing would otherwise hold the dial open for good.
+                .setConnectTimeout(handshakeTimeoutMillis)
+                .setTimeout(handshakeTimeoutMillis);
+        // The handshake headers belong to one hop. The dialer writes its own key and version; an extension
+        // the client offered is negotiated with the client alone, since the dialer negotiates none and
+        // could not read the frames of one the upstream switched on; the subprotocols are offered through
+        // the dial itself, which is also what lets the dialer accept the one the upstream selects.
+        forwardHeaders.forEach((name, value) -> {
+            if (!isHandshakeHeader(name)) {
+                options.addHeader(name, value);
+            }
+        });
+        List<String> offeredSubProtocols = offeredSubProtocols(ctx.request());
+        if (!offeredSubProtocols.isEmpty()) {
+            options.setSubProtocols(offeredSubProtocols);
+        }
+        RelayLifetime lifetime = new RelayLifetime(clientContext, releaseAdmission, sessionRelay);
         // The client connection's own context, not the calling thread's: a virtual thread may carry no
         // context, or one the executor bound for its own purposes, and a hop onto either would run the
         // client upgrade's completion off the connection's event loop.
-        clientContext.runOnContext(v -> webSocketClient.connect(options)
-                .onSuccess(upstreamWs -> onUpstreamConnected(ctx, route, upstreamWs,
-                        new RelayLifetime(clientContext, releaseAdmission, sessionRelay),
-                        retainedSecurityHeaders))
-                .onFailure(failure -> onUpstreamFailure(ctx, route, failure, retainedSecurityHeaders)));
+        clientContext.runOnContext(v -> {
+            long dialStartedNanos = System.nanoTime();
+            webSocketClient.connect(options)
+                    .onSuccess(upstreamWs -> onUpstreamConnected(ctx, route, upstreamWs, lifetime,
+                            retainedSecurityHeaders))
+                    .onFailure(failure -> onUpstreamFailure(ctx, route,
+                            dialFailure(failure, System.nanoTime() - dialStartedNanos), lifetime,
+                            retainedSecurityHeaders));
+        });
+    }
+
+    /**
+     * Names a dial that the handshake bound ended as a timeout. Vert.x ends such a dial by closing the
+     * connection and reports the close, which reads like an upstream that hung up; a dial that failed
+     * no earlier than the bound is therefore the upstream's timeout, whatever the transport called it.
+     * An upstream's own refusal of the upgrade is kept as it is.
+     */
+    private Throwable dialFailure(Throwable failure, long elapsedNanos) {
+        if (failure instanceof UpgradeRejectedException
+                || elapsedNanos < TimeUnit.MILLISECONDS.toNanos(handshakeTimeoutMillis)) {
+            return failure;
+        }
+        TimeoutException timeout = new TimeoutException(
+                "the upstream did not complete the WebSocket handshake within " + handshakeTimeoutMillis + " ms");
+        timeout.initCause(failure);
+        return timeout;
+    }
+
+    /**
+     * @param name a forwarded request-header name
+     * @return whether it is a WebSocket handshake header, which is never forwarded to the upstream
+     */
+    private static boolean isHandshakeHeader(String name) {
+        return name.toLowerCase(Locale.ROOT).startsWith(HANDSHAKE_HEADER_PREFIX);
+    }
+
+    /**
+     * The subprotocols the client offers, in its order: every comma-separated token of every
+     * {@code Sec-WebSocket-Protocol} line of the request.
+     */
+    private static List<String> offeredSubProtocols(HttpServerRequest request) {
+        List<String> offered = new ArrayList<>();
+        for (String line : request.headers().getAll(SUBPROTOCOL_HEADER)) {
+            for (String token : line.split(",")) {
+                String subProtocol = token.strip();
+                if (!subProtocol.isEmpty()) {
+                    offered.add(subProtocol);
+                }
+            }
+        }
+        return offered;
     }
 
     /**
@@ -280,6 +440,12 @@ public final class WebSocketRelayStage {
         // The upgrade replaces the HTTP connection, and with it the handler that gives the connection's
         // slot under quarkus.http.limits.max-connections back.
         UpgradedConnectionClose.retain(ctx.request().connection());
+        // The subprotocol the upstream selected is the one the client is told: Vert.x writes the headers
+        // of the response into the 101 it answers the client's handshake with.
+        String selectedSubProtocol = upstreamWs.subProtocol();
+        if (selectedSubProtocol != null && !ctx.response().headWritten()) {
+            ctx.response().putHeader(SUBPROTOCOL_HEADER, selectedSubProtocol);
+        }
         ctx.request().toWebSocket()
                 .onSuccess(clientWs -> {
                     // Likewise for the client leg: its first frame may already be in flight.
@@ -297,13 +463,17 @@ public final class WebSocketRelayStage {
                     // branch owns its own release rather than relying on the end handler alone.
                     LOGGER.debug(failure, "WebSocket client upgrade failed on route '%s': %s", route.id(),
                             failure.getMessage());
+                    if (!ctx.response().headWritten()) {
+                        // No upgrade was answered, so no subprotocol was agreed either.
+                        ctx.response().headers().remove(SUBPROTOCOL_HEADER);
+                    }
                     endBeforeUpgrade(ctx, BAD_GATEWAY, securityHeaders);
                     lifetime.releaseAdmission().run();
                     closeQuietly(upstreamWs, CLOSE_INTERNAL_ERROR, "client upgrade failed");
                 });
     }
 
-    private void onUpstreamFailure(RoutingContext ctx, Route route, Throwable failure,
+    private void onUpstreamFailure(RoutingContext ctx, Route route, Throwable failure, RelayLifetime lifetime,
             Map<String, String> securityHeaders) {
         int status;
         if (failure instanceof UpgradeRejectedException rejected) {
@@ -318,6 +488,10 @@ public final class WebSocketRelayStage {
                     failure.getMessage());
         }
         endBeforeUpgrade(ctx, status, securityHeaders);
+        // The end of the response returns the permit through the edge's end handler. A client that left
+        // before the dial was answered has had that handler run already, possibly before the relay's
+        // sub-permit was taken, so the release is repeated here; it is idempotent.
+        lifetime.releaseAdmission().run();
     }
 
     /**
@@ -349,8 +523,13 @@ public final class WebSocketRelayStage {
         // The admission permit stays held for the relay's whole lifetime — the session releases it from
         // its single teardown funnel, never here at upgrade completion.
         RelaySession session = new RelaySession(ctx.vertx(), route.id(), clientWs, upstreamWs, idleSeconds,
-                lifetime);
+                lifetime, channelOf(ctx.request().connection()));
         observer.beforeWiring(session::start);
+    }
+
+    /** The channel under a connection, or {@code null} for a connection of a kind that shows none. */
+    private static @Nullable Channel channelOf(HttpConnection connection) {
+        return connection instanceof ConnectionBase transport ? transport.channel() : null;
     }
 
     private static void closeQuietly(WebSocketBase ws, short code, @Nullable String reason) {
@@ -455,12 +634,28 @@ public final class WebSocketRelayStage {
         /** The directions whose first data frame has already been reported to the enclosing stage's observer. */
         private final Set<RelayObserver.Direction> reportedDirections =
                 EnumSet.noneOf(RelayObserver.Direction.class);
+        /**
+         * Per direction, the payloads of the pings the relay forwarded last, oldest first and at most
+         * {@link #REMEMBERED_PINGS}: each was answered by the gateway's own leg when it arrived.
+         */
+        private final Map<RelayObserver.Direction, Deque<Buffer>> answeredPings =
+                new EnumMap<>(RelayObserver.Direction.class);
         private long idleTimerId = -1L;
         private long sessionExpiryTimerId = -1L;
+        private long backpressureTimerId = -1L;
         private boolean closed;
+        /** Whether both legs are paused because a write queue is full. */
+        private boolean heldBack;
+        /**
+         * The channel of each leg, {@code null} for a leg whose channel cannot be reached — a test
+         * double. The client leg's is the channel of the request's connection: the WebSocket the upgrade
+         * returns is wrapped by the router and shows none.
+         */
+        private final @Nullable Channel clientChannel;
+        private final @Nullable Channel upstreamChannel;
 
         RelaySession(Vertx vertx, String routeId, ServerWebSocket clientWs, WebSocket upstreamWs, int idleSeconds,
-                RelayLifetime lifetime) {
+                RelayLifetime lifetime, @Nullable Channel clientChannel) {
             this.vertx = vertx;
             this.routeId = routeId;
             this.clientWs = clientWs;
@@ -470,9 +665,20 @@ public final class WebSocketRelayStage {
             this.releaseAdmission = lifetime.releaseAdmission();
             this.clientContext = lifetime.clientContext();
             this.sessionRelay = lifetime.sessionRelay();
+            this.clientChannel = clientChannel;
+            this.upstreamChannel = upstreamWs instanceof WebSocketInternal transport
+                    ? transport.channelHandlerContext().channel()
+                    : null;
         }
 
         void start() {
+            // A peer whose close frame arrived while the other leg was being set up has closed its leg
+            // already, and such a leg takes no handler: the relay ends here, with that peer's code.
+            WebSocketBase gone = upstreamWs.isClosed() ? upstreamWs : clientWs;
+            if (gone.isClosed()) {
+                closeBoth(resolveCloseCode(gone.closeStatusCode()), gone.closeReason());
+                return;
+            }
             wire(clientWs, upstreamWs, RelayObserver.Direction.CLIENT_TO_UPSTREAM);
             wire(upstreamWs, clientWs, RelayObserver.Direction.UPSTREAM_TO_CLIENT);
             clientWs.closeHandler(v -> closeBoth(resolveCloseCode(clientWs.closeStatusCode()), clientWs.closeReason()));
@@ -529,32 +735,37 @@ public final class WebSocketRelayStage {
         private void wire(WebSocketBase source, WebSocketBase target, RelayObserver.Direction direction) {
             // The frame handler receives every frame, pongs included: relayFrame resets the idle timer
             // first and forwards a pong to the other leg as a pong, so no separate pong handler is set.
-            source.frameHandler(frame -> relayFrame(source, target, direction, frame));
+            source.frameHandler(frame -> relayFrame(target, direction, frame));
         }
 
-        private void relayFrame(WebSocketBase source, WebSocketBase target, RelayObserver.Direction direction,
-                WebSocketFrame frame) {
+        private void relayFrame(WebSocketBase target, RelayObserver.Direction direction, WebSocketFrame frame) {
             if (closed) {
                 return;
             }
             resetIdle();
             if (frame.isClose()) {
-                // The close is surfaced separately via closeHandler, which closes both legs.
+                // A close frame ends the relay at once, on both legs and with the peer's own code and
+                // reason. Waiting for the close handler instead would wait for the peer's connection to
+                // close, which a peer that sends the frame and keeps its connection open never does.
+                closeBoth(frame.closeStatusCode(), frame.closeReason());
                 return;
             }
-            // Control frames are held to the same write-queue bound as data frames: without it a peer
-            // throttled on data could switch to pings or unsolicited pongs and grow the other leg's
-            // write queue without limit.
             if (frame.isPing()) {
+                // Vert.x has already answered this ping on the leg it arrived on, and cannot be told not
+                // to. It is forwarded all the same, so the other peer still sees the keep-alive; the pong
+                // that peer sends for it is then dropped below, and the pinger gets one answer.
+                rememberAnsweredPing(direction, frame.binaryData());
                 target.writeFrame(WebSocketFrame.pingFrame(frame.binaryData()));
-                applyBackpressure(source, target);
+                applyBackpressure();
                 return;
             }
             if (frame.type() == WebSocketFrameType.PONG) {
                 // A pong is control traffic: forwarded as a pong, never converted into a data frame by
                 // dataFrame() and never taking the direction's first-data-frame report below.
-                target.writeFrame(WebSocketFrame.pongFrame(frame.binaryData()));
-                applyBackpressure(source, target);
+                if (!answersForwardedPing(direction, frame.binaryData())) {
+                    target.writeFrame(WebSocketFrame.pongFrame(frame.binaryData()));
+                }
+                applyBackpressure();
                 return;
             }
             // Only text, binary and continuation frames get here. Reported before the write, so the report is on record before the frame can reach the other end.
@@ -562,12 +773,43 @@ public final class WebSocketRelayStage {
                 observer.frameRelayed(direction, System.nanoTime());
             }
             target.writeFrame(dataFrame(frame));
-            applyBackpressure(source, target);
+            applyBackpressure();
         }
 
+        private void rememberAnsweredPing(RelayObserver.Direction direction, Buffer payload) {
+            Deque<Buffer> remembered = answeredPings.computeIfAbsent(direction, _ -> new ArrayDeque<>());
+            if (remembered.size() == REMEMBERED_PINGS) {
+                remembered.removeFirst();
+            }
+            remembered.addLast(payload);
+        }
+
+        /**
+         * @param direction the direction the pong travels in
+         * @param payload   the pong's payload
+         * @return whether the pong answers a ping the relay forwarded the other way and still remembers;
+         *         that ping is forgotten with the call
+         */
+        private boolean answersForwardedPing(RelayObserver.Direction direction, Buffer payload) {
+            Deque<Buffer> remembered = answeredPings.get(opposite(direction));
+            return remembered != null && remembered.removeFirstOccurrence(payload);
+        }
+
+        private static RelayObserver.Direction opposite(RelayObserver.Direction direction) {
+            return direction == RelayObserver.Direction.CLIENT_TO_UPSTREAM
+                    ? RelayObserver.Direction.UPSTREAM_TO_CLIENT
+                    : RelayObserver.Direction.CLIENT_TO_UPSTREAM;
+        }
+
+        /**
+         * The frame to write for a relayed data frame. A text frame is rebuilt from its bytes and not from
+         * its text: one fragment of a message may end inside a character, and decoding it on its own
+         * would replace the bytes of that character. Vert.x offers no public factory for a text frame of
+         * bytes, so the frame is built through its implementation class.
+         */
         private static WebSocketFrame dataFrame(WebSocketFrame frame) {
             if (frame.isText()) {
-                return WebSocketFrame.textFrame(frame.textData(), frame.isFinal());
+                return new WebSocketFrameImpl(WebSocketFrameType.TEXT, frame.binaryData().getBytes(), frame.isFinal());
             }
             if (frame.isContinuation()) {
                 return WebSocketFrame.continuationFrame(frame.binaryData(), frame.isFinal());
@@ -575,11 +817,100 @@ public final class WebSocketRelayStage {
             return WebSocketFrame.binaryFrame(frame.binaryData(), frame.isFinal());
         }
 
-        private static void applyBackpressure(WebSocketBase source, WebSocketBase target) {
-            if (target.writeQueueFull()) {
-                source.pause();
-                target.drainHandler(v -> source.resume());
+        /**
+         * Holds the relay back while a write queue is full: both legs stop delivering frames until both
+         * queues have drained. Called after every relayed frame.
+         * <p>
+         * The queue of the leg a frame arrived on counts as much as the queue of the leg it was written
+         * to. Vert.x answers every ping on the leg it arrives on, so a peer that sends pings and reads
+         * nothing fills the queue of its own leg; a relay that only watched the other leg would go on
+         * reading from it.
+         * <p>
+         * Pausing a leg is not enough for that peer. A paused Vert.x WebSocket delivers no frame, but it
+         * goes on reading its connection and answers every ping it reads, so the pongs grow without a
+         * bound. A leg whose channel takes no more bytes therefore stops reading that channel as well
+         * ({@link #stopReadingBackedUpChannels}), which leaves the flood in the peer's own send buffer.
+         * The channel of a leg that is merely paused for the other's sake is still read, so that leg
+         * still sees its peer close and its listener or dialer shut down.
+         */
+        private void applyBackpressure() {
+            if (heldBack || closed || !eitherQueueFull()) {
+                return;
             }
+            heldBack = true;
+            clientWs.pause();
+            upstreamWs.pause();
+            stopReadingBackedUpChannels();
+            clientWs.drainHandler(_ -> resumeOnceDrained());
+            upstreamWs.drainHandler(_ -> resumeOnceDrained());
+            // The drain handlers report the frames the relay wrote. The pongs Vert.x writes on its own
+            // pass that queue by, so a channel they filled reports no drain: it is looked at again.
+            backpressureTimerId = vertx.setPeriodic(BACKPRESSURE_POLL_MILLIS, _ -> resumeOnceDrained());
+        }
+
+        /**
+         * Stops the reading of each channel that takes no more bytes: what its peer sends stays with the
+         * peer until the peer reads again. Looked at on every pass while the relay is held back, since a
+         * channel that still took bytes when the relay was held can fill afterwards.
+         */
+        private void stopReadingBackedUpChannels() {
+            if (clientChannel != null && !clientChannel.isWritable()) {
+                reading(clientChannel, false);
+            }
+            if (upstreamChannel != null && !upstreamChannel.isWritable()) {
+                reading(upstreamChannel, false);
+            }
+        }
+
+        private void resumeOnceDrained() {
+            if (!heldBack || closed) {
+                return;
+            }
+            if (eitherQueueFull()) {
+                stopReadingBackedUpChannels();
+                return;
+            }
+            heldBack = false;
+            cancelBackpressurePoll();
+            reading(clientChannel, true);
+            reading(upstreamChannel, true);
+            clientWs.resume();
+            upstreamWs.resume();
+        }
+
+        /**
+         * Stops or restarts the reading of a leg's channel. Vert.x offers this on no public type of a
+         * WebSocket. A leg without a reachable channel is paused only.
+         */
+        private static void reading(@Nullable Channel channel, boolean on) {
+            if (channel != null && channel.isActive()) {
+                channel.config().setAutoRead(on);
+            }
+        }
+
+        private void cancelBackpressurePoll() {
+            if (backpressureTimerId != -1L) {
+                vertx.cancelTimer(backpressureTimerId);
+                backpressureTimerId = -1L;
+            }
+        }
+
+        private boolean eitherQueueFull() {
+            return queueFull(clientWs, clientChannel) || queueFull(upstreamWs, upstreamChannel);
+        }
+
+        /**
+         * Whether a leg cannot take more: its write queue is full, or its channel is not writable. A
+         * closed leg has no queue to wait for, and Vert.x refuses the question on one. The
+         * write queue counts the frames the relay wrote. The pong Vert.x writes for every ping goes to the
+         * channel directly and is counted by the channel alone, so a peer that sends pings and reads no
+         * pong fills the channel while the write queue stays empty.
+         */
+        private static boolean queueFull(WebSocketBase leg, @Nullable Channel channel) {
+            if (leg.isClosed()) {
+                return false;
+            }
+            return leg.writeQueueFull() || channel != null && !channel.isWritable();
         }
 
         private void resetIdle() {
@@ -623,6 +954,11 @@ public final class WebSocketRelayStage {
                 vertx.cancelTimer(sessionExpiryTimerId);
                 sessionExpiryTimerId = -1L;
             }
+            cancelBackpressurePoll();
+            // A relay that ends while it is held back reads its channels again: a leg's close is
+            // complete only when the peer's close frame has been read.
+            reading(clientChannel, true);
+            reading(upstreamChannel, true);
             closeLeg(clientWs, code, reason);
             closeLeg(upstreamWs, code, reason);
         }

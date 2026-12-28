@@ -21,10 +21,12 @@ import java.util.function.Supplier;
 
 import de.cuioss.sheriff.gateway.edge.upstream.DispatchStage;
 import de.cuioss.sheriff.gateway.events.EventType;
+import io.netty.channel.Channel;
 import io.vertx.core.Future;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.HttpServerResponse;
 import io.vertx.core.http.HttpVersion;
+import io.vertx.core.net.impl.ConnectionBase;
 import io.vertx.ext.web.RoutingContext;
 
 /**
@@ -132,6 +134,37 @@ public final class ResponseEnds {
         return EarlyResponseEnd.endWhenQuiet(request,
                 () -> response.ended() ? Future.failedFuture(RESPONSE_ALREADY_ENDED) : ending.get(),
                 () -> response.reset(HTTP2_NO_ERROR));
+    }
+
+    /**
+     * Gives up a response nothing can be written to any more — the response of a client that stopped
+     * reading. An end would wait behind the bytes that client does not take, and with it the request's
+     * admission permit.
+     * <ul>
+     *   <li>An HTTP/2 stream is reset, which closes it at once and leaves the connection's other streams
+     *       alone.</li>
+     *   <li>An HTTP/1.x connection is closed at its channel, past the pipeline. Every close Vert.x
+     *       offers for such a connection — {@code close()}, a shutdown without a grace period, a reset of
+     *       the response — first waits until what is still to be written has been flushed, which a client
+     *       that reads nothing never lets happen: such a connection was seen open ten seconds after its
+     *       close. The channel's own close discards those bytes and closes the socket.</li>
+     * </ul>
+     *
+     * @param request the request whose response is given up
+     */
+    public static void abortResponse(HttpServerRequest request) {
+        if (!isHttp1(request.version())) {
+            request.response().reset();
+        } else if (request.connection() instanceof ConnectionBase transport) {
+            Channel channel = transport.channel();
+            if (channel.eventLoop().inEventLoop()) {
+                channel.unsafe().close(channel.voidPromise());
+            } else {
+                channel.eventLoop().execute(() -> channel.unsafe().close(channel.voidPromise()));
+            }
+        } else {
+            request.connection().close();
+        }
     }
 
     /**

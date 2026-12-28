@@ -511,7 +511,7 @@ public final class TerminalDispatch {
     public void dispatchWebSocket(RoutingContext ctx, PipelineRequest request, Route route,
             ForwardPolicyStage.Result forward) {
         originValidationStage.validate(request, route.id(), route.effectiveAllowedOrigins());
-        AtomicBoolean admissionGuard = Objects.requireNonNull(ctx.get(EdgeAdmission.ADMISSION_GUARD_KEY),
+        EdgeAdmission.Admitted admissionGuard = Objects.requireNonNull(ctx.get(EdgeAdmission.ADMISSION_GUARD_KEY),
                 "admission guard missing — handle() must stash it before dispatch");
         // Every refusal below is answered after route selection and authentication, so it carries the
         // route's security headers and the pipeline's Set-Cookie lines — a successor session cookie among
@@ -525,7 +525,7 @@ public final class TerminalDispatch {
                 boolean retiresConnection)) {
             LOGGER.debug("Request on WebSocket route '%s' is no valid WebSocket upgrade — refusing it with %s",
                     route.id(), status);
-            edgeAdmission.releaseAdmission(ctx, admissionGuard);
+            edgeAdmission.releaseAdmission(admissionGuard);
             ctx.vertx().runOnContext(v -> rejectWebSocketUpgrade(ctx, refusalHeaders, verdictHeaders,
                     refusalSetCookies, status, retiresConnection));
             return;
@@ -551,30 +551,34 @@ public final class TerminalDispatch {
             if (tracked.isEmpty()) {
                 LOGGER.debug("Session relay registry at its capacity on route '%s' — refusing the upgrade",
                         route.id());
-                edgeAdmission.releaseAdmission(ctx, admissionGuard);
+                edgeAdmission.releaseAdmission(admissionGuard);
                 ctx.vertx().runOnContext(v -> rejectWebSocketUpgrade(ctx, refusalHeaders, Map.of(),
                         refusalSetCookies, SERVICE_UNAVAILABLE, false));
                 return;
             }
             sessionRelay = tracked.get();
-            ctx.put(EdgeAdmission.SESSION_RELAY_KEY, sessionRelay);
+            edgeAdmission.trackSessionRelay(ctx, sessionRelay);
         }
         if (!edgeAdmission.tryAcquireWebSocketRelay(ctx)) {
-            // The relay sub-budget is exhausted. The general admission permit is still held and this
-            // request will never reach the relay teardown that would return it, so release it here —
-            // through the shared guard, so the 503 response's own end handler cannot double-release.
+            // The relay sub-budget is exhausted, or the client left and the request was released before
+            // the upgrade got here. The general admission permit may still be held and this request will
+            // never reach the relay teardown that would return it, so release it here — through the
+            // shared guard, so the 503 response's own end handler cannot double-release.
             LOGGER.debug("WebSocket relay budget exhausted on route '%s' — refusing the upgrade",
                     route.id());
-            edgeAdmission.releaseAdmission(ctx, admissionGuard);
+            edgeAdmission.releaseAdmission(admissionGuard);
             ctx.vertx().runOnContext(v -> rejectWebSocketUpgrade(ctx, refusalHeaders, Map.of(),
                     refusalSetCookies, SERVICE_UNAVAILABLE, false));
             return;
         }
         ResponseEnds.applyStageSetCookies(ctx.response(), request.responseSetCookies());
-        // A handshake-failure response is gateway-authored — there is no origin header to defer to — so
-        // the relay receives both header maps merged.
+        // The relay is given two maps of different use. The forward headers go to the upstream's
+        // handshake. The gateway-authored response headers are written only on a handshake the relay
+        // answers itself as failed: that answer is the gateway's own, with no origin header to defer
+        // to. A successful 101 carries neither map; besides what Vert.x writes for the handshake, it
+        // has the Set-Cookie lines applied above and the subprotocol the upstream selected.
         webSocketRelayStage.relay(ctx, clientContext, route, forward.headers(),
-                request.gatewayAuthoredResponseHeaders(), uri, () -> edgeAdmission.releaseAdmission(ctx, admissionGuard),
+                request.gatewayAuthoredResponseHeaders(), uri, () -> edgeAdmission.releaseAdmission(admissionGuard),
                 sessionRelay);
     }
 
@@ -923,6 +927,13 @@ public final class TerminalDispatch {
                     LOGGER.debug("Client left while the end of its relayed response waited: %s", failure.getMessage());
                     return;
                 }
+                if (failure instanceof ResponseStage.ClientReadStalled) {
+                    // The client takes no byte: an end would wait behind what it does not read, and the
+                    // request's admission permit with it. The response is given up instead.
+                    LOGGER.debug("Response relay gave its client up: %s", failure.getMessage());
+                    ResponseEnds.abortResponse(ctx.request());
+                    return;
+                }
                 failRelay(ctx, failure, upstream.statusCode());
             });
         });
@@ -1260,9 +1271,10 @@ public final class TerminalDispatch {
      * <p>
      * No other failure retires the connection here. The context-data mark the gateway's own error
      * writers act on ({@link ConnectionRetirement#retireMarkedConnection}) cannot be present: it is left
-     * only by {@link ConnectionRetirement#markFramingRejection}, whose two callers — the framing gate and
-     * {@link #dispatchMarkingUnreadBody} — both rethrow the rejection, so a marked request never starts a
-     * relay that could fail.
+     * only by {@link ConnectionRetirement#markFramingRejection}, and none of its callers lets a marked
+     * request start a relay that could fail: the framing gate, {@link #dispatchMarkingUnreadBody} and
+     * {@link #answerInstead} each end the dispatch with the rejection they mark, and the edge route marks
+     * a request whose method it does not know, which it answers without a dispatch.
      *
      * @param ctx         the request whose relay failed
      * @param lateRefusal the event of the request's late body refusal, or {@code null} when none was made
