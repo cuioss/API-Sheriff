@@ -276,7 +276,7 @@ class SessionActivityCookieCodecTest {
 
         /** The session codec under the very same key bytes and key id, so only the format keeps the two apart. */
         private SealedSessionCookieCodec sessionCodec() {
-            return new SealedSessionCookieCodec(COOKIE_NAME, TTL, SealedSessionCookieCodec.DEFAULT_COOKIE_VALUE_BUDGET,
+            return new SealedSessionCookieCodec(COOKIE_NAME, "https://idp.example.test", "test-client", TTL, SealedSessionCookieCodec.DEFAULT_COOKIE_VALUE_BUDGET,
                     new SecretKeySpec(key.getEncoded(), "AES"), KEY_ID);
         }
 

@@ -32,7 +32,8 @@
  * that event counter and a {@code DEBUG} diagnostic only; no {@code INFO} / {@code WARN} log record
  * is written for it.
  * <p>
- * A derivation of the session instance that also trusts the gateway's own origin answers, without
+ * A derivation of the session instance that also trusts the gateway's own origin serves the
+ * RP-initiated logout leg and the step-up endpoint. It answers, without
  * throwing, whether a request to the RP-initiated logout leg is a top-level document navigation from a
  * trusted origin, whatever its method
  * ({@link de.cuioss.sheriff.gateway.bff.csrf.CsrfDefence#provesTrustedDocumentNavigation(String,

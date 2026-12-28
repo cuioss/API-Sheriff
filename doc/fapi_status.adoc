@@ -166,8 +166,9 @@ The controls below are not rows of the profile's client requirements, or exceed 
   `PendingAuthorizationStore.consume` removes the record as it returns it, so a replay resolves
   empty even inside the record's five-minute TTL. That TTL is fixed rather than operator-tunable,
   because unauthenticated browsers create these records.
-* *Parameter-injection defence.* The callback rejects a duplicated `code` or `state` before
-  anything else (the Keycloak CVE-2026-9689 class).
+* *Parameter-injection defence.* The callback answers `400` to a query that repeats any parameter
+  name -- a duplicated `code` or `state` among them -- before anything else (the Keycloak
+  CVE-2026-9689 class).
 * *SSRF-guarded back channel.* Discovery-advertised endpoints are run through an egress/scheme
   validator before every back-channel call, so a hostile discovery document cannot redirect the
   token request at an internal address.
@@ -203,11 +204,16 @@ cross-site top-level navigation, on which a Strict cookie is never sent. The ful
 
 [NOTE]
 ====
-The binding cookie carries no CSRF weight, and should not be read as if it did. A Lax cookie *is*
-sent on an attacker-initiated cross-site top-level GET. What defends against login CSRF and code
-injection is the `state` comparison against the record the cookie resolved to; the cookie defends a
-different attack -- replay of a captured callback in another browser. The two controls are
-orthogonal (see link:security-threat-model.adoc[the threat model], BFF-02).
+The binding cookie and the `state` comparison defend the callback together, and neither does so
+alone. A Lax cookie *is* sent on an attacker-initiated cross-site top-level GET, so a binding cookie
+on the request proves only which pending records this browser started. The callback applies both
+checks: without a binding cookie it answers `403`, and it consumes a pending record only when the
+returned `state` is that of a record a binding cookie proves, answering `403` otherwise. A callback
+forged with another flow's `code` and `state` (login CSRF, code injection) and a captured callback
+replayed in another browser fail the same way: the browser holds no binding cookie for that flow, and
+its own binding cookie, if it has one, proves a record with a different `state`. The `state` alone
+would not do, because a record found by `state` alone can be delivered to a different browser (see
+link:security-threat-model.adoc#bff-02[the threat model], BFF-02).
 ====
 
 [#_routes_and_signing_algorithms]

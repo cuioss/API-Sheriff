@@ -47,6 +47,7 @@ import de.cuioss.sheriff.token.client.flow.StepUpChallengeParser.StepUpChallenge
 import de.cuioss.sheriff.token.client.flow.StepUpHandler;
 import de.cuioss.sheriff.token.client.token.RotationResult;
 import de.cuioss.sheriff.token.commons.error.ClientProtocolException;
+import de.cuioss.sheriff.token.commons.error.TokenSheriffException;
 import de.cuioss.sheriff.token.commons.error.TransportException;
 import de.cuioss.tools.logging.CuiLogger;
 import org.jspecify.annotations.Nullable;
@@ -113,7 +114,11 @@ import org.jspecify.annotations.Nullable;
  * {@link ParClient} over the same back-channel configuration, and composes the {@code client_id} +
  * {@code request_uri} redirect itself. That is the one push leg the gateway still drives.
  * <p>
- * <strong>Every failure refuses the request with {@code 502}.</strong> A provider that advertises no
+ * <strong>Every failure refuses the request with {@code 502}.</strong> The provider metadata is
+ * resolved here, inside the seam, from the supplier each push leg is handed: a discovery that fails —
+ * the identity provider unreachable since boot, or for longer than the cached document stays usable —
+ * is refused like a failed push and never leaves the seam as the engine's own exception, which the
+ * edge would answer as an unexpected failure. A provider that advertises no
  * (or a blank) {@code pushed_authorization_request_endpoint} is refused without a network call; a
  * request the engine cannot form — the authorization endpoint missing or not a TLS URL, PKCE
  * {@code S256} not advertised, a scope the engine's scope-token rule refuses — is refused without a
@@ -155,6 +160,9 @@ public final class ScopedEngineFlows {
     /** The argument name a {@code null} provider metadata is reported under. */
     private static final String METADATA_ARGUMENT = "metadata";
 
+    /** The argument name a {@code null} provider-metadata supplier is reported under. */
+    private static final String DISCOVERY_ARGUMENT = "discovery";
+
     private final ClientConfiguration configuration;
     private final AuthorizationCodeFlow authorizationCodeFlow;
     private final RefreshFlow refreshFlow;
@@ -186,15 +194,16 @@ public final class ScopedEngineFlows {
     /**
      * Pushes the authorization request of a login requesting exactly {@code scopes}.
      *
-     * @param metadata the resolved provider metadata
-     * @param scopes   the scope set the login requests; order and duplicates are irrelevant
+     * @param discovery resolves the provider metadata; it is called once, inside the seam
+     * @param scopes    the scope set the login requests; order and duplicates are irrelevant
      * @return the engine's authorization redirect: a URL carrying {@code client_id} and
      *         {@code request_uri} only, and the transaction context to persist
-     * @throws GatewayException with {@link EventType#UPSTREAM_ERROR} when the request is not pushed
+     * @throws GatewayException with {@link EventType#UPSTREAM_ERROR} when the provider metadata cannot
+     *                          be resolved or the request is not pushed
      */
-    public AuthorizationCodeFlow.AuthorizationRedirect authorize(ProviderMetadata metadata,
+    public AuthorizationCodeFlow.AuthorizationRedirect authorize(Supplier<ProviderMetadata> discovery,
             Collection<String> scopes) {
-        Objects.requireNonNull(metadata, METADATA_ARGUMENT);
+        ProviderMetadata metadata = discovered(discovery);
         return pushed(metadata, () -> authorizationCodeFlow.authorizePushed(metadata, clientAuthentication,
                 options(scopes, null)));
     }
@@ -205,17 +214,18 @@ public final class ScopedEngineFlows {
      * When {@code silent} is {@code true} the pushed request carries exactly one
      * {@code prompt=none}; the interactive attempt carries no {@code prompt} parameter.
      *
-     * @param metadata the resolved provider metadata
-     * @param scopes   the scope set the widening requests; order and duplicates are irrelevant
-     * @param silent   {@code true} for the {@code prompt=none} attempt, {@code false} for the
-     *                 interactive attempt
+     * @param discovery resolves the provider metadata; it is called once, inside the seam
+     * @param scopes    the scope set the widening requests; order and duplicates are irrelevant
+     * @param silent    {@code true} for the {@code prompt=none} attempt, {@code false} for the
+     *                  interactive attempt
      * @return the engine's authorization redirect: a URL carrying {@code client_id} and
      *         {@code request_uri} only, and the transaction context to persist
-     * @throws GatewayException with {@link EventType#UPSTREAM_ERROR} when the request is not pushed
+     * @throws GatewayException with {@link EventType#UPSTREAM_ERROR} when the provider metadata cannot
+     *                          be resolved or the request is not pushed
      */
-    public AuthorizationCodeFlow.AuthorizationRedirect widen(ProviderMetadata metadata, Collection<String> scopes,
-            boolean silent) {
-        Objects.requireNonNull(metadata, METADATA_ARGUMENT);
+    public AuthorizationCodeFlow.AuthorizationRedirect widen(Supplier<ProviderMetadata> discovery,
+            Collection<String> scopes, boolean silent) {
+        ProviderMetadata metadata = discovered(discovery);
         return pushed(metadata, () -> authorizationCodeFlow.authorizePushed(metadata, clientAuthentication,
                 options(scopes, silent ? Prompt.NONE : null)));
     }
@@ -224,18 +234,19 @@ public final class ScopedEngineFlows {
      * Pushes the RFC 9470 step-up authorization request for {@code challenge}, requesting exactly
      * {@code scopes}.
      *
-     * @param metadata  the resolved provider metadata
+     * @param discovery resolves the provider metadata; it is called once, inside the seam
      * @param challenge the parsed step-up challenge whose {@code acr_values} / {@code max_age} the
      *                  request carries
      * @param scopes    the scope set the step-up requests; order and duplicates are irrelevant
      * @return the step-up request: a URL carrying {@code client_id} and {@code request_uri} only, and
      *         the fresh transaction context to persist
-     * @throws GatewayException with {@link EventType#UPSTREAM_ERROR} when the request is not pushed
+     * @throws GatewayException with {@link EventType#UPSTREAM_ERROR} when the provider metadata cannot
+     *                          be resolved or the request is not pushed
      */
-    public StepUpHandler.StepUpRequest stepUp(ProviderMetadata metadata, StepUpChallenge challenge,
+    public StepUpHandler.StepUpRequest stepUp(Supplier<ProviderMetadata> discovery, StepUpChallenge challenge,
             Collection<String> scopes) {
-        Objects.requireNonNull(metadata, METADATA_ARGUMENT);
         Objects.requireNonNull(challenge, "challenge");
+        ProviderMetadata metadata = discovered(discovery);
         return pushed(metadata, () -> {
             AuthorizationRequestOptions options = options(scopes, null);
             // The handler mints the context carrying the challenge's acr_values and max_age; its
@@ -292,6 +303,22 @@ public final class ScopedEngineFlows {
     }
 
     /**
+     * Resolves the provider metadata of one push leg and translates a failed discovery into the
+     * gateway's {@code 502} refusal. The resolver fails closed with an engine exception when it holds
+     * no usable document; evaluated outside this method that exception would reach the edge as an
+     * unexpected failure, a {@code 500} on a reserved path and the unrouted {@code 404} on a session
+     * route.
+     */
+    private ProviderMetadata discovered(Supplier<ProviderMetadata> discovery) {
+        Objects.requireNonNull(discovery, DISCOVERY_ARGUMENT);
+        try {
+            return Objects.requireNonNull(discovery.get(), METADATA_ARGUMENT);
+        } catch (TokenSheriffException failed) {
+            throw refusal(Reason.DISCOVERY_FAILED, failed);
+        }
+    }
+
+    /**
      * Runs one push and translates each engine refusal into the gateway's {@code 502} refusal. A blank
      * pushed-authorization-request endpoint is refused here, before the engine is asked, exactly as an
      * absent one.
@@ -317,7 +344,8 @@ public final class ScopedEngineFlows {
      * the {@code 502} failure, whose message names the reason token and nothing else.
      *
      * @param reason why the request was not pushed
-     * @param cause  the engine failure behind a failed push, {@code null} when nothing was sent
+     * @param cause  the engine failure behind a failed discovery or a failed push, {@code null} when
+     *               nothing was sent
      * @return the failure to throw
      */
     private GatewayException refusal(Reason reason, @Nullable Throwable cause) {
@@ -361,6 +389,9 @@ public final class ScopedEngineFlows {
      * Why an authorization request was not pushed, as the refusal record and the failure name it.
      */
     private enum Reason {
+
+        /** The provider metadata could not be resolved, so there was nothing to push to. */
+        DISCOVERY_FAILED("discovery-failed"),
 
         /** The provider metadata advertises no pushed-authorization-request endpoint. */
         NO_PAR_ENDPOINT("no-par-endpoint"),

@@ -92,7 +92,10 @@ Each of the following is a boot refusal with `CONFIG_INVALID`:
 * a value that is empty after stripping;
 * a value that is not one token of strict base64, because it holds interior whitespace, a line
   break or a character outside the alphabet;
-* a value that decodes to anything other than exactly 32 bytes.
+* a value that decodes to anything other than exactly 32 bytes;
+* a value whose 32 bytes are a placeholder: one byte or a block of up to 16 bytes repeated, or a
+  sequence that counts in equal steps. This catches the all-zero key and the key left in a template.
+  It is no measure of randomness, which no check of the bytes can give.
 
 Each refusal names `oidc.session.key_file` and the defect. It never names the path. It never quotes
 the file content. It never carries a decoder message either: the base64 error text of the JDK names
@@ -146,6 +149,9 @@ Each is the SHA-256 digest of a fixed label and the key bytes. This decision cha
 
 Replacing the key replaces all three. Moving the same key into another file changes none of them. A
 key replacement stays a clean break: every existing sealed session cookie unseals to "no session".
+The one-byte key id is a hint that names the refusal, not the control: for one replacement key in
+256 the id stays the same, and the cookie of the withdrawn key is then refused by the
+authentication tag.
 
 === 7. The generated mode is unchanged
 

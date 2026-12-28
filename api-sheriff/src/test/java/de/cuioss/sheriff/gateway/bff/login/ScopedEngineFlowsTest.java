@@ -33,6 +33,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 import java.util.logging.LogRecord;
 
 
@@ -150,6 +151,7 @@ class ScopedEngineFlowsTest {
     private static final String PARAM_CODE_CHALLENGE = "code_challenge";
     private static final String PARAM_RESPONSE_MODE = "response_mode";
     private static final String PARAM_PROMPT = "prompt";
+    private static final String REASON_DISCOVERY_FAILED = "discovery-failed";
     private static final String REASON_NO_PAR_ENDPOINT = "no-par-endpoint";
     private static final String REASON_INVALID_REQUEST = "invalid-request";
     private static final String REASON_PUSH_FAILED = "push-failed";
@@ -171,8 +173,8 @@ class ScopedEngineFlowsTest {
         /** The login. */
         LOGIN {
         @Override
-        Started start(ScopedEngineFlows flows, ProviderMetadata metadata, List<String> scopes) {
-            AuthorizationCodeFlow.AuthorizationRedirect redirect = flows.authorize(metadata, scopes);
+        Started start(ScopedEngineFlows flows, Supplier<ProviderMetadata> discovery, List<String> scopes) {
+            AuthorizationCodeFlow.AuthorizationRedirect redirect = flows.authorize(discovery, scopes);
             return new Started(redirect.authorizationUrl(), redirect.context());
         }
     },
@@ -180,8 +182,8 @@ class ScopedEngineFlowsTest {
         /** The silent ({@code prompt=none}) widening attempt. */
         SILENT_WIDENING {
             @Override
-            Started start(ScopedEngineFlows flows, ProviderMetadata metadata, List<String> scopes) {
-                AuthorizationCodeFlow.AuthorizationRedirect redirect = flows.widen(metadata, scopes, true);
+            Started start(ScopedEngineFlows flows, Supplier<ProviderMetadata> discovery, List<String> scopes) {
+                AuthorizationCodeFlow.AuthorizationRedirect redirect = flows.widen(discovery, scopes, true);
                 return new Started(redirect.authorizationUrl(), redirect.context());
             }
         },
@@ -189,8 +191,8 @@ class ScopedEngineFlowsTest {
         /** The interactive widening attempt. */
         INTERACTIVE_WIDENING {
             @Override
-            Started start(ScopedEngineFlows flows, ProviderMetadata metadata, List<String> scopes) {
-                AuthorizationCodeFlow.AuthorizationRedirect redirect = flows.widen(metadata, scopes, false);
+            Started start(ScopedEngineFlows flows, Supplier<ProviderMetadata> discovery, List<String> scopes) {
+                AuthorizationCodeFlow.AuthorizationRedirect redirect = flows.widen(discovery, scopes, false);
                 return new Started(redirect.authorizationUrl(), redirect.context());
             }
         },
@@ -198,13 +200,19 @@ class ScopedEngineFlowsTest {
         /** The RFC 9470 step-up re-drive, pushed by the seam itself. */
         STEP_UP {
             @Override
-            Started start(ScopedEngineFlows flows, ProviderMetadata metadata, List<String> scopes) {
-                var request = flows.stepUp(metadata, new StepUpChallenge(STEP_UP_ACR, STEP_UP_MAX_AGE), scopes);
+            Started start(ScopedEngineFlows flows, Supplier<ProviderMetadata> discovery, List<String> scopes) {
+                var request = flows.stepUp(discovery, new StepUpChallenge(STEP_UP_ACR, STEP_UP_MAX_AGE), scopes);
                 return new Started(request.authorizationUrl(), request.context());
             }
         };
 
-        abstract Started start(ScopedEngineFlows flows, ProviderMetadata metadata, List<String> scopes);
+        /** Starts the leg, resolving the provider metadata through {@code discovery}. */
+        abstract Started start(ScopedEngineFlows flows, Supplier<ProviderMetadata> discovery, List<String> scopes);
+
+        /** Starts the leg over provider metadata that resolves. */
+        Started start(ScopedEngineFlows flows, ProviderMetadata metadata, List<String> scopes) {
+            return start(flows, () -> metadata, scopes);
+        }
     }
 
     /** The ways a push that reached the endpoint fails. */
@@ -436,7 +444,7 @@ class ScopedEngineFlowsTest {
         ProviderMetadata metadata = metadata(uriBuilder);
         metadata.authorizationEndpoint = AUTHORIZATION_ENDPOINT + "?tenant=blue";
 
-        String location = flows().authorize(metadata, SCOPED).authorizationUrl();
+        String location = flows().authorize(() -> metadata, SCOPED).authorizationUrl();
 
         assertAll("an authorization endpoint with a query of its own",
                 () -> assertEquals(List.of("tenant", PARAM_CLIENT_ID, PARAM_REQUEST_URI),
@@ -507,9 +515,9 @@ class ScopedEngineFlowsTest {
         ScopedEngineFlows flows = flows();
         ProviderMetadata metadata = metadata(uriBuilder);
 
-        flows.authorize(metadata, SCOPED);
-        flows.authorize(metadata, SCOPED_UNORDERED);
-        flows.authorize(metadata, List.of("openid"));
+        flows.authorize(() -> metadata, SCOPED);
+        flows.authorize(() -> metadata, SCOPED_UNORDERED);
+        flows.authorize(() -> metadata, List.of("openid"));
 
         assertAll("one scope value per canonical set",
                 () -> assertEquals(SCOPED_CANONICAL, pushes.get(0).form().get(PARAM_SCOPE)),
@@ -566,8 +574,8 @@ class ScopedEngineFlowsTest {
         ScopedEngineFlows flows = flows();
         ProviderMetadata metadata = metadata(uriBuilder);
 
-        flows.authorize(metadata, List.of());
-        flows.authorize(metadata, List.of("openid"));
+        flows.authorize(() -> metadata, List.of());
+        flows.authorize(() -> metadata, List.of("openid"));
 
         assertAll("the empty set is sent as no scope override",
                 () -> assertEquals(2, pushes.size(), "the empty set is pushed, not refused"),
@@ -583,9 +591,9 @@ class ScopedEngineFlowsTest {
         ScopedEngineFlows flows = flows();
         ProviderMetadata metadata = metadata(uriBuilder);
 
-        flows.authorize(metadata, SCOPED);
-        flows.widen(metadata, List.of("openid"), true);
-        flows.authorize(metadata, SCOPED_UNORDERED);
+        flows.authorize(() -> metadata, SCOPED);
+        flows.widen(() -> metadata, List.of("openid"), true);
+        flows.authorize(() -> metadata, SCOPED_UNORDERED);
 
         assertAll("the per-call options on the one flow",
                 () -> assertEquals(3, flow.pushes.get(), "every login and widening is served by the one flow"),
@@ -615,6 +623,65 @@ class ScopedEngineFlowsTest {
         assertRefusedWithoutARequest(refused, REASON_NO_PAR_ENDPOINT);
     }
 
+    /**
+     * QR-049: the resolver fails closed with a {@link TransportException} when it holds no usable
+     * document. The seam resolves the metadata itself, so that failure is the {@code 502} refusal of
+     * every push leg and never leaves the seam as the engine's exception.
+     */
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Leg.class)
+    @DisplayName("Refusal: a discovery that fails is refused with the 502 event, nothing sent")
+    void shouldRefuseAFailedDiscovery(Leg leg) {
+        ScopedEngineFlows flows = flows();
+        TransportException unreachable = new TransportException("discovery unreachable");
+        Supplier<ProviderMetadata> failing = () -> {
+            throw unreachable;
+        };
+
+        GatewayException refused = assertThrows(GatewayException.class, () -> leg.start(flows, failing, SCOPED));
+
+        assertAll("a failed discovery on " + leg,
+                () -> assertRefusal(refused, REASON_DISCOVERY_FAILED),
+                () -> assertSame(unreachable, refused.getCause(), "the engine failure is kept as the cause"),
+                () -> assertEquals(List.of(), pushes, "the endpoint received no request"));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Leg.class)
+    @DisplayName("Refusal: a discovery that resolves starts the leg and records no refusal (matched control)")
+    void shouldStartTheLegWhenDiscoveryResolves(Leg leg, URIBuilder uriBuilder) {
+        ProviderMetadata metadata = metadata(uriBuilder);
+        AtomicInteger resolutions = new AtomicInteger();
+        Supplier<ProviderMetadata> resolving = () -> {
+            resolutions.incrementAndGet();
+            return metadata;
+        };
+
+        Started started = leg.start(flows(), resolving, SCOPED);
+
+        assertAll("a resolved discovery on " + leg,
+                () -> assertNotNull(started.location(), "the leg yields its redirect"),
+                () -> assertEquals(1, resolutions.get(), "the seam resolves the metadata once per leg"),
+                () -> assertEquals(1, pushes.size(), "the request was pushed"),
+                () -> assertTrue(refusalRecords().isEmpty(), "a started leg records no refusal"));
+    }
+
+    @Test
+    @DisplayName("Refusal: a failed discovery is recorded once, its repeats stay at DEBUG")
+    void shouldLatchTheFailedDiscoveryRecord() {
+        ScopedEngineFlows flows = flows();
+        Supplier<ProviderMetadata> failing = () -> {
+            throw new TransportException("discovery unreachable");
+        };
+
+        assertThrows(GatewayException.class, () -> flows.authorize(failing, SCOPED));
+        assertThrows(GatewayException.class, () -> flows.widen(failing, SCOPED, true));
+
+        assertAll("two failed discoveries through one seam",
+                () -> assertEquals(1, refusalRecords().size(), "the reason is recorded at WARN once"),
+                () -> assertEquals(1, repetitionRecords(REASON_DISCOVERY_FAILED), "the repeat is a DEBUG line"));
+    }
+
     @ParameterizedTest(name = "pushed_authorization_request_endpoint ''{0}''")
     @ValueSource(strings = {"", "  "})
     @DisplayName("Refusal: a blank pushed-authorization-request endpoint is refused as an absent one")
@@ -622,7 +689,7 @@ class ScopedEngineFlowsTest {
         ScopedEngineFlows flows = flows();
         ProviderMetadata metadata = metadata(blank);
 
-        GatewayException refused = assertThrows(GatewayException.class, () -> flows.authorize(metadata, SCOPED));
+        GatewayException refused = assertThrows(GatewayException.class, () -> flows.authorize(() -> metadata, SCOPED));
 
         assertRefusedWithoutARequest(refused, REASON_NO_PAR_ENDPOINT);
     }
@@ -635,7 +702,7 @@ class ScopedEngineFlowsTest {
         ProviderMetadata metadata = metadata(uriBuilder);
         scripted.add(failure.answer());
 
-        GatewayException refused = assertThrows(GatewayException.class, () -> flows.authorize(metadata, SCOPED),
+        GatewayException refused = assertThrows(GatewayException.class, () -> flows.authorize(() -> metadata, SCOPED),
                 failure.name());
 
         assertAll("a push that failed: " + failure,
@@ -648,7 +715,7 @@ class ScopedEngineFlowsTest {
     @Test
     @DisplayName("Refusal: the accepting answer of the same endpoint yields the redirect (matched control)")
     void shouldYieldTheRedirectWhenThePushIsAccepted(URIBuilder uriBuilder) {
-        AuthorizationCodeFlow.AuthorizationRedirect redirect = flows().authorize(metadata(uriBuilder), SCOPED);
+        AuthorizationCodeFlow.AuthorizationRedirect redirect = flows().authorize(() -> metadata(uriBuilder), SCOPED);
 
         assertEquals(1, pushes.size(), "the push reached the endpoint");
         assertEquals(REQUEST_URI_PREFIX + "default", locationQuery(redirect.authorizationUrl()).get(PARAM_REQUEST_URI));
@@ -680,7 +747,7 @@ class ScopedEngineFlowsTest {
         ScopedEngineFlows flows = flows(strict);
         ProviderMetadata metadata = metadata("http://idp.example.com/par");
 
-        GatewayException refused = assertThrows(GatewayException.class, () -> flows.authorize(metadata, SCOPED));
+        GatewayException refused = assertThrows(GatewayException.class, () -> flows.authorize(() -> metadata, SCOPED));
 
         assertAll("a push the engine refuses to dial",
                 () -> assertRefusal(refused, REASON_PUSH_FAILED),
@@ -695,7 +762,7 @@ class ScopedEngineFlowsTest {
         ProviderMetadata metadata = metadata(uriBuilder);
         List<String> scopes = List.of("openid", scope);
 
-        GatewayException login = assertThrows(GatewayException.class, () -> flows.authorize(metadata, scopes));
+        GatewayException login = assertThrows(GatewayException.class, () -> flows.authorize(() -> metadata, scopes));
         GatewayException stepUp = assertThrows(GatewayException.class,
                 () -> Leg.STEP_UP.start(flows, metadata, scopes));
 
@@ -718,8 +785,8 @@ class ScopedEngineFlowsTest {
         withoutS256.codeChallengeMethodsSupported = List.of("plain");
 
         GatewayException noEndpoint = assertThrows(GatewayException.class,
-                () -> flows.authorize(withoutEndpoint, SCOPED));
-        GatewayException noS256 = assertThrows(GatewayException.class, () -> flows.widen(withoutS256, SCOPED, true));
+                () -> flows.authorize(() -> withoutEndpoint, SCOPED));
+        GatewayException noS256 = assertThrows(GatewayException.class, () -> flows.widen(() -> withoutS256, SCOPED, true));
 
         assertAll("a request the engine cannot form",
                 () -> assertRefusal(noEndpoint, REASON_INVALID_REQUEST),
@@ -740,12 +807,12 @@ class ScopedEngineFlowsTest {
         ProviderMetadata withEndpoint = metadata(uriBuilder);
         List<String> unparsable = List.of("orders read");
 
-        assertThrows(GatewayException.class, () -> flows.authorize(withoutEndpoint, SCOPED));
+        assertThrows(GatewayException.class, () -> flows.authorize(() -> withoutEndpoint, SCOPED));
         int warnsAfterTheFirst = refusalRecords().size();
-        assertThrows(GatewayException.class, () -> flows.widen(withoutEndpoint, SCOPED, true));
+        assertThrows(GatewayException.class, () -> flows.widen(() -> withoutEndpoint, SCOPED, true));
         assertThrows(GatewayException.class, () -> Leg.STEP_UP.start(flows, withoutEndpoint, SCOPED));
         int warnsAfterTheRepetitions = refusalRecords().size();
-        assertThrows(GatewayException.class, () -> flows.authorize(withEndpoint, unparsable));
+        assertThrows(GatewayException.class, () -> flows.authorize(() -> withEndpoint, unparsable));
 
         List<String> warns = refusalRecords().stream().map(captured -> String.valueOf(captured.getMessage())).toList();
         assertAll("the refusal record is latched per reason, across the legs of one seam",
@@ -767,8 +834,8 @@ class ScopedEngineFlowsTest {
         ScopedEngineFlows second = flows();
         ProviderMetadata withoutEndpoint = metadata((String) null);
 
-        assertThrows(GatewayException.class, () -> first.authorize(withoutEndpoint, SCOPED));
-        assertThrows(GatewayException.class, () -> second.authorize(withoutEndpoint, SCOPED));
+        assertThrows(GatewayException.class, () -> first.authorize(() -> withoutEndpoint, SCOPED));
+        assertThrows(GatewayException.class, () -> second.authorize(() -> withoutEndpoint, SCOPED));
 
         assertEquals(2, refusalRecords().size(), "each seam records the reason once");
     }
@@ -798,9 +865,9 @@ class ScopedEngineFlowsTest {
         scripted.add(accepted(requestUri));
         List<String> malformedScopes = List.of("orders read");
 
-        GatewayException failed = assertThrows(GatewayException.class, () -> flows.authorize(metadata, SCOPED));
+        GatewayException failed = assertThrows(GatewayException.class, () -> flows.authorize(() -> metadata, SCOPED));
         GatewayException invalid = assertThrows(GatewayException.class,
-                () -> flows.authorize(metadata, malformedScopes));
+                () -> flows.authorize(() -> metadata, malformedScopes));
         Started accepted = Leg.SILENT_WIDENING.start(flows, metadata, SCOPED);
 
         assertEquals(requestUri, locationQuery(accepted.location()).get(PARAM_REQUEST_URI), "the second push was accepted");
@@ -923,7 +990,10 @@ class ScopedEngineFlowsTest {
                 () -> assertThrows(NullPointerException.class, () -> flows.authorize(null, SCOPED)),
                 () -> assertThrows(NullPointerException.class, () -> flows.widen(null, SCOPED, true)),
                 () -> assertThrows(NullPointerException.class, () -> flows.stepUp(null, challenge, SCOPED)),
-                () -> assertThrows(NullPointerException.class, () -> flows.stepUp(metadata, null, SCOPED)),
+                () -> assertThrows(NullPointerException.class, () -> flows.authorize(() -> null, SCOPED)),
+                () -> assertThrows(NullPointerException.class, () -> flows.widen(() -> null, SCOPED, true)),
+                () -> assertThrows(NullPointerException.class, () -> flows.stepUp(() -> null, challenge, SCOPED)),
+                () -> assertThrows(NullPointerException.class, () -> flows.stepUp(() -> metadata, null, SCOPED)),
                 () -> assertThrows(NullPointerException.class, () -> flows.refresh(null, "rt", SCOPED)),
                 () -> assertThrows(NullPointerException.class, () -> flows.refresh(metadata, null, SCOPED)));
     }

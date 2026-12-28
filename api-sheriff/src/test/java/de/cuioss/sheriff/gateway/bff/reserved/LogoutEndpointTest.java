@@ -181,7 +181,7 @@ class LogoutEndpointTest {
         byte[] activityKey = new byte[32];
         Arrays.fill(activityKey, (byte) 0x44);
         return new CookieSessionBinding(
-                new SealedSessionCookieCodec(SessionCookieCodec.DEFAULT_COOKIE_NAME, SESSION_TTL,
+                new SealedSessionCookieCodec(SessionCookieCodec.DEFAULT_COOKIE_NAME, "https://idp.example.test", "test-client", SESSION_TTL,
                         SealedSessionCookieCodec.DEFAULT_COOKIE_VALUE_BUDGET, new SecretKeySpec(key, "AES"), (byte) 1),
                 salt,
                 new SessionActivityCookieCodec(SessionCookieCodec.DEFAULT_COOKIE_NAME,

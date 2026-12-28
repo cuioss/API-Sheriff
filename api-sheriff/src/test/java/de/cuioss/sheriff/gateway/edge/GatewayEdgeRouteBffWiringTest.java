@@ -169,6 +169,11 @@ import org.junit.jupiter.params.provider.ValueSource;
 @SuppressWarnings("java:S5786")
 public class GatewayEdgeRouteBffWiringTest {
 
+    /** An issuer check that passes every identity-provider error response. */
+    private static final CallbackEndpoint.IssuerCheck PASSING_ISSUER_CHECK = _ -> {
+        // every error response passes
+    };
+
     /** Closes every validator a test or a nested class's set-up builds once that scope is over. */
     @RegisterExtension
     static final ClosingTokenValidators VALIDATORS = new ClosingTokenValidators();
@@ -1249,7 +1254,7 @@ public class GatewayEdgeRouteBffWiringTest {
          */
         private BffRuntime callbackRuntime(CallbackEndpoint.CodeExchange exchange) {
             SessionWidening widening = engineFreeSessionWidening(pendingStore, bindingCodec);
-            CallbackEndpoint callback = new CallbackEndpoint(exchange, pendingStore, bindingCodec, sessionBinding,
+            CallbackEndpoint callback = new CallbackEndpoint(exchange, PASSING_ISSUER_CHECK, pendingStore, bindingCodec, sessionBinding,
                     Duration.ofHours(1), widening, new StepUpCompletionPage(ORIGIN),
                     new StepUpResultVerifier(Clock.fixed(now, ZoneOffset.UTC), Duration.ZERO));
 
@@ -1814,6 +1819,48 @@ public class GatewayEdgeRouteBffWiringTest {
             }
         }
 
+        /**
+         * QR-030: the back-channel logout path needs no credential and its rejection {@code WARN} is
+         * latched per reason, so the log says nothing about how often it is refused. Every refusal is
+         * counted on {@code sheriff_errors_total} under {@code LOGOUT_TOKEN_INVALID}, the second as
+         * well as the first.
+         */
+        @Test
+        @DisplayName("a refused back-channel logout is counted under LOGOUT_TOKEN_INVALID, every time (QR-030)")
+        void refusedBackchannelLogoutIsMetered() throws Exception {
+            Map<String, String> form = Map.of("Content-Type", "application/x-www-form-urlencoded");
+
+            int first = send(io.vertx.core.http.HttpMethod.POST, BACKCHANNEL_PATH, form).statusCode();
+            double afterFirst = logoutTokenInvalidCount();
+            int second = send(io.vertx.core.http.HttpMethod.POST, BACKCHANNEL_PATH, form).statusCode();
+
+            assertAll(
+                    () -> assertEquals(List.of(400, 400), List.of(first, second),
+                            "a back-channel logout without a logout_token is refused 400"),
+                    () -> assertEquals(1.0, afterFirst, "the first refusal is counted"),
+                    () -> assertEquals(2.0, logoutTokenInvalidCount(),
+                            "the second refusal is counted too: the metric carries the rate the latched WARN cannot"));
+        }
+
+        @Test
+        @DisplayName("control: a 400 of another reserved endpoint is not counted under LOGOUT_TOKEN_INVALID")
+        void anotherReservedRefusalIsNotMeteredAsALogoutRefusal() throws Exception {
+            int callback = send(io.vertx.core.http.HttpMethod.GET, CALLBACK_PATH + "?code=abc", Map.of()).statusCode();
+
+            assertAll(
+                    () -> assertEquals(400, callback, "a callback without a state is refused 400"),
+                    () -> assertTrue(meterRegistry.find(SheriffMetrics.ERRORS_TOTAL)
+                                    .tag("event", EventType.LOGOUT_TOKEN_INVALID.name()).counters().isEmpty(),
+                            "only a refused back-channel logout produces the LOGOUT_TOKEN_INVALID series"));
+        }
+
+        /** The {@code sheriff_errors_total} count of {@code LOGOUT_TOKEN_INVALID}, over every route label. */
+        private double logoutTokenInvalidCount() {
+            return meterRegistry.find(SheriffMetrics.ERRORS_TOTAL)
+                    .tag("event", EventType.LOGOUT_TOKEN_INVALID.name()).counters().stream()
+                    .mapToDouble(Counter::count).sum();
+        }
+
         /** The {@code sheriff_errors_total} count of the CSRF event on the session_fallback route. */
         private double csrfRejectionCount() {
             Counter counter = meterRegistry.find(SheriffMetrics.ERRORS_TOTAL)
@@ -2094,7 +2141,7 @@ public class GatewayEdgeRouteBffWiringTest {
             byte[] activityKey = new byte[32];
             Arrays.fill(activityKey, (byte) 0x44);
             binding = new CookieSessionBinding(
-                    new SealedSessionCookieCodec(SessionCookieCodec.DEFAULT_COOKIE_NAME, SESSION_TTL,
+                    new SealedSessionCookieCodec(SessionCookieCodec.DEFAULT_COOKIE_NAME, "https://idp.example.test", "test-client", SESSION_TTL,
                             SealedSessionCookieCodec.DEFAULT_COOKIE_VALUE_BUDGET, new SecretKeySpec(key, "AES"),
                             (byte) 1),
                     salt,
@@ -2802,7 +2849,7 @@ public class GatewayEdgeRouteBffWiringTest {
         SessionWidening widening = engineFreeSessionWidening(pendingStore, bindingCodec);
         CallbackEndpoint callback = new CallbackEndpoint((context, params) -> {
                     throw new AssertionError("engine exchange must not be reached");
-                }, pendingStore, bindingCodec, binding, ttl, widening, new StepUpCompletionPage(ORIGIN),
+                }, PASSING_ISSUER_CHECK, pendingStore, bindingCodec, binding, ttl, widening, new StepUpCompletionPage(ORIGIN),
                 new StepUpResultVerifier(Clock.systemUTC(), Duration.ZERO));
 
         BackchannelLogoutEndpoint backchannel = new BackchannelLogoutEndpoint(new BackchannelLogoutReceiver(

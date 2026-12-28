@@ -584,7 +584,8 @@ class TokenRefreshCoordinatorTest {
             byte[] salt = new byte[32];
             Arrays.fill(salt, (byte) 0x22);
             CookieSessionBinding cookieBinding = new CookieSessionBinding(new SealedSessionCookieCodec(
-                            SessionCookieCodec.DEFAULT_COOKIE_NAME, SESSION_TTL,
+                            SessionCookieCodec.DEFAULT_COOKIE_NAME, "https://idp.example.test", "test-client",
+                            SESSION_TTL,
                             SealedSessionCookieCodec.DEFAULT_COOKIE_VALUE_BUDGET, key, (byte) 1), salt, activityCodec(),
                     SESSION_TTL);
             String setCookie = cookieBinding.bind(session(CURRENT_REFRESH), NOW).setCookieHeaders().getFirst();
@@ -2544,7 +2545,7 @@ class TokenRefreshCoordinatorTest {
             byte[] salt = new byte[32];
             Arrays.fill(salt, (byte) 0x22);
             cookieBinding = new CookieSessionBinding(
-                    new SealedSessionCookieCodec(COOKIE_NAME, SESSION_TTL,
+                    new SealedSessionCookieCodec(COOKIE_NAME, "https://idp.example.test", "test-client", SESSION_TTL,
                             SealedSessionCookieCodec.DEFAULT_COOKIE_VALUE_BUDGET, key, (byte) 1), salt, activityCodec(),
                     SESSION_TTL);
 
@@ -2928,7 +2929,8 @@ class TokenRefreshCoordinatorTest {
             byte[] salt = new byte[32];
             Arrays.fill(salt, (byte) 0x22);
             CookieSessionBinding cookieBinding = new CookieSessionBinding(new SealedSessionCookieCodec(
-                            SessionCookieCodec.DEFAULT_COOKIE_NAME, SESSION_TTL,
+                            SessionCookieCodec.DEFAULT_COOKIE_NAME, "https://idp.example.test", "test-client",
+                            SESSION_TTL,
                             SealedSessionCookieCodec.DEFAULT_COOKIE_VALUE_BUDGET, key, (byte) 1), salt, activityCodec(),
                     SESSION_TTL);
             String setCookie = cookieBinding.bind(session(CURRENT_REFRESH), NOW).setCookieHeaders().getFirst();

@@ -102,6 +102,11 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 @DisplayName("Session route — a scope of S the identity provider no longer grants is refused, never looped or re-refreshed")
 class SessionScopeTruthfulnessFlowTest {
 
+    /** An issuer check that passes every identity-provider error response. */
+    private static final CallbackEndpoint.IssuerCheck PASSING_ISSUER_CHECK = _ -> {
+        // every error response passes
+    };
+
     /**
      * Closes the validator behind {@link #ID_TOKEN_VALIDATION} once the class is over. Declared first,
      * because that field's static initializer registers with it.
@@ -304,7 +309,7 @@ class SessionScopeTruthfulnessFlowTest {
         String bindingCookie = cookiePair(navigation.responseSetCookies().getLast());
         String state = wideningCalls.getLast().context().state();
         CallbackEndpoint callback = new CallbackEndpoint((context, params) -> authorizationGrant(grantScope),
-                pendingStore, bindingCodec, binding, SESSION_TTL, sessionWidening, new StepUpCompletionPage(ORIGIN),
+                PASSING_ISSUER_CHECK, pendingStore, bindingCodec, binding, SESSION_TTL, sessionWidening, new StepUpCompletionPage(ORIGIN),
                 new StepUpResultVerifier(CLOCK, Duration.ZERO));
         CallbackOutcome outcome = callback.handle("code=widening-code&state=" + state,
                 bindingCookie + "; " + sessionCookie, "192.0.2.10", NOW);

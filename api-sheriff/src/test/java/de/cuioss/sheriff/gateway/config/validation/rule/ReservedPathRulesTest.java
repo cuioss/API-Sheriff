@@ -229,8 +229,10 @@ class ReservedPathRulesTest {
         @ValueSource(strings = {"/session/login", "/login", "/"})
         @DisplayName("Should accept a plain absolute login path")
         void shouldAcceptPlainAbsoluteLoginPath(String path) {
+            // A declared landing page keeps the default '/' of default_return_url out of the case: with
+            // the login path at '/', that default would name the login path and be refused for it.
             GatewayConfig gateway = gatewayWithOidc(OidcConfig.builder()
-                    .login(OidcConfig.Login.builder().path(path).build())
+                    .login(OidcConfig.Login.builder().path(path).defaultReturnUrl("/app").build())
                     .build());
 
             List<ConfigError> errors = validator.validate(gateway, List.of(), topologyWith());

@@ -119,8 +119,9 @@ gateway holds no per-user state.
   link:../user/bff-cookie.adoc#_cookie_size_budget[Cookie size budget].
 
 | Format version
-| Bound into the cookie's authenticated data; a cookie of any other version is refused as no
-  session. A version change forces one re-login per user at deploy, with no backward-compatible
+| Bound into the cookie's authenticated data, together with the cookie name, the issuer and the
+  client id; a cookie of any other version, or one sealed for another identity provider or client
+  under the same key, is refused as no session. A version change forces one re-login per user at deploy, with no backward-compatible
   reader
   (link:../user/bff-cookie.adoc#_upgrading_forced_re_login_on_a_format_change[the operator guide]).
 

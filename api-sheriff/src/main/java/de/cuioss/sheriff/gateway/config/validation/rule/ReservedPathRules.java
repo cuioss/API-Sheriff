@@ -477,7 +477,7 @@ public class ReservedPathRules {
      * The {@code gateway.yaml} key a reserved endpoint's path is declared under, for a refusal that has
      * to name it.
      */
-    private static String reservedPathKey(ReservedEndpoint endpoint) {
+    static String reservedPathKey(ReservedEndpoint endpoint) {
         return keyOf(endpoint).key();
     }
 

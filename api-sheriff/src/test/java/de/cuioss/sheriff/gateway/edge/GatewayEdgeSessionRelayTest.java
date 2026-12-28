@@ -472,7 +472,7 @@ class GatewayEdgeSessionRelayTest {
             byte[] activityKey = new byte[32];
             Arrays.fill(activityKey, (byte) 0x44);
             binding = new CookieSessionBinding(
-                    new SealedSessionCookieCodec(SessionCookieCodec.DEFAULT_COOKIE_NAME, sessionTtl,
+                    new SealedSessionCookieCodec(SessionCookieCodec.DEFAULT_COOKIE_NAME, "https://idp.example.test", "test-client", sessionTtl,
                             SealedSessionCookieCodec.DEFAULT_COOKIE_VALUE_BUDGET, new SecretKeySpec(key, "AES"),
                             (byte) 1),
                     salt,

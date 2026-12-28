@@ -19,24 +19,33 @@ import static de.cuioss.sheriff.gateway.config.validation.rule.RuleSupport.GATEW
 import static de.cuioss.sheriff.gateway.config.validation.rule.RuleSupport.renderForMessage;
 
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.URI;
+import java.net.UnknownHostException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.regex.Pattern;
 
 
 import de.cuioss.sheriff.gateway.bff.pending.PendingAuthorizationRecord;
+import de.cuioss.sheriff.gateway.bff.reserved.ReservedPathRegistry;
+import de.cuioss.sheriff.gateway.bff.reserved.ReservedPathRegistry.ReservedEndpoint;
 import de.cuioss.sheriff.gateway.config.RouteTableBuilder;
 import de.cuioss.sheriff.gateway.config.load.ConfigError;
 import de.cuioss.sheriff.gateway.config.model.GatewayConfig;
 import de.cuioss.sheriff.gateway.config.model.OidcConfig;
+import de.cuioss.sheriff.gateway.http.LocationPathReview;
 import de.cuioss.sheriff.gateway.http.PathParameterPolicy;
 import de.cuioss.sheriff.token.client.config.BackChannelOriginValidator;
 import de.cuioss.sheriff.token.commons.transport.EgressHostValidator;
 import lombok.experimental.UtilityClass;
+import org.jspecify.annotations.Nullable;
 
 /**
  * The boot-time {@link ValidationRule}s that judge how the gateway's OIDC client authenticates to the
@@ -66,7 +75,11 @@ import lombok.experimental.UtilityClass;
  * <p>
  * The default-return-URL rule ({@link #validateDefaultReturnUrl}) requires a declared
  * {@code oidc.login.default_return_url} to be same-origin with {@code oidc.redirect_uri}, judged by the
- * predicate the runtime applies to a request-supplied return target.
+ * predicate the runtime applies to a request-supplied return target, and to name no reserved OIDC path.
+ * <p>
+ * The logout-landing rule ({@link #validateLogoutFinalRedirect}) holds a declared
+ * {@code oidc.logout.final_redirect} to a gateway path or an absolute {@code http}/{@code https} URL,
+ * and refuses one that names a reserved OIDC path other than the login path.
  * <p>
  * Every rule appends file- and pointer-annotated {@link ConfigError}s to the shared list and never fails
  * fast (ADR-0009). Stateless, and free of framework dependencies as the pre-boot rule requires of this
@@ -85,7 +98,26 @@ public class OidcClientRules {
     // java:S1075 — a fixed JSON-pointer into the config document (schema key), not a customizable URI/filesystem path.
     @SuppressWarnings("java:S1075")
     private static final String OIDC_LOGIN_DEFAULT_RETURN_URL_POINTER = "/oidc/login/default_return_url";
+    // java:S1075 — a fixed JSON-pointer into the config document (schema key), not a customizable URI/filesystem path.
+    @SuppressWarnings("java:S1075")
+    private static final String OIDC_LOGOUT_FINAL_REDIRECT_POINTER = "/oidc/logout/final_redirect";
     private static final String OIDC_BACK_CHANNEL_ORIGIN_POINTER = "/oidc/back_channel_origin";
+
+    /** A run of {@code /}, folded to one before a landing target is compared with a reserved path. */
+    private static final Pattern SLASH_RUN = Pattern.compile("/{2,}");
+    /** A host label a browser reads as a number: decimal or octal digits, or {@code 0x} hexadecimal. */
+    private static final Pattern NUMERIC_LABEL = Pattern.compile("\\d+|0[xX][0-9a-fA-F]*");
+    private static final String IPV4_OCTET = "(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)";
+    /** The one spelling of an IPv4 address a browser leaves as written. */
+    private static final Pattern CANONICAL_IPV4 = Pattern
+            .compile(IPV4_OCTET + "\\." + IPV4_OCTET + "\\." + IPV4_OCTET + "\\." + IPV4_OCTET);
+    private static final String ROOT_PATH = "/";
+    /** A fixed scheme and authority a path is parsed behind; never dialled, never compared. */
+    private static final String DECODING_BASE = "path://decode";
+    /** The highest TCP port; {@link URI} parses a higher number, a browser refuses the URL. */
+    private static final int HIGHEST_PORT = 65_535;
+    private static final String SCHEME_HTTP = "http";
+    private static final String SCHEME_HTTPS = "https";
 
     /** Where a refused {@code oidc.allowed_egress_hosts} entry is reported. */
     private static final String OIDC_ALLOWED_EGRESS_HOSTS_POINTER = "/oidc/allowed_egress_hosts";
@@ -376,6 +408,14 @@ public class OidcClientRules {
      * ({@code ;}) in the path is admitted only where the gateway-wide security profile is
      * {@code lenient}, as on a request. The value is echoed
      * through {@link RuleSupport#renderForMessage}, so it cannot forge boot log lines (CWE-117).
+     * <p>
+     * An omitted key is judged by the {@code /} the runtime puts in its place
+     * ({@link #refuseReservedDefault}). An admitted value must also name no reserved OIDC path
+     * ({@link #landingPath}). The
+     * login-initiation endpoint sends a browser that already holds a session to this value, so a value
+     * naming the login path redirects that browser to the login path for ever; naming the callback,
+     * the logout or any other reserved path lands every such browser on an endpoint that is no page of
+     * the application.
      *
      * @param gateway the bound gateway document, whose {@code oidc} block is judged
      * @param errors  the shared violation list every refusal is appended to
@@ -388,6 +428,8 @@ public class OidcClientRules {
         OidcConfig.Login login = oidc.login();
         String declared = login == null ? null : login.defaultReturnUrl();
         if (declared == null) {
+            refuseReservedDefault(oidc, OIDC_LOGIN_DEFAULT_RETURN_URL_POINTER, "oidc login default_return_url",
+                    false, errors);
             return;
         }
         String redirectUri = oidc.redirectUri();
@@ -406,6 +448,277 @@ public class OidcClientRules {
                             + "fallback redirect target, so it must be a gateway path starting with a single "
                             + "'/' or an absolute URL on the redirect_uri origin")
                             .formatted(renderForMessage(declared))));
+            return;
+        }
+        Optional<String> path = landingPath(declared);
+        if (path.isEmpty()) {
+            errors.add(new ConfigError(GATEWAY_FILE, OIDC_LOGIN_DEFAULT_RETURN_URL_POINTER,
+                    ("oidc login default_return_url '%s' carries a path that cannot be percent-decoded, so it "
+                            + "cannot be compared with the reserved OIDC paths; write the path without the "
+                            + "offending character")
+                            .formatted(renderForMessage(declared))));
+            return;
+        }
+        ReservedPathRegistry.reservedKind(oidc, path.get()).ifPresent(endpoint -> errors.add(new ConfigError(
+                GATEWAY_FILE, OIDC_LOGIN_DEFAULT_RETURN_URL_POINTER,
+                ("oidc login default_return_url '%s' names the reserved path of %s; it is where a browser is "
+                        + "sent after a login, so it must be a page of the application — a value naming the "
+                        + "login path redirects a browser that holds a session to itself without end")
+                        .formatted(renderForMessage(declared), ReservedPathRules.reservedPathKey(endpoint)))));
+    }
+
+    /**
+     * Rule: a declared {@code oidc.logout.final_redirect} must be a usable landing target that does
+     * not lead back into the logout.
+     * <p>
+     * The value is written into the {@code Location} header of every logout that ends at the gateway:
+     * the return leg, a logout without a session, and a logout the identity provider takes no part in.
+     * It is the application's landing page and may lie on another origin, so it is not held to the
+     * {@code redirect_uri} origin. What is refused:
+     * <ul>
+     *   <li>a value that is neither a gateway path starting with a single {@code /} nor an absolute
+     *       {@code http} or {@code https} URL naming a host — a blank value, a scheme-relative
+     *       {@code //host}, any other scheme, a value carrying user information, a backslash, a
+     *       control character or whitespace, and a value that does not parse;</li>
+     *   <li>a gateway path the shared {@code Location} review refuses, judged as a request-supplied
+     *       return target is ({@link PendingAuthorizationRecord#sameOrigin});</li>
+     *   <li>a value on the gateway's own host — a gateway path, or an absolute URL naming the host of
+     *       {@code redirect_uri}, whatever its scheme and port, because the reserved paths are matched
+     *       by host — whose path the shared review refuses or that cannot be percent-decoded;</li>
+     *   <li>a value on the gateway's own host that names a reserved OIDC path other than the login
+     *       path ({@link #landingPath}). Naming the logout path sends a browser without a
+     *       session from the logout path to the logout path for ever; the callback, the logout return
+     *       leg and the other reserved paths are no page to land on. The login path is admitted: a
+     *       logout that leads straight to a new login is a deliberate choice.</li>
+     * </ul>
+     * An omitted key is judged by the {@code /} the runtime puts in its place, where a logout path
+     * is configured to redirect there ({@link #refuseReservedDefault}). The value is echoed through
+     * {@link RuleSupport#renderForMessage}, so it cannot forge boot log lines (CWE-117).
+     *
+     * @param gateway the bound gateway document, whose {@code oidc} block is judged
+     * @param errors  the shared violation list every refusal is appended to
+     */
+    public static void validateLogoutFinalRedirect(GatewayConfig gateway, List<ConfigError> errors) {
+        OidcConfig oidc = gateway.oidc();
+        if (oidc == null) {
+            return;
+        }
+        OidcConfig.Logout logout = oidc.logout();
+        String declared = logout == null ? null : logout.finalRedirect();
+        if (declared == null) {
+            if (logout != null && logout.path() != null) {
+                refuseReservedDefault(oidc, OIDC_LOGOUT_FINAL_REDIRECT_POINTER, "oidc logout final_redirect",
+                        true, errors);
+            }
+            return;
+        }
+        PathParameterPolicy pathParameters = RouteTableBuilder.pathParameterPolicy(gateway);
+        boolean onGatewayHost = onGatewayHost(declared, oidc.redirectUri());
+        Optional<String> path = landingPath(declared);
+        if (!isUsableLanding(declared, pathParameters)
+                || onGatewayHost && (path.isEmpty() || !pathAdmitted(declared, pathParameters))) {
+            errors.add(new ConfigError(GATEWAY_FILE, OIDC_LOGOUT_FINAL_REDIRECT_POINTER,
+                    ("oidc logout final_redirect '%s' is not a usable landing target; it is written into the "
+                            + "Location header after a logout, so it must be a gateway path starting with a "
+                            + "single '/' or an absolute http or https URL, and on the gateway's own host its "
+                            + "path must be one the gateway serves as written")
+                            .formatted(renderForMessage(declared))));
+            return;
+        }
+        if (!onGatewayHost) {
+            return;
+        }
+        ReservedPathRegistry.reservedKind(oidc, path.orElseThrow())
+                .filter(endpoint -> endpoint != ReservedEndpoint.LOGIN)
+                .ifPresent(endpoint -> errors.add(new ConfigError(GATEWAY_FILE, OIDC_LOGOUT_FINAL_REDIRECT_POINTER,
+                        ("oidc logout final_redirect '%s' names the reserved path of %s; it is where a browser "
+                                + "lands after a logout, so it must be a page of the application or the login "
+                                + "path — a value naming the logout path redirects a browser without a "
+                                + "session to itself without end")
+                                .formatted(renderForMessage(declared),
+                                        ReservedPathRules.reservedPathKey(endpoint)))));
+    }
+
+    /**
+     * Refuses the default of an omitted landing key when it names a reserved path. The runtime sends
+     * the browser to {@code /} where the key is omitted, so a reserved path configured as {@code /}
+     * makes the default the loop a declared value is refused for.
+     *
+     * @param oidc         the {@code oidc} block whose reserved paths are read
+     * @param pointer      the pointer of the omitted key
+     * @param key          the key as the message names it
+     * @param loginAllowed whether the login path is a landing target for this key
+     * @param errors       the shared violation list the refusal is appended to
+     */
+    private static void refuseReservedDefault(OidcConfig oidc, String pointer, String key, boolean loginAllowed,
+            List<ConfigError> errors) {
+        ReservedPathRegistry.reservedKind(oidc, ROOT_PATH)
+                .filter(endpoint -> !loginAllowed || endpoint != ReservedEndpoint.LOGIN)
+                .ifPresent(endpoint -> errors.add(new ConfigError(GATEWAY_FILE, pointer,
+                        ("%s is omitted, so its default '/' is in effect, and '/' is the reserved path of %s; "
+                                + "declare a %s that is a page of the application")
+                                .formatted(key, ReservedPathRules.reservedPathKey(endpoint), key))));
+    }
+
+    /**
+     * Whether {@code target} is a landing target a browser can follow: a gateway path the shared
+     * review admits, or an absolute {@code http}/{@code https} URL that names a host, carries no
+     * user information, names no port above 65535, which {@link URI} parses and a browser does not,
+     * and names no host a browser rewrites ({@link #isNumericAlias}). A raw backslash, control
+     * character or whitespace is refused in either form, because a browser rewrites or strips them
+     * before it resolves the {@code Location}.
+     */
+    private static boolean isUsableLanding(String target, PathParameterPolicy pathParameters) {
+        if (target.isBlank() || target.indexOf('\\') >= 0
+                || target.chars().anyMatch(c -> Character.isISOControl(c) || Character.isWhitespace(c))) {
+            return false;
+        }
+        if (target.startsWith(ROOT_PATH)) {
+            // sameOrigin decides a gateway path without reading the origin argument.
+            return PendingAuthorizationRecord.sameOrigin(target, ROOT_PATH, pathParameters);
+        }
+        try {
+            URI parsed = URI.create(target);
+            String scheme = parsed.getScheme();
+            return (SCHEME_HTTP.equalsIgnoreCase(scheme) || SCHEME_HTTPS.equalsIgnoreCase(scheme))
+                    && parsed.getHost() != null && parsed.getRawUserInfo() == null
+                    && parsed.getPort() <= HIGHEST_PORT && !isNumericAlias(parsed.getHost());
+        } catch (IllegalArgumentException _) {
+            return false;
+        }
+    }
+
+    /**
+     * Whether {@code host} is a number a browser reads as an IPv4 address and rewrites. A browser
+     * takes a host whose last label is a number — decimal, octal or {@code 0x} hexadecimal — for an
+     * IPv4 address in any of its short forms and normalises it: {@code 2130706433}, {@code 127.1} and
+     * {@code 0x7f.0.0.1} all become {@code 127.0.0.1}. Compared as written, such a host is another
+     * host than the gateway's and would pass as one. Only the dotted quad of four decimal numbers
+     * without a leading zero is the same host before and after, so every other numeric form is
+     * refused. An IPv6 literal is not a numeric alias. A dotted quad with a trailing dot does not
+     * come this far: {@link URI} reads no host from it, and the value is refused for that.
+     */
+    private static boolean isNumericAlias(String host) {
+        if (host.startsWith("[")) {
+            return false;
+        }
+        String written = host.endsWith(".") ? host.substring(0, host.length() - 1) : host;
+        String lastLabel = written.substring(written.lastIndexOf('.') + 1);
+        return NUMERIC_LABEL.matcher(lastLabel).matches() && !CANONICAL_IPV4.matcher(written).matches();
+    }
+
+    /**
+     * Whether a landing target lies on the gateway's own host: a gateway path always does, an absolute
+     * URL when it names the host of {@code redirect_uri}. The scheme and the port are not compared,
+     * because the edge matches a reserved path by host: {@code http://} on the gateway's host, or
+     * another published port of it, reaches the same reserved endpoint. The two hosts are compared
+     * as a browser resolves them, not as they are written ({@link #comparableHost}). Without a
+     * {@code redirect_uri} there is no host an absolute URL could share.
+     */
+    private static boolean onGatewayHost(String target, @Nullable String redirectUri) {
+        if (target.startsWith(ROOT_PATH)) {
+            return true;
+        }
+        if (redirectUri == null) {
+            return false;
+        }
+        Optional<String> landingHost = comparableHost(target);
+        return landingHost.isPresent() && landingHost.equals(comparableHost(redirectUri));
+    }
+
+    /**
+     * The host of an absolute URL in the one form two spellings of the same host share. A host name
+     * is lower-cased and loses a trailing dot, which names the same host. An IP literal is reduced to
+     * its address within its family: {@code [0:0:0:0:0:0:0:1]} and {@code [::1]} are one host to a
+     * browser. An IPv4-mapped IPv6 literal stays an IPv6 host and is not the IPv4 address it maps: a
+     * browser keeps the two apart, and the edge matches a reserved path by the host as the request
+     * names it. A numeric host other than the dotted quad
+     * never reaches this method as a landing target ({@link #isNumericAlias}).
+     *
+     * @param url an absolute URL
+     * @return the comparable host, empty when the URL does not parse or names no host
+     */
+    private static Optional<String> comparableHost(String url) {
+        String host;
+        try {
+            host = URI.create(url).getHost();
+        } catch (IllegalArgumentException _) {
+            return Optional.empty();
+        }
+        if (host == null) {
+            return Optional.empty();
+        }
+        if (host.startsWith("[") || CANONICAL_IPV4.matcher(host).matches()) {
+            return addressOf(host);
+        }
+        String lowered = host.toLowerCase(Locale.ROOT);
+        return Optional.of(lowered.endsWith(".") ? lowered.substring(0, lowered.length() - 1) : lowered);
+    }
+
+    /**
+     * The address of an IP literal as its family and hexadecimal digits; a literal is parsed, never
+     * looked up. The family is that of the literal as written, because {@link InetAddress} reads an
+     * IPv4-mapped IPv6 literal as the IPv4 address.
+     */
+    private static Optional<String> addressOf(String ipLiteral) {
+        String family = ipLiteral.startsWith("[") ? "ip6:" : "ip4:";
+        try {
+            return Optional.of(family + HexFormat.of().formatHex(InetAddress.getByName(ipLiteral).getAddress()));
+        } catch (UnknownHostException _) {
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * Whether the shared {@code Location} review admits the path of a landing target, judged as the
+     * path of a request-supplied return target is. A gateway path was judged by
+     * {@link #isUsableLanding} already; for an absolute URL this is where a dot segment, an encoded
+     * separator and a path starting with {@code //} are refused.
+     */
+    private static boolean pathAdmitted(String target, PathParameterPolicy pathParameters) {
+        return rawLandingPath(target)
+                .filter(path -> PendingAuthorizationRecord.sameOrigin(path, ROOT_PATH, pathParameters))
+                .isPresent();
+    }
+
+    /**
+     * The path of a landing target as the edge would match it: the query and the fragment discarded,
+     * percent-decoded, and with every run of {@code /} folded to one — so {@code /login},
+     * {@code /login?next=x}, {@code /log%69n} and {@code /auth//login} all name one path. The query and
+     * the fragment are cut off before the path is decoded, so a character in them that
+     * {@link URI} does not parse cannot keep the path from being read.
+     *
+     * @param target a landing target, a gateway path or an absolute URL
+     * @return the decoded path, empty when the target or its path does not parse — a caller refuses
+     *         such a target, since a path that cannot be read cannot be compared
+     */
+    private static Optional<String> landingPath(String target) {
+        return rawLandingPath(target).flatMap(OidcClientRules::decoded)
+                .map(path -> SLASH_RUN.matcher(path).replaceAll(ROOT_PATH));
+    }
+
+    /** The still-encoded path of a landing target, {@code /} for an absolute URL without one. */
+    private static Optional<String> rawLandingPath(String target) {
+        if (target.startsWith(ROOT_PATH)) {
+            return Optional.of(LocationPathReview.pathPortion(target));
+        }
+        try {
+            String raw = URI.create(target).getRawPath();
+            return Optional.of(raw == null || raw.isEmpty() ? ROOT_PATH : raw);
+        } catch (IllegalArgumentException _) {
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * Percent-decodes a path that starts with {@code /}. It is parsed behind a fixed authority, so a
+     * path starting with {@code //} is read as a path and not as an authority.
+     */
+    private static Optional<String> decoded(String rawPath) {
+        try {
+            return Optional.ofNullable(URI.create(DECODING_BASE + rawPath).getPath());
+        } catch (IllegalArgumentException _) {
+            return Optional.empty();
         }
     }
 

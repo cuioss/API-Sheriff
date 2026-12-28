@@ -30,6 +30,7 @@ import de.cuioss.sheriff.gateway.bff.reserved.StepUpEndpoint;
 import de.cuioss.sheriff.gateway.bff.runtime.BffRuntime;
 import de.cuioss.sheriff.gateway.edge.end.ResponseEnds;
 import de.cuioss.sheriff.gateway.edge.error.ErrorResponseWriter;
+import de.cuioss.sheriff.gateway.edge.error.RejectionReporter;
 import de.cuioss.sheriff.gateway.edge.request.EdgeRequests;
 import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.pipeline.PipelineRequest;
@@ -42,9 +43,9 @@ import org.jspecify.annotations.Nullable;
 
 /**
  * Answers the gateway's own reserved paths, ahead of the route table: the OIDC reserved paths of the
- * server-mode BFF runtime (D2/D16) and the application portal's {@code portal.path}. Both are matched
- * after the stage-0/1 checks and the passthrough host guard and before route selection, so a prefix
- * route never swallows either.
+ * BFF runtime, in either session mode (D2/D16), and the application portal's {@code portal.path}. Both
+ * are matched after the stage-0/1 checks and the passthrough host guard and before route selection, so a
+ * prefix route never swallows either.
  * <p>
  * Runs on the virtual thread — a reserved handler may reach the confidential-client engine and the
  * portal may reach the session store — and hops every response mutation back onto the event loop.
@@ -77,37 +78,46 @@ public final class ReservedPathHandler {
     private static final String LOCATION_HEADER = "Location";
     private static final String SET_COOKIE_HEADER = "Set-Cookie";
     private static final int NOT_FOUND = 404;
+    private static final int BAD_REQUEST = 400;
     private static final int FIRST_ERROR_STATUS = 400;
 
     private final ReservedPathRegistry reservedPathRegistry;
     private final BffRuntime bffRuntime;
     private final PortalEndpoint portalEndpoint;
     private final ErrorResponseWriter errorResponseWriter;
+    private final RejectionReporter rejectionReporter;
 
     /**
      * @param reservedPathRegistry the OIDC reserved-path registry; empty (and inert) unless the global
      *                             {@code oidc} block declares a {@code redirect_uri}
-     * @param bffRuntime           the server-mode BFF runtime whose reserved-endpoint handlers serve the
+     * @param bffRuntime           the BFF runtime, of either session mode, whose reserved-endpoint handlers serve the
      *                             carved-out OIDC paths; the {@linkplain BffRuntime#inert() inert}
      *                             runtime carves them out without serving them
      * @param portalEndpoint       the application portal's own reserved path; the
      *                             {@linkplain PortalEndpoint#inert() inert} endpoint never matches
      * @param errorResponseWriter  the writer a carved-out path and a failed callback are answered by
+     * @param rejectionReporter    the reporter a refused back-channel logout is counted through
      */
     public ReservedPathHandler(ReservedPathRegistry reservedPathRegistry, BffRuntime bffRuntime,
-            PortalEndpoint portalEndpoint, ErrorResponseWriter errorResponseWriter) {
+            PortalEndpoint portalEndpoint, ErrorResponseWriter errorResponseWriter,
+            RejectionReporter rejectionReporter) {
         this.reservedPathRegistry = Objects.requireNonNull(reservedPathRegistry, "reservedPathRegistry");
         this.bffRuntime = Objects.requireNonNull(bffRuntime, "bffRuntime");
         this.portalEndpoint = Objects.requireNonNull(portalEndpoint, "portalEndpoint");
         this.errorResponseWriter = Objects.requireNonNull(errorResponseWriter, "errorResponseWriter");
+        this.rejectionReporter = Objects.requireNonNull(rejectionReporter, "rejectionReporter");
     }
 
     /**
      * Resolves and dispatches a reserved OIDC carve-out (D2/D16): a reserved endpoint is matched here,
      * ahead of the route table, so a proxy route such as {@code path_prefix: /bff} can never swallow
-     * the exact {@code /bff/callback}. When the server-mode BFF runtime is wired the matched path is
-     * DISPATCHED to its handler; a bearer-only / cookie-mode gateway carves it out of proxy dispatch
-     * and renders {@code NO_ROUTE_MATCHED} (the empty reserved registry never matches there anyway).
+     * the exact {@code /bff/callback}. When the BFF runtime is {@linkplain BffRuntime#isActive() active}
+     * — an {@code oidc} block with a {@code redirect_uri} and a recognised {@code session.mode},
+     * {@code server} or {@code cookie} — the matched path is DISPATCHED to its handler. The runtime is
+     * inert while the registry still matches only for an {@code oidc} block whose {@code redirect_uri}
+     * comes without a recognised {@code session.mode}: the path is then carved out of proxy dispatch and
+     * rendered {@code NO_ROUTE_MATCHED}. Without an {@code oidc.redirect_uri} that names a host the
+     * registry is empty and never matches.
      *
      * @param ctx     the request
      * @param request the pipeline request, through the passthrough host guard
@@ -195,15 +205,21 @@ public final class ReservedPathHandler {
                 firstQueryParam(ctx, RETURN_URL_PARAM), upstreamTrigger, firstQueryParam(ctx, STATE_PARAM),
                 rawFormBody, method, bffRuntime.pendingQuotaKey(request));
         BffRuntime.ReservedHttpResponse response = bffRuntime.dispatch(kind, reservedRequest, Instant.now());
+        if (isRefusedBackchannelLogout(kind, response)) {
+            // The refusal is an outcome record, not a GatewayException, so nothing else meters it. The
+            // rejection WARN is latched per reason; this counter is what carries the rate.
+            rejectionReporter.reportRefusedBackchannelLogout(ctx);
+        }
         renderReserved(ctx, request, kind, response);
     }
 
     /**
-     * The speculative-load marker the logout proof reads as {@link CsrfDefence.FetchMetadata#purpose()}: the
-     * first {@code Sec-Purpose} value, or — when there is none — a {@code prefetch} value, compared
-     * case-insensitively, among all values of the legacy {@code Purpose} header, then of {@code X-Moz}, which a
-     * browser that predates {@code Sec-Purpose} sends on a prefetch instead. Every value of a repeated legacy
-     * header is read, so a {@code prefetch} after another value still marks the request.
+     * The speculative-load marker the logout and step-up navigation proofs read as
+     * {@link CsrfDefence.FetchMetadata#purpose()}: the first {@code Sec-Purpose} value, or — when there is
+     * none — a {@code prefetch} value, compared case-insensitively, among all values of the legacy
+     * {@code Purpose} header, then of {@code X-Moz}, which a browser that predates {@code Sec-Purpose} sends
+     * on a prefetch instead. Every value of a repeated legacy header is read, so a {@code prefetch}
+     * after another value still marks the request.
      *
      * @param request the pipeline request whose headers are read
      * @return the marker, {@code null} when the request carries none
@@ -298,6 +314,16 @@ public final class ReservedPathHandler {
     private static boolean isFailedCallback(ReservedEndpoint kind, BffRuntime.ReservedHttpResponse response) {
         return kind == ReservedEndpoint.CALLBACK && response.status() >= FIRST_ERROR_STATUS
                 && response.locationOptional().isEmpty();
+    }
+
+    /**
+     * @return {@code true} for the {@code 400} of a refused back-channel logout: an absent
+     *         {@code logout_token} or a token the receiver rejected. The {@code 404} of the capability
+     *         gate is not one — no token was read there
+     */
+    private static boolean isRefusedBackchannelLogout(ReservedEndpoint kind,
+            BffRuntime.ReservedHttpResponse response) {
+        return kind == ReservedEndpoint.BACKCHANNEL_LOGOUT && response.status() == BAD_REQUEST;
     }
 
     /**
