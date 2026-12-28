@@ -19,11 +19,15 @@ import static de.cuioss.sheriff.gateway.config.validation.rule.RuleSupport.GATEW
 import static de.cuioss.sheriff.gateway.config.validation.rule.RuleSupport.renderForMessage;
 
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.URI;
+import java.net.UnknownHostException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.regex.Pattern;
@@ -591,7 +595,8 @@ public class OidcClientRules {
      * {@code 0x7f.0.0.1} all become {@code 127.0.0.1}. Compared as written, such a host is another
      * host than the gateway's and would pass as one. Only the dotted quad of four decimal numbers
      * without a leading zero is the same host before and after, so every other numeric form is
-     * refused. An IPv6 literal is not a numeric alias.
+     * refused. An IPv6 literal is not a numeric alias. A dotted quad with a trailing dot does not
+     * come this far: {@link URI} reads no host from it, and the value is refused for that.
      */
     private static boolean isNumericAlias(String host) {
         if (host.startsWith("[")) {
@@ -599,14 +604,15 @@ public class OidcClientRules {
         }
         String written = host.endsWith(".") ? host.substring(0, host.length() - 1) : host;
         String lastLabel = written.substring(written.lastIndexOf('.') + 1);
-        return NUMERIC_LABEL.matcher(lastLabel).matches() && !CANONICAL_IPV4.matcher(host).matches();
+        return NUMERIC_LABEL.matcher(lastLabel).matches() && !CANONICAL_IPV4.matcher(written).matches();
     }
 
     /**
      * Whether a landing target lies on the gateway's own host: a gateway path always does, an absolute
      * URL when it names the host of {@code redirect_uri}. The scheme and the port are not compared,
      * because the edge matches a reserved path by host: {@code http://} on the gateway's host, or
-     * another published port of it, reaches the same reserved endpoint. Without a
+     * another published port of it, reaches the same reserved endpoint. The two hosts are compared
+     * as a browser resolves them, not as they are written ({@link #comparableHost}). Without a
      * {@code redirect_uri} there is no host an absolute URL could share.
      */
     private static boolean onGatewayHost(String target, @Nullable String redirectUri) {
@@ -616,11 +622,43 @@ public class OidcClientRules {
         if (redirectUri == null) {
             return false;
         }
+        Optional<String> landingHost = comparableHost(target);
+        return landingHost.isPresent() && landingHost.equals(comparableHost(redirectUri));
+    }
+
+    /**
+     * The host of an absolute URL in the one form two spellings of the same host share. A host name
+     * is lower-cased and loses a trailing dot, which names the same host. An IP literal is reduced to
+     * its address: {@code [0:0:0:0:0:0:0:1]} and {@code [::1]} are one host to a browser, and an
+     * IPv4-mapped IPv6 literal is the IPv4 address it maps. A numeric host other than the dotted quad
+     * never reaches this method as a landing target ({@link #isNumericAlias}).
+     *
+     * @param url an absolute URL
+     * @return the comparable host, empty when the URL does not parse or names no host
+     */
+    private static Optional<String> comparableHost(String url) {
+        String host;
         try {
-            String host = URI.create(target).getHost();
-            return host != null && host.equalsIgnoreCase(URI.create(redirectUri).getHost());
+            host = URI.create(url).getHost();
         } catch (IllegalArgumentException _) {
-            return false;
+            return Optional.empty();
+        }
+        if (host == null) {
+            return Optional.empty();
+        }
+        if (host.startsWith("[") || CANONICAL_IPV4.matcher(host).matches()) {
+            return addressOf(host);
+        }
+        String lowered = host.toLowerCase(Locale.ROOT);
+        return Optional.of(lowered.endsWith(".") ? lowered.substring(0, lowered.length() - 1) : lowered);
+    }
+
+    /** The address of an IP literal as hexadecimal digits; a literal is parsed, never looked up. */
+    private static Optional<String> addressOf(String ipLiteral) {
+        try {
+            return Optional.of("ip:" + HexFormat.of().formatHex(InetAddress.getByName(ipLiteral).getAddress()));
+        } catch (UnknownHostException _) {
+            return Optional.empty();
         }
     }
 

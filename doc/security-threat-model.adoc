@@ -3601,7 +3601,8 @@ whitespace or a control character, a scheme other than `http` and `https`, no ho
 other than a dotted-quad IPv4 address, which a browser rewrites, user information) and a value on the gateway's own host that names a reserved OIDC path other than the
 login path. A value naming the logout path would send a browser without a session from the logout
 to the logout without end. The gateway's host is the host of `oidc.redirect_uri` whatever the scheme
-and port, because a reserved path is matched by host; on that host a path the `Location` review
+and port, because a reserved path is matched by host, and in whatever spelling a browser resolves to
+it (letter case, a trailing dot, another form of the same IP literal); on that host a path the `Location` review
 refuses, or one that cannot be percent-decoded, is refused instead of compared. An omitted
 `final_redirect` or `default_return_url` is judged by the `/` the runtime puts in its place.
 

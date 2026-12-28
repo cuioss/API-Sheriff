@@ -307,12 +307,45 @@ class OidcClientRulesTest {
                 "https://app.example.com/bye?x=|", "https://app.example.com:65536/bye",
                 "https://gateway.example.com:65536/signed-out", "http://2130706433/auth/logout",
                 "http://127.1/auth/logout", "http://0x7f.0.0.1/auth/logout", "http://0177.0.0.1/auth/logout",
-                "http://127.0.0.01/auth/logout", "http://256.0.0.1/bye", "https://app.example.123/bye"})
+                "http://127.0.0.01/auth/logout", "http://256.0.0.1/bye", "https://app.example.123/bye",
+                "https://127.0.0.1./auth/logout", "https://93.184.216.34./bye"})
         @DisplayName("Should refuse a final_redirect that is no usable landing target")
         void shouldRefuseAnUnusableFinalRedirect(String value) {
             List<ConfigError> errors = validateFinalRedirect(REDIRECT_URI, value);
 
             assertHasError(errors, FINAL_REDIRECT_POINTER, "is not a usable landing target");
+        }
+
+        /**
+         * The gateway's host is recognised as a browser resolves it, not as it is written: every row
+         * names the host of its {@code redirect_uri} in another spelling, and the logout path on it.
+         */
+        @ParameterizedTest(name = "{1} on the host of {0}")
+        @CsvSource({
+                "http://[::1]:8080/callback, http://[0:0:0:0:0:0:0:1]:8080/auth/logout",
+                "http://[0:0:0:0:0:0:0:1]/callback, http://[::1]/auth/logout",
+                "http://[2001:db8::1]/callback, http://[2001:DB8:0:0:0:0:0:1]/auth/logout",
+                "http://127.0.0.1/callback, http://[::ffff:127.0.0.1]/auth/logout",
+                "https://gateway.example.com/callback, https://gateway.example.com./auth/logout",
+                "https://gateway.example.com./callback, https://GATEWAY.example.com/auth/logout"})
+        @DisplayName("Should recognise the gateway's host in another spelling of the same host")
+        void shouldRecogniseTheGatewayHostInAnotherSpelling(String redirectUri, String finalRedirect) {
+            List<ConfigError> errors = validateFinalRedirect(redirectUri, finalRedirect);
+
+            assertHasError(errors, FINAL_REDIRECT_POINTER, "names the reserved path of oidc.logout.path");
+        }
+
+        @ParameterizedTest(name = "{1} is another host than {0}")
+        @CsvSource({
+                "http://[::1]/callback, http://[2001:db8::1]/auth/logout",
+                "http://127.0.0.1/callback, http://127.0.0.2/auth/logout",
+                "http://127.0.0.1/callback, http://[::1]/auth/logout"})
+        @DisplayName("Should keep another address another host (control)")
+        void shouldKeepAnotherAddressAnotherHost(String redirectUri, String finalRedirect) {
+            List<ConfigError> errors = validateFinalRedirect(redirectUri, finalRedirect);
+
+            assertFalse(refusedAt(errors, FINAL_REDIRECT_POINTER),
+                    () -> "a landing page on another address is the operator's choice: " + errors);
         }
 
         @Test
