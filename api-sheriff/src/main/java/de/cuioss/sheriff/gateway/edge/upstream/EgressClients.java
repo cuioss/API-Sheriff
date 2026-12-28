@@ -17,7 +17,6 @@ package de.cuioss.sheriff.gateway.edge.upstream;
 
 import java.util.concurrent.TimeUnit;
 
-
 import de.cuioss.sheriff.gateway.config.ConfigLogMessages;
 import de.cuioss.sheriff.gateway.config.model.EgressTlsConfig;
 import de.cuioss.sheriff.gateway.config.model.GatewayConfig;

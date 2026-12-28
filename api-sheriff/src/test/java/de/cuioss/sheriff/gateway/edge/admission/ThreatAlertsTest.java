@@ -27,7 +27,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.logging.LogRecord;
 
-
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -131,7 +130,7 @@ class ThreatAlertsTest {
         document.fieldNames().forEachRemaining(members::add);
         assertAll(
                 () -> assertTrue(message.contains("Source '" + SOURCE + "' on host '" + SourceKey.UNDECLARED_HOST
-                        + "' reached the threat classification threshold"),
+                                + "' reached the threat classification threshold"),
                         () -> "an undeclared host is logged as the fold sentinel: " + message),
                 () -> assertEquals(List.of("@timestamp", "ecs", "log", "message", "event", "source", "threat",
                         "api_sheriff"), members, "the document has these members and no url"),

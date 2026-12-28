@@ -51,7 +51,6 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
-
 import de.cuioss.http.security.config.SecurityConfiguration;
 import de.cuioss.sheriff.gateway.asset.AssetSource;
 import de.cuioss.sheriff.gateway.asset.DirectoryAssetSource;
@@ -5341,7 +5340,7 @@ class DispatchStageTest {
 
                 // Assert
                 assertAll("a body behind a %d ms connection wait, its idle timeout %d ms"
-                                .formatted(CONNECTION_WAIT_MILLIS, IDLE_TIMEOUT_MILLIS),
+                        .formatted(CONNECTION_WAIT_MILLIS, IDLE_TIMEOUT_MILLIS),
                         () -> assertEquals(200, response.statusCode(), "the upload is served, not ended as idle"),
                         () -> assertEquals(Integer.toString(sent.length()), response.getHeader(BYTES_READ_HEADER),
                                 "the body reached the upstream whole"),

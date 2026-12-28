@@ -15,9 +15,7 @@
  */
 package de.cuioss.sheriff.gateway.edge.relay;
 
-import static org.junit.jupiter.api.Assertions.assertAll;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.*;
 
 import java.net.InetSocketAddress;
 import java.net.StandardSocketOptions;
@@ -25,7 +23,9 @@ import java.nio.ByteBuffer;
 import java.nio.channels.SocketChannel;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 import de.cuioss.sheriff.gateway.config.model.CookiesConfig;
 import de.cuioss.sheriff.gateway.edge.end.ResponseEnds;
@@ -162,7 +162,7 @@ class ResponseStageStalledClientTest {
                 open = count >= 0;
                 if (open) {
                     read += count;
-                    TimeUnit.MILLISECONDS.sleep(10);
+                    Awaits.connect(pause(10), "the gap before the next read");
                 }
             }
         }
@@ -205,6 +205,13 @@ class ResponseStageStalledClientTest {
         }
     }
 
+    /** A future completed once {@code millis} have passed: the pace of a client that reads slowly. */
+    private CompletableFuture<Void> pause(long millis) {
+        CompletableFuture<Void> passed = new CompletableFuture<>();
+        vertx.setTimer(millis, _ -> passed.complete(null));
+        return passed;
+    }
+
     private void startHttp1Upstream(int answerBytes) throws Exception {
         upstreamClient = vertx.createHttpClient();
         Buffer answer = Buffer.buffer(new byte[answerBytes]);
@@ -219,28 +226,28 @@ class ResponseStageStalledClientTest {
         int upstreamPort = upstream.actualPort();
         front = Awaits.connect(vertx.createHttpServer(
                 new HttpServerOptions().setSendBufferSize(SMALL_SOCKET_BUFFER_BYTES)).requestHandler(request -> {
-                    HttpServerResponse response = request.response();
-                    clientResponse.tryComplete(response);
-                    upstreamClient.request(HttpMethod.POST, upstreamPort, LoopbackHost.ADDRESS, "/")
-                            .compose(HttpClientRequest::send)
-                            .compose(answer -> relay(stage, request.path(), answer, response))
-                            .onComplete(outcome -> {
-                                // What the dispatch does with a relay that gave its client up.
-                                if (outcome.cause() instanceof ResponseStage.ClientReadStalled) {
-                                    ResponseEnds.abortResponse(request);
-                                }
-                                relayed.tryComplete(outcome);
-                            });
-                }).listen(0, LoopbackHost.ADDRESS), "the relaying front server to listen");
+            HttpServerResponse response = request.response();
+            clientResponse.tryComplete(response);
+            upstreamClient.request(HttpMethod.POST, upstreamPort, LoopbackHost.ADDRESS, "/")
+                    .compose(HttpClientRequest::send)
+                    .compose(answer -> relay(stage, request.path(), answer, response))
+                    .onComplete(outcome -> {
+                        // What the dispatch does with a relay that gave its client up.
+                        if (outcome.cause() instanceof ResponseStage.ClientReadStalled) {
+                            ResponseEnds.abortResponse(request);
+                        }
+                        relayed.tryComplete(outcome);
+                    });
+        }).listen(0, LoopbackHost.ADDRESS), "the relaying front server to listen");
     }
 
     private Future<Void> relay(ResponseStage stage, String path, HttpClientResponse answer,
             HttpServerResponse response) {
         return GRPC.equals(path)
                 ? stage.relayWithTrailers(answer, response, false, CookiesConfig.NONE, false, Map.of(), Map.of(),
-                        ending -> ending.get(), ResponseStage.GrpcStreamIdleBound.withTimeout(vertx, IDLE_MILLIS))
+                Supplier::get, ResponseStage.GrpcStreamIdleBound.withTimeout(vertx, IDLE_MILLIS))
                 : stage.relay(answer, response, false, null, CookiesConfig.NONE, false, Map.of(), Map.of(),
-                        ending -> ending.get());
+                Supplier::get);
     }
 
     /**

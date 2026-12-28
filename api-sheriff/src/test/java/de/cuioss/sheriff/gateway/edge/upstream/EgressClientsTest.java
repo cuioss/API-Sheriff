@@ -15,18 +15,37 @@
  */
 package de.cuioss.sheriff.gateway.edge.upstream;
 
+import static org.junit.jupiter.api.Assertions.*;
+
 import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.logging.LogRecord;
+
+import de.cuioss.sheriff.gateway.config.ConfigLogMessages;
+import de.cuioss.sheriff.gateway.config.model.EgressTlsConfig;
+import de.cuioss.sheriff.gateway.config.model.GatewayConfig;
+import de.cuioss.sheriff.gateway.edge.assembly.UpstreamTarget;
+import de.cuioss.sheriff.gateway.events.GatewayException;
 import de.cuioss.sheriff.gateway.testsupport.Awaits;
 import de.cuioss.sheriff.gateway.testsupport.EgressTrustProfiles;
 import de.cuioss.sheriff.gateway.testsupport.LoopbackHost;
+import de.cuioss.sheriff.gateway.tls.EgressTrustProfileResolver;
+import de.cuioss.test.juli.TestLogLevel;
+import de.cuioss.test.juli.TestLoggerFactory;
+import de.cuioss.test.juli.junit5.EnableTestLogger;
+import io.quarkus.tls.TlsConfiguration;
+import io.quarkus.tls.TlsConfigurationRegistry;
 import io.vertx.core.Future;
+import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.Http2Settings;
 import io.vertx.core.http.HttpClient;
+import io.vertx.core.http.HttpClientOptions;
 import io.vertx.core.http.HttpClientRequest;
 import io.vertx.core.http.HttpClientResponse;
 import io.vertx.core.http.HttpConnection;
@@ -35,34 +54,14 @@ import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerOptions;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.HttpServerResponse;
+import io.vertx.core.http.PoolOptions;
 import io.vertx.core.http.WebSocket;
 import io.vertx.core.http.WebSocketClient;
 import io.vertx.core.http.WebSocketConnectOptions;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Nested;
-import static org.junit.jupiter.api.Assertions.*;
-
-import java.util.List;
-import java.util.Optional;
-import java.util.logging.LogRecord;
-
-
-import de.cuioss.sheriff.gateway.config.ConfigLogMessages;
-import de.cuioss.sheriff.gateway.config.model.EgressTlsConfig;
-import de.cuioss.sheriff.gateway.config.model.GatewayConfig;
-import de.cuioss.sheriff.gateway.edge.assembly.UpstreamTarget;
-import de.cuioss.sheriff.gateway.events.GatewayException;
-import de.cuioss.sheriff.gateway.tls.EgressTrustProfileResolver;
-import de.cuioss.test.juli.TestLogLevel;
-import de.cuioss.test.juli.TestLoggerFactory;
-import de.cuioss.test.juli.junit5.EnableTestLogger;
-import io.quarkus.tls.TlsConfiguration;
-import io.quarkus.tls.TlsConfigurationRegistry;
-import io.vertx.core.Vertx;
-import io.vertx.core.http.HttpClientOptions;
-import io.vertx.core.http.PoolOptions;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -273,7 +272,7 @@ class EgressClientsTest {
             // Arrange
             AtomicInteger accepted = new AtomicInteger();
             HttpServer upstream = Awaits.connect(vertx.createHttpServer()
-                    .webSocketHandler(_ -> accepted.incrementAndGet()).listen(0, LoopbackHost.ADDRESS),
+                            .webSocketHandler(_ -> accepted.incrementAndGet()).listen(0, LoopbackHost.ADDRESS),
                     "the upstream to listen");
             WebSocketClient dialer = egress.webSocketClient();
             WebSocketConnectOptions dial = new WebSocketConnectOptions().setHost(LoopbackHost.ADDRESS)

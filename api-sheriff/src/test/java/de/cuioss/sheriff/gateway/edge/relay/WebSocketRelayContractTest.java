@@ -15,22 +15,18 @@
  */
 package de.cuioss.sheriff.gateway.edge.relay;
 
-import static org.junit.jupiter.api.Assertions.assertAll;
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.*;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
+import java.nio.channels.SelectionKey;
+import java.nio.channels.Selector;
 import java.nio.channels.SocketChannel;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
@@ -47,7 +43,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
-
 
 import de.cuioss.sheriff.gateway.bff.session.SessionRelayRegistry;
 import de.cuioss.sheriff.gateway.config.model.AuthConfig;
@@ -78,6 +73,7 @@ import io.vertx.core.http.WebSocketFrameType;
 import io.vertx.core.net.NetServer;
 import io.vertx.core.net.NetSocket;
 import io.vertx.ext.web.Router;
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -677,19 +673,11 @@ class WebSocketRelayContractTest {
         }
 
         /** @return whether the pump stopped short of its last frame and wrote nothing for {@link #STALL_MILLIS} */
-        boolean awaitHeldBack() throws InterruptedException {
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-            while (System.nanoTime() < deadline) {
-                long quietNanos = System.nanoTime() - lastWriteNanos.get();
-                if (sent.get() >= STREAM_FRAMES) {
-                    return false;
-                }
-                if (quietNanos >= TimeUnit.MILLISECONDS.toNanos(STALL_MILLIS)) {
-                    return true;
-                }
-                TimeUnit.MILLISECONDS.sleep(50);
-            }
-            return false;
+        boolean awaitHeldBack() {
+            Awaitility.await().atMost(Duration.ofSeconds(30)).pollInterval(Duration.ofMillis(50))
+                    .until(() -> sent.get() >= STREAM_FRAMES || System.nanoTime() - lastWriteNanos.get()
+                            >= TimeUnit.MILLISECONDS.toNanos(STALL_MILLIS));
+            return sent.get() < STREAM_FRAMES;
         }
     }
 
@@ -736,7 +724,7 @@ class WebSocketRelayContractTest {
          * Writes {@code frame} over and over without ever reading, until the peer takes no byte for
          * {@link #STALL_MILLIS} or {@link #FLOOD_CEILING_BYTES} have been sent.
          */
-        Flood floodWithoutReading(byte[] frame) throws IOException, InterruptedException {
+        Flood floodWithoutReading(byte[] frame) throws IOException {
             byte[] batch = new byte[frame.length * 64];
             for (int offset = 0; offset < batch.length; offset += frame.length) {
                 System.arraycopy(frame, 0, batch, offset, frame.length);
@@ -745,18 +733,24 @@ class WebSocketRelayContractTest {
             ByteBuffer buffer = ByteBuffer.wrap(batch);
             long sent = 0;
             long lastProgressNanos = System.nanoTime();
-            while (sent < FLOOD_CEILING_BYTES) {
-                if (!buffer.hasRemaining()) {
-                    buffer.rewind();
-                }
-                int written = channel.write(buffer);
-                if (written > 0) {
-                    sent += written;
-                    lastProgressNanos = System.nanoTime();
-                } else if (System.nanoTime() - lastProgressNanos >= TimeUnit.MILLISECONDS.toNanos(STALL_MILLIS)) {
-                    return new Flood(true, sent);
-                } else {
-                    TimeUnit.MILLISECONDS.sleep(5);
+            // The selector waits for the socket to take bytes again; closing it frees the channel for
+            // the blocking reads that follow.
+            try (Selector writable = Selector.open()) {
+                channel.register(writable, SelectionKey.OP_WRITE);
+                while (sent < FLOOD_CEILING_BYTES) {
+                    if (!buffer.hasRemaining()) {
+                        buffer.rewind();
+                    }
+                    int written = channel.write(buffer);
+                    if (written > 0) {
+                        sent += written;
+                        lastProgressNanos = System.nanoTime();
+                    } else if (System.nanoTime() - lastProgressNanos >= TimeUnit.MILLISECONDS.toNanos(STALL_MILLIS)) {
+                        return new Flood(true, sent);
+                    } else {
+                        writable.select(5);
+                        writable.selectedKeys().clear();
+                    }
                 }
             }
             return new Flood(false, sent);
