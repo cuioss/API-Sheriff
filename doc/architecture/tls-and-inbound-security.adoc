@@ -102,8 +102,9 @@ link:../configuration/security-and-edge-hardening.adoc#_security_filtering[Confi
 
 === Framing Gate
 
-A stateless anti-request-smuggling *framing gate* runs once at stage 1, before route selection,
-independent of the profile. It rejects five desync and framing vectors with `400` (see
+A stateless anti-request-smuggling *framing gate* runs once, as the first check of stage 1 -- ahead
+of the basic checks and of route selection -- independent of the profile. It rejects six desync and
+framing vectors with `400` (see
 link:../security-threat-model.adoc#gw-02[GW-02]):
 
 . `Content-Length` + `Transfer-Encoding` coexistence;
@@ -113,10 +114,14 @@ link:../security-threat-model.adoc#gw-02[GW-02]):
 . a `Transfer-Encoding` that is repeated or is not exactly `chunked`;
 . a body on a bodyless method (`GET` or `HEAD`);
 
-. a `Connection` header naming a framing or trust header.
+. a `Connection` header naming a framing or trust header;
+. more than one `Host` field.
 
 On HTTP/1.x a framing rejection carries `Connection: close` and closes the connection once written,
-discarding any pipelined request behind it. On HTTP/2 it ends the offending stream alone, resetting
+discarding any pipelined request behind it. The gate is first so that a request with a second
+defect -- a path the basic checks refuse, for example -- is still the gate's to refuse, and its
+connection is retired. A request whose method the gateway does not know is answered `405` before the
+gate, and its HTTP/1.x connection is retired with that answer too. On HTTP/2 it ends the offending stream alone, resetting
 an open request body with `NO_ERROR` once written (<<_http2_post_response_reset>>).
 
 *One operator-relaxable leg.* The gateway-wide `security_defaults.allow_get_with_content_length_body`

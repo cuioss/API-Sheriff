@@ -595,7 +595,8 @@ enforces it and the test that pins it:
 | `FramingGate`; on HTTP/2 the transport refuses differing `Content-Length` values and collapses
   identical ones -- repeated fields and a comma-separated list alike -- into one value, so that shape
   reaches the gate as a single length and is not rejected on HTTP/2
-| `GatewayEdgeFramingCorpusTest` (`repeatedContentLengthIsRefusedOnHttp2`); `FramingGateTest`
+| `GatewayEdgeFramingCorpusTest` (`repeatedContentLengthIsRefusedOnHttp1`,
+  `repeatedContentLengthIsRefusedOnHttp2`); `FramingGateTest`
   (`rejectsMultipleContentLength`, `rejectsCommaSeparatedContentLength`)
 
 | A single `Content-Length` that is not a decimal number fitting a `long` -- empty, signed,
@@ -660,6 +661,24 @@ enforces it and the test that pins it:
 | edge (`ConnectionRetirement`)
 | `GatewayEdgeFramingCorpusTest` (`requestPipelinedBehindGateRejection`)
 
+| More than one `Host` field, whether or not the values match: the route is selected by the first,
+  and another reader could take the last
+| `FramingGate`
+| `GatewayEdgeFramingCorpusTest` (`twoHostFields`); `FramingGateTest.RepeatedHost`
+
+| A request that breaks a framing rule and another stage-1 rule as well -- an encoded slash or an
+  encoded parent segment in its path, for example -- is refused by the `FramingGate`, so its
+  HTTP/1.x connection is retired like that of any framing rejection
+| edge (`GatewayEdgeRoute`: the gate runs ahead of the basic checks and the canonical-path guard)
+| `GatewayEdgeFramingCorpusTest` (`secondDefectDoesNotKeepTheConnection`, with
+  `pathRejectionAloneKeepsTheConnection` as its control)
+
+| A request whose method the gateway does not know is answered `405` before the gate can judge it.
+  On HTTP/1.x that answer carries `Connection: close` and the connection is closed, so nothing
+  queued behind a request nobody framed is processed
+| edge (`GatewayEdgeRoute`, `ConnectionRetirement`)
+| `GatewayEdgeFramingCorpusTest` (`unknownMethodRetiresTheConnection`)
+
 | On HTTP/2 a `FramingGate` rejection ends only the offending stream: the answer carries no
   `Connection` header, the stream is reset, nothing of it reaches the upstream, and a sibling
   stream and a further stream complete on the same connection
@@ -678,7 +697,10 @@ enforces it and the test that pins it:
   `DispatchStageTest.BreakerAttribution`
 |===
 
-The gate runs once, at stage 1, before route selection. No later stage changes the inbound
+The gate runs once, as the first check of stage 1, before the basic checks, the canonical-path
+guard and route selection. Only a framing rejection retires an HTTP/1.x connection. A well-framed
+request that another stage refuses keeps its connection, and the request queued behind it is
+processed: its framing was judged, so both sides agree where it ends. No later stage changes the inbound
 header set, so there is no mutated set to validate again: request headers are immutable, and
 the headers sent upstream are a separate map that never carries the client's `Content-Length`
 or `Transfer-Encoding` (the request-direction never-forward set, GW-03). The framing of the
@@ -1410,6 +1432,62 @@ the connection cap is closed while the connections already open are served; a bo
 `max_body_bytes` aborts mid-stream without full buffering; concurrent large requests do not
 grow heap without bound (admission cap holds); an oversized/alias-bomb config fails boot
 gracefully.
+
+[#gw-07-relay]
+*Threat -- a peer that stops reading holds memory, an upstream connection or another caller's call.*
+A relay is as exposed as its slowest side. Each case below is bounded in the edge:
+
+[cols="3,3,2", options="header"]
+|===
+| Case | Bound | Pinned by
+
+| A client that takes no byte of a relayed response
+| After 30 s without progress while bytes wait for it, the gateway closes its HTTP/1.x connection at
+  once -- without waiting for a flush the client would never take -- or resets its HTTP/2 stream, and
+  releases the upstream exchange. A slow client that keeps reading is served
+| `ResponseStageStalledClientTest` (`clientThatReadsNothingIsCutOff`, `clientThatReadsSlowlyIsServed`),
+  `TerminalDispatchStalledClientTest`
+
+| An idle gRPC call whose client does not read
+| The call is ended at the stream idle timeout: with its trailers when the client takes them, by a
+  reset when it does not. The upstream request is reset either way
+| `ResponseStageStalledClientTest` (`idleGrpcCallOfAFinishedUpstreamIsEnded`)
+
+| A WebSocket side that does not read, a client that floods pings without reading the answers included
+| The gateway relays no further frame in either direction and stops reading from the side that takes
+  nothing until it takes frames again; what waits for that side is bounded by the write buffer of its
+  channel. The relay's idle timeout ends it
+| `WebSocketRelayContractTest` (`pingFloodFromANonReadingClientIsHeldBack`,
+  `nonReadingClientHoldsTheUpstreamBack`, `nonReadingUpstreamHoldsTheClientBack`, with
+  `pingsFromAReadingClientAllPass` as the control)
+
+| An upstream that accepts a WebSocket connection and never answers the handshake
+| The dial is bounded at 10 s and answered `504`; the admission permit and the relay permit come back
+| `WebSocketRelayContractTest` (`silentUpstreamIsATimeout`), `WebSocketRelayStageTest`
+  (`releasesOnUpstreamDialFailure`)
+
+| gRPC calls whose clients stopped reading, on one upstream HTTP/2 connection
+| At most 100 streams share a connection, each with a window of 65,535 bytes, and the connection
+  window is twice their sum, so a call that is being read still receives its bytes
+| `EgressClientsTest` (`stalledHttp2CallsDoNotStarveAnother`, `flowControlsTheForcedHttp2Connection`,
+  `streamsPastTheBoundUseAFurtherConnection`)
+
+| More exchanges in flight than an upstream's pool holds connections
+| The pool and its wait queue are sized from `edge_hardening.admission_cap`, the WebSocket dialer from
+  `edge_hardening.websocket_relay_cap`, so admission and not a fixed pool size is the bound
+| `EgressClientsTest` (`sizesThePoolFromTheAdmissionCap`, `http1UpstreamServesTheAdmissionCapAtOnce`,
+  `webSocketDialerOpensTheRelayCap`)
+
+| A released exchange whose connection already serves another caller
+| Releasing closes the HTTP/1.x connection only of an exchange that did not end; a completed one
+  closes nothing
+| `UpstreamRequestResetTest` (`completedExchangeLeavesTheReusedConnectionOpen`,
+  `earlyAnswerWithAnOpenBodyClosesTheConnection`)
+|===
+
+*Residual.* An HTTP/2 client whose TCP connection takes nothing holds the reset of its stream unsent
+as well. Its stream is ended in the gateway and the upstream exchange is released, but the connection
+itself stays until the listener's idle timeout closes it.
 
 [#gw-07-jwks-refresh]
 *A token naming an unknown key id drives at most one JWKS refresh per issuer per window.* The key id

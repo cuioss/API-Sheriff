@@ -361,6 +361,33 @@ class GatewayEdgeFramingCorpusTest {
         assertRejectedByGate(exchange);
     }
 
+    @ParameterizedTest(name = "a second Host field naming {0}")
+    @ValueSource(strings = {"other.example", "localhost"})
+    @DisplayName("a request with two Host fields is rejected by the gate")
+    void twoHostFields(String secondHost) throws Exception {
+        String raw = "GET /echo/two-hosts HTTP/1.1" + CRLF + host()
+                + "Host: " + secondHost + CRLF + CRLF;
+
+        Exchange exchange = exchange(raw);
+
+        assertRejectedByGate(exchange);
+    }
+
+    @ParameterizedTest(name = "a second Content-Length of {0}")
+    @ValueSource(strings = {"5", "50"})
+    @DisplayName("CL.CL — two Content-Length fields, equal or not, are refused on HTTP/1.1; nothing of it reaches the upstream")
+    void repeatedContentLengthIsRefusedOnHttp1(String secondLength) throws Exception {
+        String raw = "POST /echo/cl-cl HTTP/1.1" + CRLF + host()
+                + "Content-Length: 5" + CRLF
+                + "Content-Length: " + secondLength + CRLF + CRLF + "hello";
+
+        Exchange exchange = exchange(raw);
+
+        assertAll("two Content-Length fields on HTTP/1.1",
+                () -> assertEquals(List.of(400), exchange.statuses(), exchange.raw()),
+                () -> assertUpstreamSawOnlyTheDrain(exchange));
+    }
+
     @Test
     @DisplayName("CL.0 — a Connection token naming Content-Length is rejected by the gate")
     void connectionStripsContentLength() throws Exception {
@@ -700,6 +727,56 @@ class GatewayEdgeFramingCorpusTest {
 
         // No sentinel asks for the close here: the connection ending at all is the edge retiring it.
         assertRejectedByGate(exchange);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @CsvSource(delimiter = '|', value = {
+            "an encoded slash in the path | /echo/a%2Fb",
+            "an encoded parent segment in the path | /echo/%2e%2e/b",
+            "a NUL byte encoded in the path | /echo/a%00b"})
+    @DisplayName("a request the gate and another check both refuse is the gate's: nothing pipelined behind it is processed")
+    void secondDefectDoesNotKeepTheConnection(String defect, String path) throws Exception {
+        String body = Generators.letterStrings(4, 12).next();
+        // One write: a GET declaring a body, which the gate refuses, on a path the path checks refuse,
+        // and a well-framed, routed request directly behind it.
+        String raw = "GET " + path + " HTTP/1.1" + CRLF + host()
+                + "Content-Length: " + body.length() + CRLF + CRLF + body
+                + "GET /echo/pipelined HTTP/1.1" + CRLF + host() + CRLF;
+
+        Exchange exchange = exchangeVerbatim(raw);
+
+        assertRejectedByGate(exchange);
+    }
+
+    @Test
+    @DisplayName("control — a path the path checks refuse, well framed, keeps its connection: the request behind it is served")
+    void pathRejectionAloneKeepsTheConnection() throws Exception {
+        String raw = "GET /echo/a%2Fb HTTP/1.1" + CRLF + host() + CRLF
+                + "GET /echo/behind HTTP/1.1" + CRLF + host() + "Connection: close" + CRLF + CRLF;
+
+        Exchange exchange = exchangeVerbatim(raw);
+
+        assertAll("a well-framed request refused for its path",
+                () -> assertEquals(List.of(400, 200), exchange.statuses(), exchange.raw()),
+                () -> assertTrue(upstreamStarted.contains("GET /behind"),
+                        () -> "the request behind it reached the upstream: " + upstreamStarted));
+    }
+
+    @Test
+    @DisplayName("a method the gateway does not know is answered 405 and its connection retired: nothing pipelined behind it is processed")
+    void unknownMethodRetiresTheConnection() throws Exception {
+        String body = Generators.letterStrings(4, 12).next();
+        String raw = "PROPFIND /echo/unknown-method HTTP/1.1" + CRLF + host()
+                + "Content-Length: " + body.length() + CRLF + CRLF + body
+                + "GET /echo/pipelined HTTP/1.1" + CRLF + host() + CRLF;
+
+        Exchange exchange = exchangeVerbatim(raw);
+
+        assertAll("a method the gateway does not know",
+                () -> assertEquals(List.of(405), exchange.statuses(), exchange.raw()),
+                () -> assertTrue(exchange.raw().toLowerCase(Locale.ROOT).contains(CONNECTION_CLOSE),
+                        () -> "the 405 must announce the connection's retirement: " + exchange.raw()),
+                () -> assertUpstreamSawOnlyTheDrain(exchange));
     }
 
     @Test

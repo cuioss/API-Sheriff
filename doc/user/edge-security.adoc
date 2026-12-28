@@ -32,7 +32,7 @@ link:anchors.adoc#_policy_block_resolution[Policy-block resolution]). The field-
 in
 link:../configuration/security-and-edge-hardening.adoc#_security_defaults[Configuration Reference -- `security_defaults`].
 
-image::../resources/diagrams/inbound-filter-and-framing.svg[Inbound filter and framing gate: basic checks and the framing gate run before route selection; after route selection the body cap and allowed_paths apply under every mode, and every mode except minimal re-runs the parameter, path and header validation,align="center"]
+image::../resources/diagrams/inbound-filter-and-framing.svg[Inbound filter and framing gate: the framing gate and then the basic checks run before route selection; after route selection the body cap and allowed_paths apply under every mode, and every mode except minimal re-runs the parameter, path and header validation,align="center"]
 
 === The modes
 
@@ -308,6 +308,11 @@ from the status it receives.
 | `405`
 | `METHOD_NOT_ALLOWED`
 
+| A method the gateway does not know, on any address. No route is selected for it, so it is always
+  answered with its honest status and never as the unrouted `404`; it is counted per source
+| `405`
+| `METHOD_NOT_ALLOWED`
+
 | Path outside `allowed_paths`
 | `400`
 | `PATH_NOT_ALLOWED`
@@ -403,10 +408,13 @@ client behind a NAT or a load balancer, so stopping or slowing a source is left 
   The host is a host a
   route declares in `match.host`, or `*`. The line never carries the requested path or a header. A
   source trips once and is not reported again until it has stopped long enough for its count to drain.
+  The count stops rising at twice the `threshold`, so that takes at most two `window_seconds` after the
+  source's last counted rejection, however many it caused: at the defaults, two minutes.
 * `sheriff_source_trips_total{action}` on the management port counts the trips.
 * `sheriff_source_untracked_total` counts rejections -- and, under `block` or `delay`, refused
   requests -- from sources the gateway could not track because it already tracks the maximum of
-  65,536 live sources; WARN `ApiSheriff-142` reports the first of
+  65,536 live sources -- counted as pairs of a source and a host, so a source that is rejected
+  on three declared hosts takes three of them; WARN `ApiSheriff-142` reports the first of
   them. Under `observe` such a source passes and cannot trip. Under `block` or `delay` it is refused
   with the `block` answer, `Retry-After: 1`, until the gateway has room for it again -- so while a
   scan keeps the gateway full, every *new* source is refused, and sources already tracked are answered
@@ -471,9 +479,16 @@ client behind a NAT or a load balancer, so stopping or slowing a source is left 
   disagreeing, or an RFC 7239 obfuscated identifier such as `for=_hidden` -- is keyed on the proxy's
   own unresolved source, `unresolved-via-` followed by the proxy's canonical address, which `block`
   and `delay` do act on.
+. If `tls.passthrough_sni` is configured, keep `observe`. The SNI front then accepts every TLS
+  connection and relays the ones the gateway terminates to its own listener over loopback, so each
+  of those requests arrives from the loopback address: all TLS-terminated clients are one source, and
+  one scanning client blocks or delays all of them. The loopback relay is not a forwarder and sends
+  no `Forwarded` header, so `forwarded.trusted_proxies` does not separate them.
 . If many of your clients share an address -- a corporate NAT, a mobile carrier, a shared egress
   proxy -- they are one source whatever the gateway is told. Keep `observe`, or raise `threshold` well
-  above what those clients cause together.
+  above what those clients cause together. A NAT64 gateway is such an address for IPv6: it maps every
+  IPv4 client into one `/96`, which lies inside one `/64`, so all IPv4 clients behind it are one
+  source.
 . Check the trips you already have: a WARN `ApiSheriff-141` naming the address of your balancer, or
   of a known partner, means that address is shared.
 

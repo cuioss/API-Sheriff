@@ -22,11 +22,13 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 
 import de.cuioss.sheriff.gateway.bff.session.SessionRelayRegistry;
 import de.cuioss.tools.logging.CuiLogger;
 import io.vertx.ext.web.RoutingContext;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Admission into the edge and its drain on shutdown: three permit pools, the in-flight count, and the
@@ -70,40 +72,21 @@ public final class EdgeAdmission {
 
     private static final CuiLogger LOGGER = new CuiLogger(EdgeAdmission.class);
 
-    /** Holds the per-request admission-release CAS guard stashed by the edge root's {@code handle} so a
-     * terminal path that runs <em>after</em> the virtual-thread hop — where only the
-     * {@link RoutingContext} is in scope — can still release the permit exactly once. The WebSocket
-     * relay is the one such path: a completed upgrade takes the connection over, so the HTTP end
-     * handler never fires and {@code TerminalDispatch.dispatchWebSocket} must hand the relay its own
-     * release callback. */
+    /** Holds the {@link Admitted} state of a request, stashed by the edge root's {@code handle} on the
+     * event loop, before the virtual-thread hop, so a terminal path that runs <em>after</em> the hop —
+     * where only the {@link RoutingContext} is in scope — can still release the permit exactly once. The
+     * WebSocket relay is the one such path: a completed upgrade takes the connection over, so the HTTP
+     * end handler never fires and {@code TerminalDispatch.dispatchWebSocket} must hand the relay its own
+     * release callback. Nothing else of the admission lives on the context: the context's data is a plain
+     * map, and the end handler on the event loop and the pipeline on its virtual thread would otherwise
+     * read and write it at once. */
     public static final String ADMISSION_GUARD_KEY = "sheriff.admissionguard";
-    /** Holds the per-request latch of the general admission permit, stashed with
-     * {@link #ADMISSION_GUARD_KEY} by {@link #armReleaseGuards}. It is separate from that guard, which
-     * latches the in-flight count, because a held answer returns its general permit at hold entry
-     * ({@link #tryEnterHold}) while the request stays in flight until its response ends. */
-    private static final String GENERAL_PERMIT_GUARD_KEY = "sheriff.generalpermitguard";
-    /** Holds the per-request release guard for the held-answer sub-permit. Present ONLY once
-     * {@link #tryEnterHold} has actually acquired that sub-permit, so its absence is how
-     * {@link #releaseAdmission} knows there is no held permit to return. */
-    private static final String HELD_ANSWER_GUARD_KEY = "sheriff.heldanswerguard";
     /** Holds the source an answer held by the {@code delay} action is held for, stashed by
      * {@link SourceGate} before the answer is armed. A hold entered for a request carrying it counts
      * against that source's share of the held-answer sub-budget; a request without it — the uniform
-     * {@code 404}'s floor alone — counts against no share. */
+     * {@code 404}'s floor alone — counts against no share. Written and read by the thread that writes
+     * the answer, never by the end handler. */
     public static final String HELD_SOURCE_KEY = "sheriff.heldsource";
-    /** Holds the source whose share unit {@link #tryEnterHold} actually took with the held permit,
-     * stashed before the held permit's guard. The release returns the unit of this source, never of
-     * whatever {@link #HELD_SOURCE_KEY} names by then, so it can only return what was taken. */
-    private static final String HELD_SHARE_SOURCE_KEY = "sheriff.heldsharesource";
-    /** Holds the per-request release guard for the WebSocket relay sub-permit. Present ONLY once
-     * {@link #tryAcquireWebSocketRelay} has actually acquired that sub-permit, so its absence is how
-     * every release site knows there is no sub-permit to return. */
-    private static final String WEBSOCKET_RELAY_GUARD_KEY = "sheriff.wsrelayguard";
-    /** Holds the {@link SessionRelayRegistry.Tracked} handle of a WebSocket upgrade a session was let
-     * through with. Present ONLY once {@code TerminalDispatch.dispatchWebSocket} has tracked the relay;
-     * every site that returns the admission permit stops the tracking through it (see
-     * {@link #releaseAdmission}), so a tracked relay is released exactly where its permit is. */
-    public static final String SESSION_RELAY_KEY = "sheriff.sessionrelay";
     private static final long DRAIN_POLL_INTERVAL_MILLIS = 50L;
 
     private final EdgeHardeningOptions hardening;
@@ -187,30 +170,26 @@ public final class EdgeAdmission {
     }
 
     /**
-     * Stashes the release guards of a request {@link #tryAdmit()} has just admitted: the in-flight
-     * guard under {@link #ADMISSION_GUARD_KEY}, which every release site hands to
-     * {@link #releaseAdmission}, and the general-permit latch beside it, which {@link #tryEnterHold}
-     * and {@link #releaseAdmission} share so the general permit is returned exactly once whichever of
-     * them gets there first.
+     * Creates the {@link Admitted} state of a request {@link #tryAdmit()} has just admitted and stashes
+     * it under {@link #ADMISSION_GUARD_KEY}. Called on the event loop, before the virtual-thread hop, so
+     * the state is published to every later reader by that hop.
      *
      * @param ctx the admitted request
-     * @return the in-flight guard, as stashed under {@link #ADMISSION_GUARD_KEY}
+     * @return the request's admission state, which every release site hands to {@link #releaseAdmission}
      */
-    public AtomicBoolean armReleaseGuards(RoutingContext ctx) {
-        AtomicBoolean released = new AtomicBoolean();
-        ctx.put(ADMISSION_GUARD_KEY, released);
-        ctx.put(GENERAL_PERMIT_GUARD_KEY, new AtomicBoolean());
-        return released;
+    public Admitted armReleaseGuards(RoutingContext ctx) {
+        Admitted admitted = new Admitted();
+        ctx.put(ADMISSION_GUARD_KEY, admitted);
+        return admitted;
     }
 
     /**
      * Moves an admitted request whose answer is about to be held back on a timer from the general pool
      * to the held-answer sub-budget: one held permit is taken with a single atomic
-     * {@link Semaphore#tryAcquire()}, its release guard is stashed under
-     * {@link #HELD_ANSWER_GUARD_KEY} — only on this acquired path — and the request's general permit
-     * is returned at once, behind the general-permit latch {@link #armReleaseGuards} stashed, so the end
-     * handler cannot return it a second time. The request stays counted in flight until its response
-     * ends, so {@link #drain()} still waits for the held answer.
+     * {@link Semaphore#tryAcquire()}, recorded on the request's {@link Admitted} state — only on this
+     * acquired path — and the request's general permit is returned at once, behind the general-permit
+     * latch, so the end handler cannot return it a second time. The request stays counted in flight until
+     * its response ends, so {@link #drain()} still waits for the held answer.
      * <p>
      * A request carrying a {@link #HELD_SOURCE_KEY} also takes one unit of that source's share first;
      * the unit is returned with the held permit, by the same latch.
@@ -225,13 +204,12 @@ public final class EdgeAdmission {
      * @param ctx the admitted request whose answer is to be held
      * @return {@code true} when the held permit was taken and the general permit handed back;
      *         {@code false} when the held-answer sub-budget or the source's share of it is full
-     * @throws IllegalStateException when the request carries no release guards — it was not admitted
+     * @throws IllegalStateException when the request carries no admission state — it was not admitted
      *                               through {@link #armReleaseGuards}
      */
     public boolean tryEnterHold(RoutingContext ctx) {
-        AtomicBoolean released = ctx.get(ADMISSION_GUARD_KEY);
-        AtomicBoolean generalPermitReturned = ctx.get(GENERAL_PERMIT_GUARD_KEY);
-        if (released == null || generalPermitReturned == null) {
+        Admitted admitted = ctx.get(ADMISSION_GUARD_KEY);
+        if (admitted == null) {
             throw new IllegalStateException("A hold can only be entered by a request whose release guards were armed");
         }
         Object source = ctx.get(HELD_SOURCE_KEY);
@@ -244,15 +222,13 @@ public final class EdgeAdmission {
             }
             return false;
         }
-        if (source != null) {
-            ctx.put(HELD_SHARE_SOURCE_KEY, source);
-        }
-        ctx.put(HELD_ANSWER_GUARD_KEY, new AtomicBoolean());
-        returnGeneralPermit(generalPermitReturned);
-        if (released.get()) {
-            // The response ended before the hold was entered; its release already ran and saw no held
-            // permit, so the one taken here is returned now.
-            releaseHeldAnswerPermit(ctx);
+        admitted.heldShareSource.set(source);
+        admitted.heldPermit.set(Admitted.TAKEN);
+        returnGeneralPermit(admitted);
+        if (admitted.released()) {
+            // The response ended before the hold was entered; its release may have run before the held
+            // permit was recorded, so the one taken here is returned now.
+            releaseHeldAnswerPermit(admitted);
         }
         return true;
     }
@@ -273,27 +249,65 @@ public final class EdgeAdmission {
 
     /**
      * Acquires the WebSocket relay sub-permit for an upgrade, <em>in addition to</em> the general
-     * permit the request already holds, and stashes its release guard under
-     * {@link #WEBSOCKET_RELAY_GUARD_KEY} — only on the acquired path, since every release site keys
-     * off that guard's presence to decide whether there is a sub-permit to return.
+     * permit the request already holds, and records it on the request's {@link Admitted} state — only on
+     * the acquired path, since every release site reads that record to decide whether there is a
+     * sub-permit to return.
+     * <p>
+     * A request that has already been released — its client left, and the end handler ran, before the
+     * upgrade got here — is refused, and the sub-permit taken for it is given straight back. Without
+     * that, a dial that then failed would end a response that had ended already, no release would
+     * follow, and the sub-permit would stay taken until restart.
      *
      * @param ctx the upgrade request
      * @return {@code true} when the sub-permit was acquired; {@code false} when the relay sub-budget
-     *         is exhausted
+     *         is exhausted or the request has already been released
+     * @throws IllegalStateException when the request carries no admission state — it was not admitted
+     *                               through {@link #armReleaseGuards}
      */
     public boolean tryAcquireWebSocketRelay(RoutingContext ctx) {
+        Admitted admitted = ctx.get(ADMISSION_GUARD_KEY);
+        if (admitted == null) {
+            throw new IllegalStateException("A relay can only be opened by a request whose release guards were armed");
+        }
         if (!webSocketRelayAdmission.tryAcquire()) {
             return false;
         }
-        ctx.put(WEBSOCKET_RELAY_GUARD_KEY, new AtomicBoolean());
+        admitted.relayPermit.set(Admitted.TAKEN);
+        if (admitted.released()) {
+            // Recorded first, read second: a release that runs from here on sees the record, and one
+            // that ran before it is seen here.
+            releaseWebSocketRelayPermit(admitted);
+            return false;
+        }
         return true;
     }
 
     /**
+     * Records the handle a WebSocket upgrade is tracked under with the session it was let through with,
+     * so that every site that returns the admission permit stops the tracking too (see
+     * {@link #releaseAdmission}) and a tracked relay is released exactly where its permit is. A request
+     * that has already been released has the tracking stopped at once.
+     *
+     * @param ctx          the upgrade request
+     * @param sessionRelay the handle the session relay registry returned for it
+     * @throws IllegalStateException when the request carries no admission state
+     */
+    public void trackSessionRelay(RoutingContext ctx, SessionRelayRegistry.Tracked sessionRelay) {
+        Admitted admitted = ctx.get(ADMISSION_GUARD_KEY);
+        if (admitted == null) {
+            throw new IllegalStateException("A relay can only be tracked for a request whose release guards were armed");
+        }
+        admitted.sessionRelay.set(Objects.requireNonNull(sessionRelay, "sessionRelay"));
+        if (admitted.released()) {
+            sessionRelay.release();
+        }
+    }
+
+    /**
      * Releases this request's admission permits and decrements the in-flight counter exactly once,
-     * guarded by {@code released} so the normal end-handler path, the executor-rejection rollback
-     * path and the WebSocket relay-teardown callback (see {@code TerminalDispatch.dispatchWebSocket})
-     * can all call it without double-counting.
+     * guarded by the request's in-flight latch so the normal end-handler path, the executor-rejection
+     * rollback path and the WebSocket relay-teardown callback (see
+     * {@code TerminalDispatch.dispatchWebSocket}) can all call it without double-counting.
      * <p>
      * The general permit and the WebSocket relay sub-permit are an ordered pair that must be returned
      * together: a request that acquired both would otherwise strand the sub-permit whenever the
@@ -307,32 +321,29 @@ public final class EdgeAdmission {
      * <p>
      * A request whose answer was held returned its general permit at hold entry; the general-permit
      * latch it shares with {@link #tryEnterHold} keeps this method from returning it again, and the held
-     * permit is returned here instead, behind its own latch. The held permit is returned after
-     * {@code released} is set, so a hold entered concurrently either is seen here or sees the release
-     * itself and returns its permit (see {@link #tryEnterHold}).
+     * permit is returned here instead, behind its own latch.
+     * <p>
+     * <strong>The in-flight latch is set first, and every sub-permit is looked for after it.</strong> A
+     * hold, a relay sub-permit or a session tracking taken concurrently is recorded before its taker reads
+     * the latch. So either this method sees the record, or the taker sees the latch and gives back what
+     * it took (see {@link #tryEnterHold}, {@link #tryAcquireWebSocketRelay} and
+     * {@link #trackSessionRelay}); looking for a sub-permit before setting the latch would leave a gap in
+     * which each side misses the other.
      *
-     * @param ctx      the admitted request
-     * @param released the request's in-flight latch, stashed under {@link #ADMISSION_GUARD_KEY}
+     * @param admitted the request's admission state, as {@link #armReleaseGuards} returned it
      */
-    public void releaseAdmission(RoutingContext ctx, AtomicBoolean released) {
-        SessionRelayRegistry.Tracked sessionRelay = ctx.get(SESSION_RELAY_KEY);
+    public void releaseAdmission(Admitted admitted) {
+        if (admitted.released.compareAndSet(false, true)) {
+            returnGeneralPermit(admitted);
+            inFlight.decrementAndGet();
+        }
+        SessionRelayRegistry.Tracked sessionRelay = admitted.sessionRelay.get();
         if (sessionRelay != null) {
             // Idempotent, and a no-op once the session itself has ended.
             sessionRelay.release();
         }
-        releaseWebSocketRelayPermit(ctx);
-        if (released.compareAndSet(false, true)) {
-            AtomicBoolean generalPermitReturned = ctx.get(GENERAL_PERMIT_GUARD_KEY);
-            if (generalPermitReturned != null) {
-                returnGeneralPermit(generalPermitReturned);
-            } else {
-                // No separate latch was armed, so no hold can have returned the permit: the in-flight
-                // latch alone makes this the one return.
-                admission.release();
-            }
-            inFlight.decrementAndGet();
-        }
-        releaseHeldAnswerPermit(ctx);
+        releaseWebSocketRelayPermit(admitted);
+        releaseHeldAnswerPermit(admitted);
     }
 
     /**
@@ -357,30 +368,26 @@ public final class EdgeAdmission {
 
     /**
      * Returns the WebSocket relay sub-permit exactly once, and only for a request that actually
-     * acquired one — the guard is stashed on the context by {@link #tryAcquireWebSocketRelay} at
-     * acquisition, so an absent guard means an HTTP/gRPC request (or a refused upgrade) with nothing
-     * to return.
+     * acquired one: a request that took none — an HTTP or gRPC request, or a refused upgrade — has
+     * nothing to return.
      */
-    private void releaseWebSocketRelayPermit(RoutingContext ctx) {
-        AtomicBoolean relayReleased = ctx.get(WEBSOCKET_RELAY_GUARD_KEY);
-        if (relayReleased != null && relayReleased.compareAndSet(false, true)) {
+    private void releaseWebSocketRelayPermit(Admitted admitted) {
+        if (admitted.relayPermit.compareAndSet(Admitted.TAKEN, Admitted.RETURNED)) {
             webSocketRelayAdmission.release();
         }
     }
 
     /**
      * Returns the held-answer sub-permit exactly once, and only for a request that actually acquired
-     * one — the guard is stashed by {@link #tryEnterHold} on its acquired path, so an absent guard means
-     * an answer that was never held, or a hold that was refused, with nothing to return. A hold entered
-     * for a request carrying a {@link #HELD_SOURCE_KEY} took a unit of that source's share with the
-     * permit and recorded the source it took it from ({@link #HELD_SHARE_SOURCE_KEY}); that unit is
-     * returned behind the same latch.
+     * one: an answer that was never held, or a hold that was refused, has nothing to return. A hold
+     * entered for a request carrying a {@link #HELD_SOURCE_KEY} took a unit of that source's share with
+     * the permit and recorded the source it took it from; that unit is returned behind the same latch,
+     * to that source and never to whatever {@link #HELD_SOURCE_KEY} names by then.
      */
-    private void releaseHeldAnswerPermit(RoutingContext ctx) {
-        AtomicBoolean heldReleased = ctx.get(HELD_ANSWER_GUARD_KEY);
-        if (heldReleased != null && heldReleased.compareAndSet(false, true)) {
+    private void releaseHeldAnswerPermit(Admitted admitted) {
+        if (admitted.heldPermit.compareAndSet(Admitted.TAKEN, Admitted.RETURNED)) {
             heldAnswerAdmission.release();
-            Object source = ctx.get(HELD_SHARE_SOURCE_KEY);
+            Object source = admitted.heldShareSource.get();
             if (source != null) {
                 returnShare(source);
             }
@@ -411,9 +418,49 @@ public final class EdgeAdmission {
     }
 
     /** Returns the general admission permit exactly once, behind the request's general-permit latch. */
-    private void returnGeneralPermit(AtomicBoolean generalPermitReturned) {
-        if (generalPermitReturned.compareAndSet(false, true)) {
+    private void returnGeneralPermit(Admitted admitted) {
+        if (admitted.generalPermitReturned.compareAndSet(false, true)) {
             admission.release();
+        }
+    }
+
+    /**
+     * What one admitted request holds of the admission, and what it has given back. One instance is
+     * created per request on the event loop ({@link #armReleaseGuards}) and then shared by the end
+     * handler there and the pipeline on its virtual thread, so every member is atomic; the request's
+     * context carries the instance and nothing else of the admission.
+     * <p>
+     * Opaque to callers but for {@link #released()}: only {@link EdgeAdmission} takes and returns permits.
+     *
+     * @since 1.0
+     */
+    public static final class Admitted {
+
+        private static final int NOT_TAKEN = 0;
+        private static final int TAKEN = 1;
+        private static final int RETURNED = 2;
+
+        /** The in-flight latch: set by the first {@link #releaseAdmission}. */
+        private final AtomicBoolean released = new AtomicBoolean();
+        /** Separate from {@link #released}: a held answer returns its general permit at hold entry while
+         * the request stays in flight until its response ends. */
+        private final AtomicBoolean generalPermitReturned = new AtomicBoolean();
+        private final AtomicInteger relayPermit = new AtomicInteger(NOT_TAKEN);
+        private final AtomicInteger heldPermit = new AtomicInteger(NOT_TAKEN);
+        /** The source whose share unit was taken with the held permit, or {@code null}. */
+        private final AtomicReference<@Nullable Object> heldShareSource = new AtomicReference<>();
+        private final AtomicReference<SessionRelayRegistry.@Nullable Tracked> sessionRelay = new AtomicReference<>();
+
+        private Admitted() {
+            // created by armReleaseGuards only
+        }
+
+        /**
+         * @return whether the request has been released: its response ended, its dispatch was refused or
+         *         its relay was torn down
+         */
+        public boolean released() {
+            return released.get();
         }
     }
 }

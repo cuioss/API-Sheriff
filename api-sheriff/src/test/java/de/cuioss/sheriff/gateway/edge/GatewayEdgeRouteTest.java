@@ -352,9 +352,9 @@ class GatewayEdgeRouteTest {
                         .compose(HttpClientRequest::send);
 
                 // Assert
-                assertInstanceOf(AtomicBoolean.class,
+                assertInstanceOf(EdgeAdmission.Admitted.class,
                         Awaits.connect(stashed, "the admission guard to be stashed"),
-                        "handle() stashes the admission-release CAS guard under its context key");
+                        "handle() stashes the request's admission state under its context key");
             } finally {
                 Awaits.teardown(client.close(), "the HTTP client to close");
                 Awaits.teardown(front.close(), "the edge front server to close");
@@ -374,10 +374,10 @@ class GatewayEdgeRouteTest {
             WebSocketClient client = vertx.createWebSocketClient();
             try {
                 WebSocket socket = connectWs(client, front.actualPort());
-                AtomicBoolean guard = assertInstanceOf(AtomicBoolean.class,
+                EdgeAdmission.Admitted guard = assertInstanceOf(EdgeAdmission.Admitted.class,
                         Awaits.connect(stashed, "the admission guard to be stashed"),
                         "the WebSocket request stashes the same release guard");
-                assertFalse(guard.get(),
+                assertFalse(guard.released(),
                         "an established relay still holds its admission permit — release at upgrade "
                                 + "completion would under-count concurrent relays");
 
@@ -2173,8 +2173,8 @@ class GatewayEdgeRouteTest {
                 "the edge response to GET /unmatched").statusCode();
     }
 
-    private static void awaitReleased(AtomicBoolean guard, String message) throws TimeoutException {
-        Awaits.until(guard::get, message, Awaits.TEARDOWN_CEILING_SECONDS);
+    private static void awaitReleased(EdgeAdmission.Admitted guard, String message) throws TimeoutException {
+        Awaits.until(guard::released, message, Awaits.TEARDOWN_CEILING_SECONDS);
     }
 
     private static Route webSocketRoute(int upstreamPort) {

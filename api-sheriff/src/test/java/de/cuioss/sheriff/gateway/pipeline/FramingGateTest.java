@@ -30,6 +30,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -363,6 +364,35 @@ class FramingGateTest {
 
         private static PipelineRequest chunkedPost(List<String> transferEncodings) {
             return request(HttpMethod.POST, Map.of("transfer-encoding", transferEncodings), -1L, true);
+        }
+    }
+
+    /** A request names one host: the route is selected by it, and another reader must not see another. */
+    @Nested
+    @DisplayName("A repeated Host field")
+    class RepeatedHost {
+
+        @ParameterizedTest(name = "{0}")
+        @CsvSource({"two different hosts, gateway.example, other.example",
+                "the same host twice, gateway.example, gateway.example"})
+        @DisplayName("is rejected, whether or not the values match")
+        void rejectsARepeatedHost(String shape, String first, String second) {
+            PipelineRequest request = request(HttpMethod.GET, Map.of("host", List.of(first, second)), -1L, false);
+
+            GatewayException thrown = assertThrows(GatewayException.class, () -> gate.process(request),
+                    () -> shape + " must not be served");
+
+            assertAll(
+                    () -> assertEquals(EventType.SECURITY_FILTER_VIOLATION, thrown.getEventType()),
+                    () -> assertEquals("Framing rejected: Multiple Host headers present", thrown.getMessage()));
+        }
+
+        @Test
+        @DisplayName("a single Host field passes")
+        void admitsASingleHost() {
+            PipelineRequest request = request(HttpMethod.GET, Map.of("host", List.of("gateway.example")), -1L, false);
+
+            assertDoesNotThrow(() -> gate.process(request));
         }
     }
 

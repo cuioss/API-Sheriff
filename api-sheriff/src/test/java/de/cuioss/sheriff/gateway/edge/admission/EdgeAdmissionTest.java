@@ -18,17 +18,19 @@ package de.cuioss.sheriff.gateway.edge.admission;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.lang.reflect.Proxy;
+import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Semaphore;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 
 
+import de.cuioss.sheriff.gateway.bff.session.SessionRelayRegistry;
 import de.cuioss.sheriff.gateway.config.model.EdgeHardeningConfig;
 import io.vertx.ext.web.RoutingContext;
 import org.junit.jupiter.api.DisplayName;
@@ -76,7 +78,7 @@ class EdgeAdmissionTest {
     @DisplayName("refuses an admission once the drain has returned")
     void refusesAnAdmissionOnceTheDrainReturned() {
         boolean admittedBeforeTheDrain = admission.tryAdmit();
-        admission.releaseAdmission(routingContext(), new AtomicBoolean());
+        admission.releaseAdmission(admission.armReleaseGuards(routingContext()));
 
         assertTimeoutPreemptively(PROMPT, admission::drain, "a drain with nothing in flight returns at once");
         boolean admittedAfterTheDrain = admission.tryAdmit();
@@ -106,13 +108,13 @@ class EdgeAdmissionTest {
         Thread drain = Thread.ofPlatform().daemon().start(admission::drain);
 
         boolean returnedWhileHeld = drain.join(HELD);
-        AtomicBoolean released = new AtomicBoolean();
-        admission.releaseAdmission(routingContext(), released);
+        EdgeAdmission.Admitted released = admission.armReleaseGuards(routingContext());
+        admission.releaseAdmission(released);
         boolean returnedAfterTheRelease = drain.join(PROMPT);
 
         assertAll("a drain over one admitted request",
                 () -> assertFalse(returnedWhileHeld, "the drain must wait for the admitted request"),
-                () -> assertTrue(released.get(), "the release takes the request's latch"),
+                () -> assertTrue(released.released(), "the release takes the request's latch"),
                 () -> assertTrue(returnedAfterTheRelease,
                         "the drain returns soon after the release, far inside its 25 s window"));
     }
@@ -182,7 +184,7 @@ class EdgeAdmissionTest {
             boolean refused = small.tryEnterHold(admitted.get(1).ctx());
             boolean admittedAfterTheRefusal = small.tryAdmit();
             Admitted refusedRequest = admitted.get(1);
-            small.releaseAdmission(refusedRequest.ctx(), refusedRequest.released());
+            small.releaseAdmission(refusedRequest.released());
             long admittedAfterItsRelease = countAdmissions(small, SMALL_CAP);
 
             assertAll("a refused hold",
@@ -199,13 +201,13 @@ class EdgeAdmissionTest {
             Admitted second = admit(small);
             assertTrue(small.tryEnterHold(first.ctx()), "precondition: the first request's answer is held");
 
-            small.releaseAdmission(first.ctx(), first.released());
-            small.releaseAdmission(first.ctx(), first.released());
+            small.releaseAdmission(first.released());
+            small.releaseAdmission(first.released());
             long generalPermitsFree = countAdmissions(small, SMALL_CAP);
             boolean heldPermitBack = small.tryEnterHold(second.ctx());
 
             assertAll("the release of a held request, run twice",
-                    () -> assertTrue(first.released().get(), "the end handler takes the in-flight latch"),
+                    () -> assertTrue(first.released().released(), "the end handler takes the in-flight latch"),
                     () -> assertEquals(SMALL_CAP - 1L, generalPermitsFree,
                             "the second request holds one general permit; the held request's went back once"),
                     () -> assertTrue(heldPermitBack, "the held permit went back at the end of the held answer"));
@@ -216,7 +218,7 @@ class EdgeAdmissionTest {
         void holdEnteredAfterTheEndLeavesNothingBehind() {
             Admitted late = admit(small);
             Admitted other = admit(small);
-            small.releaseAdmission(late.ctx(), late.released());
+            small.releaseAdmission(late.released());
 
             boolean lateHold = small.tryEnterHold(late.ctx());
             long generalPermitsFree = countAdmissions(small, SMALL_CAP);
@@ -238,10 +240,10 @@ class EdgeAdmissionTest {
             Thread drain = Thread.ofPlatform().daemon().start(small::drain);
 
             boolean returnedWhileHeld = drain.join(HELD);
-            small.releaseAdmission(held.ctx(), held.released());
-            small.releaseAdmission(held.ctx(), held.released());
+            small.releaseAdmission(held.released());
+            small.releaseAdmission(held.released());
             boolean returnedWithOtherInFlight = drain.join(HELD);
-            small.releaseAdmission(other.ctx(), other.released());
+            small.releaseAdmission(other.released());
             boolean returnedAfterBoth = drain.join(PROMPT);
 
             assertAll("a drain over a held answer",
@@ -338,8 +340,8 @@ class EdgeAdmissionTest {
                     "precondition: the share is taken"));
             Admitted ended = fromSource.getFirst();
 
-            shared.releaseAdmission(ended.ctx(), ended.released());
-            shared.releaseAdmission(ended.ctx(), ended.released());
+            shared.releaseAdmission(ended.released());
+            shared.releaseAdmission(ended.released());
             boolean exhaustedAfterTheEnd = shared.heldShareExhausted(SOURCE);
             boolean heldAgain = shared.tryEnterHold(fromSource.get(share).ctx());
             boolean heldPastTheShareAgain = shared.tryEnterHold(fromSource.get(share + 1).ctx());
@@ -362,7 +364,7 @@ class EdgeAdmissionTest {
 
             boolean refused = small.tryEnterHold(fromSource.ctx());
             boolean exhaustedAfterTheRefusal = small.heldShareExhausted(SOURCE);
-            small.releaseAdmission(floorOnly.ctx(), floorOnly.released());
+            small.releaseAdmission(floorOnly.released());
             boolean heldOnceAPermitIsFree = small.tryEnterHold(fromSource.ctx());
 
             assertAll("a sourced hold against a full sub-budget",
@@ -370,6 +372,107 @@ class EdgeAdmissionTest {
                     () -> assertFalse(refused, "the full sub-budget refuses the hold"),
                     () -> assertFalse(exhaustedAfterTheRefusal, "the refusal left the source's unit unused"),
                     () -> assertTrue(heldOnceAPermitIsFree, "the source's share is whole again"));
+        }
+    }
+
+    /**
+     * The WebSocket relay sub-budget and the session tracking of a relay: each is taken on the pipeline's
+     * thread while the end handler may release the request on the event loop, and whichever comes first,
+     * nothing stays taken.
+     */
+    @Nested
+    @DisplayName("WebSocket relay sub-budget — nothing stays taken when the request was released first")
+    class WebSocketRelaySubBudget {
+
+        private final EdgeAdmission small = new EdgeAdmission(SMALL);
+
+        @Test
+        @DisplayName("a relay permit asked for after the end handler ran is refused and given straight back")
+        void relayPermitTakenAfterTheReleaseIsGivenBack() {
+            Admitted left = admit(small);
+            small.releaseAdmission(left.released());
+
+            boolean lateRelay = small.tryAcquireWebSocketRelay(left.ctx());
+            long relayPermitsFree = countRelayPermits(small);
+
+            assertAll("an upgrade whose client left before the relay permit was taken",
+                    () -> assertFalse(lateRelay, "no relay is opened for a request already released"),
+                    () -> assertEquals(SMALL.webSocketRelayCap(), relayPermitsFree,
+                            "the sub-budget is whole: the late permit went straight back"));
+        }
+
+        @Test
+        @DisplayName("a relay permit taken before the release is returned by it, once")
+        void relayPermitTakenBeforeTheReleaseIsReturnedOnce() {
+            Admitted relayed = admit(small);
+
+            boolean taken = small.tryAcquireWebSocketRelay(relayed.ctx());
+            small.releaseAdmission(relayed.released());
+            small.releaseAdmission(relayed.released());
+            long relayPermitsFree = countRelayPermits(small);
+
+            assertAll("a relay released twice",
+                    () -> assertTrue(taken, "the relay permit is taken while the request is in flight"),
+                    () -> assertEquals(SMALL.webSocketRelayCap(), relayPermitsFree,
+                            "the release returned the relay permit exactly once"));
+        }
+
+        @Test
+        @DisplayName("a session tracking recorded after the end handler ran is stopped at once")
+        void sessionTrackingRecordedAfterTheReleaseIsStopped() {
+            SessionRelayRegistry registry = new SessionRelayRegistry(1, Clock.systemUTC());
+            Admitted left = admit(small);
+            small.releaseAdmission(left.released());
+            SessionRelayRegistry.Tracked tracked = registry.track("session-a", Instant.MAX).orElseThrow();
+
+            small.trackSessionRelay(left.ctx(), tracked);
+
+            assertTrue(registry.track("session-b", Instant.MAX).isPresent(),
+                    "the registry's one place is free again: the late tracking was stopped");
+        }
+
+        @Test
+        @DisplayName("a session tracking recorded before the release is stopped by it")
+        void sessionTrackingRecordedBeforeTheReleaseIsStoppedByIt() {
+            SessionRelayRegistry registry = new SessionRelayRegistry(1, Clock.systemUTC());
+            Admitted relayed = admit(small);
+            SessionRelayRegistry.Tracked tracked = registry.track("session-a", Instant.MAX).orElseThrow();
+            small.trackSessionRelay(relayed.ctx(), tracked);
+            boolean fullWhileTracked = registry.track("session-b", Instant.MAX).isEmpty();
+
+            small.releaseAdmission(relayed.released());
+
+            assertAll("a tracked relay",
+                    () -> assertTrue(fullWhileTracked, "control: the tracking holds the registry's one place"),
+                    () -> assertTrue(registry.track("session-b", Instant.MAX).isPresent(),
+                            "the release stopped the tracking"));
+        }
+
+        @Test
+        @DisplayName("a request that was never admitted can take no relay permit and track no relay")
+        void unarmedRequestTakesNothing() {
+            RoutingContext unarmed = routingContext();
+            SessionRelayRegistry.Tracked untracked = SessionRelayRegistry.untracked();
+
+            assertAll("a request without admission state",
+                    () -> assertThrows(IllegalStateException.class, () -> small.tryAcquireWebSocketRelay(unarmed)),
+                    () -> assertThrows(IllegalStateException.class,
+                            () -> small.trackSessionRelay(unarmed, untracked)));
+        }
+
+        /** Takes relay permits on freshly admitted requests until one is refused; returns how many were free. */
+        private static long countRelayPermits(EdgeAdmission admission) {
+            long free = 0;
+            while (admission.tryAdmit() && admission.tryAcquireWebSocketRelay(arm(admission))) {
+                free++;
+            }
+            return free;
+        }
+
+        private static RoutingContext arm(EdgeAdmission admission) {
+            RoutingContext ctx = routingContext();
+            admission.armReleaseGuards(ctx);
+            return ctx;
         }
     }
 
@@ -399,7 +502,7 @@ class EdgeAdmissionTest {
      * @param ctx      the request's context, carrying its armed release guards
      * @param released the in-flight latch {@link EdgeAdmission#armReleaseGuards} returned
      */
-    private record Admitted(RoutingContext ctx, AtomicBoolean released) {
+    private record Admitted(RoutingContext ctx, EdgeAdmission.Admitted released) {
     }
 
     /**
