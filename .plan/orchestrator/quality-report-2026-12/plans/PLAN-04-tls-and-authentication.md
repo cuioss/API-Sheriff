@@ -106,7 +106,7 @@ Findings carried: 16 (1 HIGH, 2 MEDIUM, 10 LOW, 3 INFO). This is a deliberately 
 
 ## Dependencies and Sequencing
 
-- Depends on: none
+- Depends on: PLAN-10
 - Overlaps with: other plans of this epic on `doc/security-threat-model.adoc` and `doc/LogMessages.adoc` (appends), and where named in the workstream charter.
 - Adjacent to: QR-022, QR-023 and QR-040 (token validation) and the fifteen session findings in code Token Sheriff 0.9.11 replaces are owned by the epic `api-sheriff-tokensheriff-dedup` (PLAN-05 there), not by this epic.
 

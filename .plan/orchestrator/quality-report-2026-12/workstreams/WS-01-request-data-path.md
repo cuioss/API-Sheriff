@@ -17,10 +17,12 @@ The path a request takes from the listener to the upstream and back: admission, 
 
 | Plan | Status | Notes |
 |------|--------|-------|
-| PLAN-01-edge-relay-upstream-availability | staged | Edge, relay and upstream availability — 34 findings |
+| PLAN-01-edge-relay-upstream-availability | running | Edge, relay and upstream availability — 34 findings |
 | PLAN-02-routing-assets-forwarding | staged | Routing, static assets and forward policy — 15 findings |
-| PLAN-09-adopt-cui-http-3-4-path-contract | parked | Adopt the cui-http 3.4 canonical-path contract — 11 findings |
+| PLAN-09-adopt-cui-http-3-4-path-contract | staged | Adopt the cui-http 3.4 canonical-path contract — 8 findings; after PLAN-10, PLAN-01 and PLAN-02 |
+| PLAN-10-cui-http-3-4-upgrade | shipped | Landed as #758 (`89ab86e5`, 2026-12-28): the cui-http 3.4 upgrade and its path-parameter rule — 3 findings |
 
 ## Sequencing and Surface Notes
 
-- PLAN-01 and PLAN-02 both touch `edge/terminal/` and `edge/relay/`; expect an overlap question and prefer PLAN-01 first. PLAN-09 rewrites the dispatch and asset path handling and runs after both, once cui-http 3.4 is released.
+- PLAN-01 and PLAN-02 both touch `edge/terminal/` and `edge/relay/`; expect an overlap question and prefer PLAN-01 first. PLAN-09 rewrites the dispatch and asset path handling and runs after both.
+- PLAN-10 has landed; the dependency of the other nine plans on it is met.
