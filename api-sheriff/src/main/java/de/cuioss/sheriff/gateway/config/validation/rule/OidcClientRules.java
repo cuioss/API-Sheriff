@@ -629,8 +629,10 @@ public class OidcClientRules {
     /**
      * The host of an absolute URL in the one form two spellings of the same host share. A host name
      * is lower-cased and loses a trailing dot, which names the same host. An IP literal is reduced to
-     * its address: {@code [0:0:0:0:0:0:0:1]} and {@code [::1]} are one host to a browser, and an
-     * IPv4-mapped IPv6 literal is the IPv4 address it maps. A numeric host other than the dotted quad
+     * its address within its family: {@code [0:0:0:0:0:0:0:1]} and {@code [::1]} are one host to a
+     * browser. An IPv4-mapped IPv6 literal stays an IPv6 host and is not the IPv4 address it maps: a
+     * browser keeps the two apart, and the edge matches a reserved path by the host as the request
+     * names it. A numeric host other than the dotted quad
      * never reaches this method as a landing target ({@link #isNumericAlias}).
      *
      * @param url an absolute URL
@@ -653,10 +655,15 @@ public class OidcClientRules {
         return Optional.of(lowered.endsWith(".") ? lowered.substring(0, lowered.length() - 1) : lowered);
     }
 
-    /** The address of an IP literal as hexadecimal digits; a literal is parsed, never looked up. */
+    /**
+     * The address of an IP literal as its family and hexadecimal digits; a literal is parsed, never
+     * looked up. The family is that of the literal as written, because {@link InetAddress} reads an
+     * IPv4-mapped IPv6 literal as the IPv4 address.
+     */
     private static Optional<String> addressOf(String ipLiteral) {
+        String family = ipLiteral.startsWith("[") ? "ip6:" : "ip4:";
         try {
-            return Optional.of("ip:" + HexFormat.of().formatHex(InetAddress.getByName(ipLiteral).getAddress()));
+            return Optional.of(family + HexFormat.of().formatHex(InetAddress.getByName(ipLiteral).getAddress()));
         } catch (UnknownHostException _) {
             return Optional.empty();
         }

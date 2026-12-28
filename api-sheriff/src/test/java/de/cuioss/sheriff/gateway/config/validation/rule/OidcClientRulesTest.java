@@ -325,7 +325,7 @@ class OidcClientRulesTest {
                 "http://[::1]:8080/callback, http://[0:0:0:0:0:0:0:1]:8080/auth/logout",
                 "http://[0:0:0:0:0:0:0:1]/callback, http://[::1]/auth/logout",
                 "http://[2001:db8::1]/callback, http://[2001:DB8:0:0:0:0:0:1]/auth/logout",
-                "http://127.0.0.1/callback, http://[::ffff:127.0.0.1]/auth/logout",
+                "http://[::ffff:127.0.0.1]/callback, http://[::ffff:7f00:1]/auth/logout",
                 "https://gateway.example.com/callback, https://gateway.example.com./auth/logout",
                 "https://gateway.example.com./callback, https://GATEWAY.example.com/auth/logout"})
         @DisplayName("Should recognise the gateway's host in another spelling of the same host")
@@ -339,7 +339,10 @@ class OidcClientRulesTest {
         @CsvSource({
                 "http://[::1]/callback, http://[2001:db8::1]/auth/logout",
                 "http://127.0.0.1/callback, http://127.0.0.2/auth/logout",
-                "http://127.0.0.1/callback, http://[::1]/auth/logout"})
+                "http://127.0.0.1/callback, http://[::1]/auth/logout",
+                "http://127.0.0.1/callback, http://[::ffff:127.0.0.1]/auth/logout",
+                "http://127.0.0.1/callback, http://[::ffff:7f00:1]/auth/logout",
+                "http://[::ffff:7f00:1]/callback, http://127.0.0.1/auth/logout"})
         @DisplayName("Should keep another address another host (control)")
         void shouldKeepAnotherAddressAnotherHost(String redirectUri, String finalRedirect) {
             List<ConfigError> errors = validateFinalRedirect(redirectUri, finalRedirect);
