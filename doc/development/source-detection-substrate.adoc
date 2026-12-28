@@ -159,11 +159,13 @@ window. The drain is computed lazily from the clock whenever the bucket is touch
 no thread run.
 
 The level never rises above `LEVEL_CAP_THRESHOLDS` = 2 thresholds. Weight admitted beyond that is
-added to the per-tag contributions and not to the level. A source that stopped is therefore `CLEAR`
-again at most two windows after its last admission, however much it sent before; without the limit a
-flood of a thousand thresholds would keep its source tripped for a thousand windows. The limit is
-two thresholds and not one, so that a source that keeps sending at the threshold rate after its trip
-stays tripped instead of flapping around the threshold.
+added to the per-tag contributions and not to the level. The level of a source that stopped is therefore
+drained at most two windows after its last admission, however much it sent before; without the limit a
+flood of a thousand thresholds would keep its level up for a thousand windows. The limit bounds the
+level only: a blocked source stays blocked for its block duration. The limit is two thresholds and
+not one, so that a source that sends faster than the threshold rate after its trip keeps a level above
+zero and stays tripped; one that sends exactly at the threshold rate can drain to zero between two
+admissions and trip again.
 
 A leaky bucket *approximates* a sliding window. It is not one: a burst of the full threshold trips at
 once, while the same count spread evenly over slightly more than a window never does. The exact

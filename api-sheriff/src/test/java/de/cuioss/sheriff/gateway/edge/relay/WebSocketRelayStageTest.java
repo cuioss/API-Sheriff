@@ -678,8 +678,8 @@ class WebSocketRelayStageTest {
                 // that end handler ran before the relay permit was recorded and no further end follows:
                 // the relay therefore releases as well, through the same idempotent guard.
                 assertInstanceOf(UpgradeRejectedException.class, failure.getCause());
-                assertEquals(1, releases.get(),
-                        "the dial-failure path releases the admission itself, once");
+                // The answer is written before the release runs, so the count is awaited, not read.
+                awaitReleases(releases, "the dial-failure path releases the admission itself, once");
             } finally {
                 Awaits.teardown(relayServer.close(), "the relay-only server to close");
             }

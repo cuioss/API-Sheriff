@@ -251,7 +251,10 @@ public final class EgressClients {
      * limits a WebSocket client to fifty connections per upstream and queues every further dial without a
      * bound, so a {@code websocket_relay_cap} above fifty would otherwise leave the relays past the
      * fiftieth waiting for a connection that only a closing relay frees. The relay sub-budget admits no
-     * more upgrades than the cap, so with the limit at the cap no admitted dial waits.
+     * more upgrades than the cap, so with the limit at the cap an admitted dial waits only for a
+     * connection that is still closing: a relay returns its permit when it ends, and its dialer
+     * connection a moment later, once the upstream has answered the close or the closing timeout has
+     * passed. A dial admitted in between waits for that connection, for the handshake bound at most.
      * <p>
      * <strong>The largest frame is set, not inherited.</strong> The dialer accepts frames up to
      * {@link #WEBSOCKET_MAX_FRAME_BYTES} from the upstream — the size the listener accepts from the

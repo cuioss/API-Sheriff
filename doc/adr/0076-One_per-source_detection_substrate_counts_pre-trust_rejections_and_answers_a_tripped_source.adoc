@@ -43,8 +43,9 @@ short:
   equals a `match.host` some route declares; every other host folds to `*`.
 * *Counting.* `SourceLedger` keeps one leaky bucket per key. An admitted event adds its weight. The
   level drains linearly at `threshold / window` per second, computed from a monotonic clock whenever
-  the bucket is touched. No timer and no thread run. The level stops rising at two thresholds, so a
-  source that stopped is `CLEAR` again at most two windows later, however much it sent.
+  the bucket is touched. No timer and no thread run. The level stops rising at two thresholds, so the
+  level of a source that stopped is drained at most two windows later, however much it sent; a block
+  lasts its own duration.
 * *States.* A key trips when its level reaches the threshold, at most once per `CLEAR` period. Under
   the `block` action a tripped key is blocked for a fixed time. A key returns to `CLEAR` when its
   level drained to zero and no block holds.

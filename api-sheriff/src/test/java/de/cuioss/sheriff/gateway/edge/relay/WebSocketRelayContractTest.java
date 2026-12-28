@@ -26,9 +26,9 @@ import java.nio.channels.SelectionKey;
 import java.nio.channels.Selector;
 import java.nio.channels.SocketChannel;
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
@@ -109,6 +109,11 @@ class WebSocketRelayContractTest {
     /** Frames of this size, sent {@link #STREAM_FRAMES} times, outgrow every socket buffer on the way. */
     private static final int STREAM_FRAME_BYTES = 16 * 1024;
     private static final int STREAM_FRAMES = 2_000;
+    /**
+     * A stream frame as the gateway writes it to the client: its payload behind the two-byte head and
+     * the two-byte length an unmasked frame of that size carries.
+     */
+    private static final int STREAM_FRAME_WIRE_BYTES = STREAM_FRAME_BYTES + 4;
 
     private static final String SUBPROTOCOL = "graphql-transport-ws";
 
@@ -236,15 +241,15 @@ class WebSocketRelayContractTest {
                 Awaits.until(() -> upstreamPump.get() != null, "the upstream to accept the relay's dial", 30);
                 boolean heldBack = upstreamPump.get().awaitHeldBack();
                 int sentWhileHeld = upstreamPump.get().sent();
-                long read = client.readAtLeast((long) STREAM_FRAMES * STREAM_FRAME_BYTES);
+                long read = client.readAtLeast((long) STREAM_FRAMES * STREAM_FRAME_WIRE_BYTES);
 
                 // Assert
                 assertAll("a relay whose client stopped reading",
                         () -> assertTrue(heldBack, "the upstream was held back after " + sentWhileHeld + " frames"),
                         () -> assertEquals(STREAM_FRAMES, upstreamPump.get().sent(),
                                 "the upstream sent every frame once the client read again"),
-                        () -> assertTrue(read >= (long) STREAM_FRAMES * STREAM_FRAME_BYTES,
-                                "the client read every payload byte"));
+                        () -> assertEquals((long) STREAM_FRAMES * STREAM_FRAME_WIRE_BYTES, read,
+                                "the client read every frame whole, head and payload"));
             }
         }
     }
@@ -764,7 +769,7 @@ class WebSocketRelayContractTest {
             byte[] chunk = new byte[64 * 1024];
             long read = 0;
             while (read < bytes) {
-                int count = in.read(chunk);
+                int count = in.read(chunk, 0, (int) Math.min(chunk.length, bytes - read));
                 if (count < 0) {
                     break;
                 }

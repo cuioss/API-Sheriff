@@ -409,7 +409,8 @@ client behind a NAT or a load balancer, so stopping or slowing a source is left 
   route declares in `match.host`, or `*`. The line never carries the requested path or a header. A
   source trips once and is not reported again until it has stopped long enough for its count to drain.
   The count stops rising at twice the `threshold`, so that takes at most two `window_seconds` after the
-  source's last counted rejection, however many it caused: at the defaults, two minutes.
+  source's last counted rejection, however many it caused: at the defaults, two minutes. A source that
+  is blocked stays blocked for `block_seconds` as well.
 * `sheriff_source_trips_total{action}` on the management port counts the trips.
 * `sheriff_source_untracked_total` counts rejections -- and, under `block` or `delay`, refused
   requests -- from sources the gateway could not track because it already tracks the maximum of

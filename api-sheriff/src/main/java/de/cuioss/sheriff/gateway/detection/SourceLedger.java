@@ -123,11 +123,13 @@ public final class SourceLedger {
     public static final int HIGH_WATER_PERCENT = 75;
 
     /**
-     * The most a level can hold, in thresholds. A level stops rising there, so a source that stopped
-     * is {@code CLEAR} again at most this many windows after its last admission, however much it sent
-     * before; without the limit one short flood would keep a source tripped for as many windows as
-     * the flood held thresholds. Two, not one, so that a source that keeps sending at the threshold
-     * rate after its trip stays tripped instead of flapping around the threshold.
+     * The most a level can hold, in thresholds. A level stops rising there, so the level of a source
+     * that stopped is drained at most this many windows after its last admission, however much it
+     * sent before; without the limit one short flood would keep a level up for as many windows as the
+     * flood held thresholds. The limit bounds the level only: a source that is blocked stays blocked
+     * for the block duration, whatever its level. Two, not one, so that a source that sends faster
+     * than the threshold rate keeps a level above zero between its admissions and stays tripped; one
+     * that sends exactly at the threshold rate can drain to zero in between and trip again.
      */
     public static final int LEVEL_CAP_THRESHOLDS = 2;
 
