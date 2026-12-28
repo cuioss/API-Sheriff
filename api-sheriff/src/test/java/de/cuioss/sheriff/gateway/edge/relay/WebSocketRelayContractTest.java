@@ -241,15 +241,15 @@ class WebSocketRelayContractTest {
                 Awaits.until(() -> upstreamPump.get() != null, "the upstream to accept the relay's dial", 30);
                 boolean heldBack = upstreamPump.get().awaitHeldBack();
                 int sentWhileHeld = upstreamPump.get().sent();
-                long read = client.readAtLeast((long) STREAM_FRAMES * STREAM_FRAME_WIRE_BYTES);
+                int read = client.readStreamFrames(STREAM_FRAMES);
 
                 // Assert
                 assertAll("a relay whose client stopped reading",
                         () -> assertTrue(heldBack, "the upstream was held back after " + sentWhileHeld + " frames"),
                         () -> assertEquals(STREAM_FRAMES, upstreamPump.get().sent(),
                                 "the upstream sent every frame once the client read again"),
-                        () -> assertEquals((long) STREAM_FRAMES * STREAM_FRAME_WIRE_BYTES, read,
-                                "the client read every frame whole, head and payload"));
+                        () -> assertEquals(STREAM_FRAMES, read,
+                                "the client read every frame whole, once and in the order it was sent"));
             }
         }
     }
@@ -761,21 +761,28 @@ class WebSocketRelayContractTest {
             return new Flood(false, sent);
         }
 
-        /** Reads and discards until {@code bytes} have arrived; returns how many were read. */
-        long readAtLeast(long bytes) throws IOException {
+        /**
+         * Reads {@code frames} stream frames and checks each one: an unmasked final binary frame of
+         * {@link #STREAM_FRAME_BYTES} payload bytes whose first four bytes hold its position in the
+         * stream. Returns how many frames arrived whole and in order; it stops at the first frame that
+         * is not the expected one, and at the end of the stream.
+         */
+        int readStreamFrames(int frames) throws IOException {
             channel.configureBlocking(true);
             channel.socket().setSoTimeout(30_000);
             InputStream in = channel.socket().getInputStream();
-            byte[] chunk = new byte[64 * 1024];
-            long read = 0;
-            while (read < bytes) {
-                int count = in.read(chunk, 0, (int) Math.min(chunk.length, bytes - read));
-                if (count < 0) {
-                    break;
+            int expectedHead = 0x8200_0000 | 126 << 16 | STREAM_FRAME_BYTES;
+            for (int index = 0; index < frames; index++) {
+                byte[] frame = in.readNBytes(STREAM_FRAME_WIRE_BYTES);
+                if (frame.length < STREAM_FRAME_WIRE_BYTES) {
+                    return index;
                 }
-                read += count;
+                ByteBuffer wire = ByteBuffer.wrap(frame);
+                if (wire.getInt() != expectedHead || wire.getInt() != index) {
+                    return index;
+                }
             }
-            return read;
+            return frames;
         }
 
         @Override
