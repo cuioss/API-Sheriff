@@ -125,6 +125,18 @@ collision is reported once.
 defaults to `/bff/jwks`. The boot checks no prefix. Any canonical gateway path works, so an operator
 can still move a reserved path out of a namespace that needs to be proxied.
 
+=== Amendment 2026-12-27: the matrix-parameter refusal no longer rests on the canonical-path guard
+
+The first version of this record gave one reason for refusing a value with a matrix parameter: the
+canonical-path guard refused every request whose raw path carried a `;`, so a request for the
+configured URL was answered `400`. It also noted the limit of that claim: a request that encoded
+the `;` as `%3B` still matched, because the guard read the raw path and the registry the decoded
+one. With cui-http 3.4 the guard no longer judges a `;`; the path pipeline does, under the
+gateway-wide profile
+(link:0024-Inbound_filter_modes_minimal_is_a_partial_disable_retaining_the_body_cap_and_path_allowlist_and_is_refused_on_authenticated_and_BFF_routes.adoc[ADR-0024]).
+The decision is unchanged: the boot refuses the value. The table above states the reason as it
+holds now, under every profile.
+
 == Alternatives rejected
 
 *Canonicalise a non-canonical reserved path at boot instead of refusing it.* The gateway would register
