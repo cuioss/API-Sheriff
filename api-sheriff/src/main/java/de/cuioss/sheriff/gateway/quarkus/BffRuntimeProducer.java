@@ -756,8 +756,8 @@ public class BffRuntimeProducer {
         // then hands the result to the refresh policy, which is where the exchange's refresh token is
         // retained or dropped. See applyRefreshPolicy for why the drop happens at the exchange rather than
         // at storage time.
-        // The metadata is resolved before the engine call, so engineExchange translates the engine's
-        // own IllegalStateException and nothing of the gateway's.
+        // The metadata is resolved before the engine call and the refresh policy is applied after it,
+        // so engineExchange translates what the engine call throws and nothing of either.
         CallbackEndpoint.CodeExchange codeExchange = (context, params) -> {
             ProviderMetadata resolved = metadata.get();
             return applyRefreshPolicy(engineExchange(
@@ -1562,7 +1562,10 @@ public class BffRuntimeProducer {
      * {@link CallbackEndpoint.ExchangeFailedException} the callback answers {@code 400} for. The engine
      * reports a token response without an ID token, and provider metadata without a token endpoint,
      * as a plain {@code IllegalStateException}; translating it here, around the engine call alone,
-     * keeps an {@code IllegalStateException} of gateway code an unexpected failure.
+     * keeps an {@code IllegalStateException} of the gateway code around that call an unexpected
+     * failure. One a collaborator throws while the engine calls it — a token bridge, the sender
+     * constraint, the client authentication — passes through the engine and is translated as well:
+     * the callback fails closed with {@code 400} for it.
      *
      * @param exchange the engine call
      * @return the engine's result

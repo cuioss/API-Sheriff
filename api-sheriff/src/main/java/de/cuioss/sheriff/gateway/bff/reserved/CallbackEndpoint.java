@@ -446,8 +446,8 @@ public final class CallbackEndpoint {
             // The engine reports a token response without an ID token, and provider metadata without a
             // token endpoint, as a plain IllegalStateException, which the runtime's binding of the seam
             // hands over as an ExchangeFailedException. Both are a failed exchange like any other: the
-            // documented 400, never the 500 of an unexpected failure. An IllegalStateException of the
-            // gateway's own code is not caught here and stays an unexpected failure.
+            // documented 400, never the 500 of an unexpected failure. An IllegalStateException thrown
+            // outside the engine call is not caught here and stays an unexpected failure.
             LOGGER.debug(engineFailure, "OIDC callback code exchange / token validation failed");
             return refuse(pending.widening(), slot, BAD_REQUEST);
         }
@@ -857,7 +857,7 @@ public final class CallbackEndpoint {
      * token response without an ID token, and provider metadata without a token endpoint, that way
      * and not as its own exception type. The binding of {@link CodeExchange} translates exactly the
      * engine call, so the endpoint can answer the documented {@code 400} for it without also catching
-     * an {@link IllegalStateException} of gateway code, which stays an unexpected failure.
+     * an {@link IllegalStateException} thrown outside that call, which stays an unexpected failure.
      *
      * @author API Sheriff Team
      * @since 1.0
