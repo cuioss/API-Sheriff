@@ -366,7 +366,7 @@ public final class WebSocketRelayStage {
         // The client connection's own context, not the calling thread's: a virtual thread may carry no
         // context, or one the executor bound for its own purposes, and a hop onto either would run the
         // client upgrade's completion off the connection's event loop.
-        clientContext.runOnContext(v -> {
+        clientContext.runOnContext(_ -> {
             long dialStartedNanos = System.nanoTime();
             webSocketClient.connect(options)
                     .onSuccess(upstreamWs -> onUpstreamConnected(ctx, route, upstreamWs, lifetime,
@@ -827,14 +827,20 @@ public final class WebSocketRelayStage {
          * reading from it.
          * <p>
          * Pausing a leg is not enough for that peer. A paused Vert.x WebSocket delivers no frame, but it
-         * goes on reading its connection and answers every ping it reads, so the pongs grow without a
-         * bound. A leg whose channel takes no more bytes therefore stops reading that channel as well
+         * goes on reading its connection and answers every ping it reads, so the pongs pile up for
+         * a peer that reads none. A leg whose channel takes no more bytes therefore stops reading that channel as well
          * ({@link #stopReadingBackedUpChannels}), which leaves the flood in the peer's own send buffer.
          * The channel of a leg that is merely paused for the other's sake is still read, so that leg
          * still sees its peer close and its listener or dialer shut down.
          */
         private void applyBackpressure() {
             if (heldBack || closed || !eitherQueueFull()) {
+                return;
+            }
+            if (clientWs.isClosed() || upstreamWs.isClosed()) {
+                // A leg whose close frame was read is closed before its close handler has run, and
+                // Vert.x refuses a drain handler on it. The close handler ends the relay; nothing is
+                // held back for a leg that is gone.
                 return;
             }
             heldBack = true;

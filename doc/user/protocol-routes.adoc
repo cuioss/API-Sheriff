@@ -191,7 +191,8 @@ the gateway being a hop of its own:
   takes nothing, so memory stays bounded. This holds for a client that sends pings without reading
   the answers as well. The gateway does not see such a side leave while it is held back; the relay's
   idle timeout below ends the relay.
-* *Frames are at most 65,536 bytes in each direction.* A larger frame ends the relay.
+* *Frames are at most 65,536 bytes on the wire in each direction.* A larger frame ends the relay. A
+  frame the client compressed can be larger once inflated.
 
 === Tuning `websocket.idle_timeout_seconds`
 

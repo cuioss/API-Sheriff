@@ -21,8 +21,8 @@ image::../resources/diagrams/downstream-client-planes.svg[Upstream client split 
   *distinct upstream target* (scheme + host + port + forced HTTP/2, with shared egress TLS trust
   options). Every client not forced to HTTP/2 closes its connections abortively (`SO_LINGER 0`), so
   an aborted or evicted connection ends in a TCP `RST` and holds no local port in `TIME_WAIT`. The
-  forced-HTTP/2 (gRPC) client leaves its shared connection open and resets only the offending
-  stream. WebSocket routes use the edge-wide WebSocket client without connection pooling.
+  forced-HTTP/2 (gRPC) client leaves its connections open and resets only the offending
+  stream. WebSocket routes use the edge-wide WebSocket client, which opens one connection per relay.
   ** *Pool size.* A pool holds as many HTTP/1.x connections as `edge_hardening.admission_cap`, and its
      wait queue as many requests, so admission and not the pool bounds the exchanges in flight. A
      forced-HTTP/2 client opens at most 100 streams on one connection and as many connections as carry
@@ -35,9 +35,11 @@ image::../resources/diagrams/downstream-client-planes.svg[Upstream client split 
      its connection back to the pool, and releasing it closes nothing: the connection may already
      serve another caller.
   ** *A client that does not read.* The relay of a response waits for the client to take what was
-     written. A client that takes no byte for 30 s while the gateway has bytes for it is cut off:
+     written. A client whose write queue does not drain for 30 s while the gateway has bytes for it is cut off:
      on HTTP/1.x its connection is closed at once, on HTTP/2 its stream is reset, and the upstream
-     exchange is released. A slow client that keeps reading is served. An idle gRPC call that is ended
+     exchange is released. The bound is on the rate as well: a client that reads, but takes less than the queue's drain
+     distance (32 KiB on HTTP/1.x by default) in those 30 s, is cut off like one that reads nothing.
+     The bound is fixed and has no configuration key. An idle gRPC call that is ended
      with `DEADLINE_EXCEEDED` gets its trailers only if the client takes them; otherwise its stream is
      reset. One case remains: an HTTP/2 client whose TCP connection takes nothing holds the reset
      unsent too, and that connection stays until the listener's idle timeout closes it.

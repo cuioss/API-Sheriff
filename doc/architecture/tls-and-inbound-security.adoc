@@ -121,7 +121,9 @@ On HTTP/1.x a framing rejection carries `Connection: close` and closes the conne
 discarding any pipelined request behind it. The gate is first so that a request with a second
 defect -- a path the basic checks refuse, for example -- is still the gate's to refuse, and its
 connection is retired. A request whose method the gateway does not know is answered `405` before the
-gate, and its HTTP/1.x connection is retired with that answer too. On HTTP/2 it ends the offending stream alone, resetting
+gate, and its HTTP/1.x connection is retired with that answer too. So is the connection of every
+other request answered before the gate judged it: the `429` of a blocked source and the `503` of a
+refused admission. On HTTP/2 it ends the offending stream alone, resetting
 an open request body with `NO_ERROR` once written (<<_http2_post_response_reset>>).
 
 *One operator-relaxable leg.* The gateway-wide `security_defaults.allow_get_with_content_length_body`

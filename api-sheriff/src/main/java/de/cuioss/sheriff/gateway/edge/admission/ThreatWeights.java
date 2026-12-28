@@ -62,10 +62,9 @@ import org.jspecify.annotations.Nullable;
  * <p>
  * <strong>Never handed to the feed.</strong> Only a rejection
  * {@link de.cuioss.sheriff.gateway.edge.error.ErrorResponseWriter#handleGatewayRejection} answers reaches
- * these weights. Three answered rejections are answered without it and are never scored: the
- * reserved-path rejections ({@code ReservedPathHandler}, {@code ReservedBodyReader}), the late refusal of
- * a streaming body ({@code TerminalDispatch.lateBodyRefusal}) and the {@code 405} of a request method
- * the gateway cannot parse.
+ * these weights. Two kinds of answered rejection are answered without it and are never scored: the
+ * reserved-path rejections ({@code ReservedPathHandler}, {@code ReservedBodyReader}) and the late
+ * refusal of a streaming body ({@code TerminalDispatch.lateBodyRefusal}).
  * <p>
  * <strong>A filter verdict is scored on a static resource too.</strong> The static-resource exclusion
  * covers what a page's own asset reference or a browser-ambient fetch can draw: a miss, a refused

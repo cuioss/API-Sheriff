@@ -698,8 +698,12 @@ enforces it and the test that pins it:
 |===
 
 The gate runs once, as the first check of stage 1, before the basic checks, the canonical-path
-guard and route selection. Only a framing rejection retires an HTTP/1.x connection. A well-framed
-request that another stage refuses keeps its connection, and the request queued behind it is
+guard and route selection. An answer written before the gate judged the request retires its
+HTTP/1.x connection as a framing rejection does: the `429` of a blocked source, the `503` of a
+refused admission, the `405` of an unknown method and a failure of stage 0
+(`GatewayEdgeFramingCorpusTest.refusedAdmissionRetiresTheConnection`,
+`GatewayEdgeSourceDetectionTest.declaredBlockAnswers429BeforeAdmission`). A well-framed
+request that a later stage refuses keeps its connection, and the request queued behind it is
 processed: its framing was judged, so both sides agree where it ends. No later stage changes the inbound
 header set, so there is no mutated set to validate again: request headers are immutable, and
 the headers sent upstream are a separate map that never carries the client's `Content-Length`
@@ -1441,10 +1445,11 @@ A relay is as exposed as its slowest side. Each case below is bounded in the edg
 |===
 | Case | Bound | Pinned by
 
-| A client that takes no byte of a relayed response
-| After 30 s without progress while bytes wait for it, the gateway closes its HTTP/1.x connection at
-  once -- without waiting for a flush the client would never take -- or resets its HTTP/2 stream, and
-  releases the upstream exchange. A slow client that keeps reading is served
+| A client that does not drain a relayed response
+| After 30 s in which its write queue did not drain while bytes wait for it, the gateway closes its
+  HTTP/1.x connection at once -- without waiting for a flush the client would never take -- or resets
+  its HTTP/2 stream, and releases the upstream exchange. A client that reads fast enough to drain the
+  queue within the bound is served
 | `ResponseStageStalledClientTest` (`clientThatReadsNothingIsCutOff`, `clientThatReadsSlowlyIsServed`),
   `TerminalDispatchStalledClientTest`
 
@@ -1456,7 +1461,7 @@ A relay is as exposed as its slowest side. Each case below is bounded in the edg
 | A WebSocket side that does not read, a client that floods pings without reading the answers included
 | The gateway relays no further frame in either direction and stops reading from the side that takes
   nothing until it takes frames again; what waits for that side is bounded by the write buffer of its
-  channel. The relay's idle timeout ends it
+  channel. The relay's idle timeout ends the relay and returns its permits
 | `WebSocketRelayContractTest` (`pingFloodFromANonReadingClientIsHeldBack`,
   `nonReadingClientHoldsTheUpstreamBack`, `nonReadingUpstreamHoldsTheClientBack`, with
   `pingsFromAReadingClientAllPass` as the control)
@@ -1487,7 +1492,24 @@ A relay is as exposed as its slowest side. Each case below is bounded in the edg
 
 *Residual.* An HTTP/2 client whose TCP connection takes nothing holds the reset of its stream unsent
 as well. Its stream is ended in the gateway and the upstream exchange is released, but the connection
-itself stays until the listener's idle timeout closes it.
+itself stays until the listener's idle timeout closes it. The same holds for the connection of a
+WebSocket peer that reads nothing: the relay ends at its idle timeout and its permits come back, while
+the close frame written to that peer waits for a flush, so its connection stays until the peer takes
+it or the listener's idle timeout closes it.
+
+The read-stall bound is a fixed 30 s and is not metered: the cut-off is written to the debug log only.
+A client that drains its queue once in every 30 s is served for as long as it keeps that up, and
+each stalled response holds its admission permit for up to 30 s, so a caller that opens stalled
+responses faster than a thirtieth of `edge_hardening.admission_cap` per second can hold the whole
+admission. A gRPC call whose client reads nothing but keeps sending request frames is bounded by the
+stream idle timeout only while it is idle: its request frames count as activity.
+
+An upstream's HTTP/1.x pool holds up to `edge_hardening.admission_cap` connections, so one route or
+one caller can open that many connections to one upstream; the circuit breaker and the admission cap
+are the only bounds on it. A WebSocket dial whose client left is not cancelled: it holds a dialer
+connection until the upstream answers or the 10 s handshake bound ends it, outside both permit pools.
+The `Sec-WebSocket-Protocol` offer of the client reaches the upstream whatever the route's forward
+policy says of that header.
 
 [#gw-07-jwks-refresh]
 *A token naming an unknown key id drives at most one JWKS refresh per issuer per window.* The key id

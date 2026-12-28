@@ -531,8 +531,8 @@ link:../adr/0078-Per-source_threat_classification_raises_one_ECS_alert_per_episo
 * a static resource (asset route or browser-ambient fetch) -- except `SECURITY_FILTER_VIOLATION` and
   `PARAMETER_LIMIT_EXCEEDED`, which are scored on every path.
 
-Never reach the score at all: rejections of a reserved path, the refusal of a streaming body after
-dispatch began, and the `405` of an unparseable request method.
+Never reach the score at all: rejections of a reserved path and the refusal of a streaming body after
+dispatch began.
 
 *Boot refusals* (each names the key; an unknown key such as `action` or `rate_limiting` is refused by
 the schema):

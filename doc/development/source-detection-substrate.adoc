@@ -72,8 +72,10 @@ consumer, so both consumers key a request's events on the same source. The chose
   mark it can spread across that many keys, and from the mark on a new key is aggregated to its `/48`
   (<<_aggregation>>). An IPv4-mapped IPv6 address is an IPv4 address and is kept whole. An
   IPv4-embedded address of a NAT64 prefix (RFC 6052, `64:ff9b::/96` or a network-specific prefix) is
-  not: it is an IPv6 address like any other, and since a `/96` lies inside one `/64`, every IPv4
-  client behind one NAT64 gateway shares one key;
+  not: it is an IPv6 address like any other. Under the well-known prefix, or any `/96` or `/64`
+  prefix, the IPv4 bits lie below the `/64`, so every IPv4 client behind one such NAT64 gateway
+  shares one key. Behind the SNI front of `tls.passthrough_sni`, the TCP peer of every TLS-terminated
+  request is the loopback relay, so all those clients share one key as well;
 
 * an absent, blank or unparseable address folds to the one fixed source `unknown`. The text is parsed
   as an address literal only, so a host name is never resolved.

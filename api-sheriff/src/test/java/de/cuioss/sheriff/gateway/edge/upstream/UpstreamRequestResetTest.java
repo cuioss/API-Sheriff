@@ -85,7 +85,7 @@ class UpstreamRequestResetTest {
             case NEXT -> nextRequest.complete(request);
             default -> {
                 // Answers at once and never reads the body the client is still sending.
-                request.connection().closeHandler(closed -> earlyConnectionClosed.complete(null));
+                request.connection().closeHandler(_ -> earlyConnectionClosed.complete(null));
                 request.response().end("early");
             }
         }

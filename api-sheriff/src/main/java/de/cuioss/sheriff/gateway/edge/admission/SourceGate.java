@@ -33,6 +33,7 @@ import de.cuioss.sheriff.gateway.detection.SourceKey;
 import de.cuioss.sheriff.gateway.detection.SourceLedger;
 import de.cuioss.sheriff.gateway.detection.SourceState;
 import de.cuioss.sheriff.gateway.detection.SourceTrip;
+import de.cuioss.sheriff.gateway.edge.end.ConnectionRetirement;
 import de.cuioss.sheriff.gateway.edge.end.ResponseDelay;
 import de.cuioss.sheriff.gateway.edge.end.ResponseEnds;
 import de.cuioss.sheriff.gateway.edge.error.ErrorResponseWriter;
@@ -289,6 +290,9 @@ public final class SourceGate implements ErrorResponseWriter.ReconFeed {
         response.setStatusCode(EventType.SOURCE_BLOCKED.httpStatus());
         response.putHeader(ErrorResponseWriter.RETRY_AFTER_HEADER, Long.toString(retryAfterSeconds));
         response.putHeader(CONTENT_TYPE_HEADER, PROBLEM_JSON);
+        // Answered before the framing gate judged the request: an HTTP/1.x connection ends with the
+        // answer, so that nothing queued behind an unjudged request is processed.
+        ConnectionRetirement.retireUnjudgedConnection(ctx);
         ResponseEnds.endResponse(ctx, () -> response.end(blockedProblemBody));
     }
 

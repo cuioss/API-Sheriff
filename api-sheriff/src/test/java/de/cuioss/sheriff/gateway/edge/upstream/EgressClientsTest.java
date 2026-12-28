@@ -273,7 +273,7 @@ class EgressClientsTest {
             // Arrange
             AtomicInteger accepted = new AtomicInteger();
             HttpServer upstream = Awaits.connect(vertx.createHttpServer()
-                    .webSocketHandler(ws -> accepted.incrementAndGet()).listen(0, LoopbackHost.ADDRESS),
+                    .webSocketHandler(_ -> accepted.incrementAndGet()).listen(0, LoopbackHost.ADDRESS),
                     "the upstream to listen");
             WebSocketClient dialer = egress.webSocketClient();
             WebSocketConnectOptions dial = new WebSocketConnectOptions().setHost(LoopbackHost.ADDRESS)
@@ -305,7 +305,9 @@ class EgressClientsTest {
         void http1UpstreamServesTheAdmissionCapAtOnce() throws Exception {
             // Arrange — an upstream that answers nobody until it has seen every request
             List<HttpServerRequest> held = new CopyOnWriteArrayList<>();
+            AtomicInteger connections = new AtomicInteger();
             HttpServer upstream = Awaits.connect(vertx.createHttpServer().requestHandler(held::add)
+                    .connectionHandler(_ -> connections.incrementAndGet())
                     .listen(0, LoopbackHost.ADDRESS), "the upstream to listen");
             HttpClient client = egress.clientFor(
                     new UpstreamTarget("http", LoopbackHost.ADDRESS, upstream.actualPort(), false));
@@ -319,10 +321,24 @@ class EgressClientsTest {
 
             // Assert — every request is on the wire at once: none waits for another's connection
             Awaits.until(() -> held.size() == ADMISSION_CAP, "every admitted request to reach the upstream at once", 30);
-            held.forEach(request -> request.response().end());
+            // The control: one request more than the gateway admits waits for a connection to come back
+            // and opens none of its own.
+            Future<HttpClientResponse> beyond = client.request(HttpMethod.GET, upstream.actualPort(),
+                    LoopbackHost.ADDRESS, "/beyond").compose(HttpClientRequest::send);
+            held.getFirst().response().end();
+            Awaits.until(() -> held.size() == ADMISSION_CAP + 1, "the request beyond the cap to follow on a returned connection", 30);
+            held.forEach(request -> {
+                if (!request.response().ended()) {
+                    request.response().end();
+                }
+            });
             for (Future<HttpClientResponse> answer : answers) {
                 assertEquals(200, Awaits.connect(answer, "an answer").statusCode());
             }
+            assertAll("the request beyond the cap",
+                    () -> assertEquals(200, Awaits.connect(beyond, "its answer").statusCode()),
+                    () -> assertEquals(ADMISSION_CAP, connections.get(),
+                            "it waited for a pooled connection: the pool never grew past the cap"));
         }
 
         @Test

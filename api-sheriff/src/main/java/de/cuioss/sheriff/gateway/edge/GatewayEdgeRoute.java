@@ -165,10 +165,11 @@ import org.jspecify.annotations.Nullable;
  *   <li>stage 0 — global response security headers + global CORS (short-circuits a preflight here,
  *       before route selection and authentication);</li>
  *   <li>stage 1 — the framing gate, then the baseline security filter (records the single canonical
- *       path) and the canonical-path guard. The gate is first, so that no other check answers a
- *       request whose framing was not judged: only the gate retires the HTTP/1.x connection of a
- *       request it refuses. A method the gateway does not know is refused ahead of all three, and
- *       its HTTP/1.x connection is retired with that answer;</li>
+ *       path) and the canonical-path guard. The gate is first, so that no check of the pipeline
+ *       answers a request whose framing was not judged. Every answer written ahead of the gate
+ *       retires its HTTP/1.x connection as the gate's own rejection does: the {@code 429} of a
+ *       blocked source, the {@code 503} of a refused admission, the {@code 405} of a method the
+ *       gateway does not know, and a failure of stage 0;</li>
  *   <li>the gateway's own reserved paths ({@link ReservedPathHandler}), ahead of the route table and
  *       after the passthrough host guard: first the OIDC reserved paths (exact; on the OIDC host,
  *       except for the two kinds the identity provider dials server-to-server — back-channel logout
@@ -611,10 +612,15 @@ public class GatewayEdgeRoute {
         if (sourceKeys != null) {
             sourceKeys.resolveAndStash(ctx);
         }
+        // The three answers written here and in dispatchProcessing come before the framing gate judged
+        // the request, so each ends its HTTP/1.x connection: what is queued behind a request whose
+        // framing nobody judged is not processed.
         if (sourceGate != null && sourceGate.answersBlocked(ctx)) {
+            connectionRetirement.recordRetirement(ctx);
             return;
         }
         if (!edgeAdmission.tryAdmit()) {
+            connectionRetirement.retireUnjudged(ctx);
             ResponseEnds.reject(ctx, SERVICE_UNAVAILABLE);
             return;
         }
@@ -691,12 +697,17 @@ public class GatewayEdgeRoute {
             // rather than inline, so no pipeline exception can surface here.
             LOGGER.debug(rejected, "Virtual-thread dispatch rejected: %s", rejected.getMessage());
             edgeAdmission.releaseAdmission(admissionReleased);
+            connectionRetirement.retireUnjudged(ctx);
             ResponseEnds.reject(ctx, SERVICE_UNAVAILABLE);
         }
     }
 
     private void process(RoutingContext ctx) {
         PipelineRequest request = null;
+        // Whether the framing gate passed this request. A rejection or a failure raised before it did
+        // is answered behind a request nobody framed, and retires the HTTP/1.x connection as the
+        // gate's own rejection does.
+        boolean framingJudged = false;
         // The trailing RuntimeException catch below is a deliberate last-resort safety net for one
         // request, NOT an oversight: the pipeline runs a dozen independent stages, so the
         // unexpected-failure type is genuinely unknowable and no narrower catch is correct. Letting a
@@ -735,6 +746,7 @@ public class GatewayEdgeRoute {
             // answered ahead of it would leave the connection open behind a request whose framing
             // nobody judged, and what is queued behind such a request would be processed.
             connectionRetirement.rejectFramingAndRetire(ctx, request);
+            framingJudged = true;
             basicChecksStage.process(request);
             canonicalPathGuard.process(request);
             if (request.shortCircuitStatus().isPresent()) {
@@ -834,9 +846,17 @@ public class GatewayEdgeRoute {
             };
             dispatch.run();
         } catch (GatewayException rejected) {
+            markUnjudged(ctx, framingJudged);
             errorResponseWriter.handleGatewayRejection(ctx, request, rejected);
         } catch (RuntimeException unexpected) {
+            markUnjudged(ctx, framingJudged);
             errorResponseWriter.renderUnexpected(ctx, request, unexpected);
+        }
+    }
+
+    private void markUnjudged(RoutingContext ctx, boolean framingJudged) {
+        if (!framingJudged) {
+            connectionRetirement.markFramingRejection(ctx);
         }
     }
 

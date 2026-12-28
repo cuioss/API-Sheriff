@@ -486,9 +486,9 @@ client behind a NAT or a load balancer, so stopping or slowing a source is left 
   no `Forwarded` header, so `forwarded.trusted_proxies` does not separate them.
 . If many of your clients share an address -- a corporate NAT, a mobile carrier, a shared egress
   proxy -- they are one source whatever the gateway is told. Keep `observe`, or raise `threshold` well
-  above what those clients cause together. A NAT64 gateway is such an address for IPv6: it maps every
-  IPv4 client into one `/96`, which lies inside one `/64`, so all IPv4 clients behind it are one
-  source.
+  above what those clients cause together. A NAT64 gateway is such an address for IPv6: with the well-known prefix,
+  or any `/96` or `/64` prefix, it maps every IPv4 client into one `/64`, so all IPv4 clients behind
+  it are one source.
 . Check the trips you already have: a WARN `ApiSheriff-141` naming the address of your balancer, or
   of a known partner, means that address is shared.
 

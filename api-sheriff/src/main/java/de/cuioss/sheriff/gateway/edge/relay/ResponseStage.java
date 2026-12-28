@@ -113,9 +113,11 @@ public final class ResponseStage {
     private static final String STREAM_IDLE_MESSAGE = "stream-idle-timeout";
 
     /**
-     * How long a client may take no byte of a relayed HTTP response before the relay ends the exchange:
-     * {@value} ms. The time runs while the client's write queue is full and stops whenever the queue
-     * drains, so a client that reads slowly, but reads, is never ended by it.
+     * How long a client may leave a relayed HTTP response undrained before the relay ends the exchange:
+     * {@value} ms. The time runs from the moment the client's write queue is full until the queue has
+     * drained to its low-water mark, so it bounds the rate of a client as well: one that reads, but
+     * takes less than the distance between the two marks within the bound, is ended like one that
+     * reads nothing.
      */
     public static final long CLIENT_READ_STALL_MILLIS = 30_000L;
 
@@ -248,7 +250,7 @@ public final class ResponseStage {
      * destination on a failure by default, so the caller's failure path ends it through the same end
      * rule instead.
      * <p>
-     * <strong>A client that takes no byte for the read-stall bound is cut off.</strong> A relay whose
+     * <strong>A client whose write queue does not drain within the read-stall bound is cut off.</strong> A relay whose
      * client does not read stands still with its admission permit and its upstream connection, and the
      * idle timeout of the client's connection does not end it: any frame the client sends restarts that.
      * So the time the client's write queue stays full is bounded ({@link ClientReadStall}); at the bound
@@ -262,7 +264,7 @@ public final class ResponseStage {
         Pipe<Buffer> pipe = upstream.pipe().endOnComplete(false);
         ClientReadStall stall = new ClientReadStall(client, clientReadStallMillis, () -> {
             // Failed first: closing the pipe fails it as well, and the relay is to report the stall.
-            relayed.tryFail(new ClientReadStalled("the client took no byte of the relayed response for "
+            relayed.tryFail(new ClientReadStalled("the client did not drain the relayed response for "
                     + clientReadStallMillis + " ms"));
             pipe.close();
         });
@@ -677,11 +679,13 @@ public final class ResponseStage {
      * The client response as the relay's pipe writes to it, with the time its write queue stays full
      * bounded. The pipe asks {@link #writeQueueFull()} after every chunk and registers a drain handler
      * when the answer is yes; the bound starts at that answer and is lifted by the drain. A queue that
-     * is still full when the bound ends has not drained once in that time: the client took nothing.
+     * has not drained when the bound ends took less than the distance between its two marks in that
+     * time: the client reads nothing, or too little to count.
      * <p>
-     * The timer is set on the Vert.x context the relay runs on, which is the client connection's event
-     * loop, so nothing here is shared between threads. A relay started off any context — a unit test
-     * that drives the stage directly — arms no timer.
+     * The pipe asks on the context the upstream response is read on and the drain is reported on the
+     * client connection's, which need not be the same event loop, so the timer state is guarded by this
+     * object's monitor. A relay started off any context — a unit test that drives the stage directly —
+     * arms no timer.
      */
     private static final class ClientReadStall implements WriteStream<Buffer> {
 
@@ -703,24 +707,32 @@ public final class ResponseStage {
         }
 
         /** Lifts the bound for good: the relay has settled. */
-        void stop() {
+        synchronized void stop() {
             stopped = true;
             disarm();
         }
 
-        private void arm() {
+        private synchronized void arm() {
             if (vertx != null && !stopped && timer == NO_TIMER) {
                 timer = vertx.setTimer(stallMillis, _ -> {
-                    timer = NO_TIMER;
-                    if (!stopped) {
-                        stopped = true;
+                    if (expired()) {
                         onStall.run();
                     }
                 });
             }
         }
 
-        private void disarm() {
+        /** Whether the timer that just fired is the one that ends the relay; it ends it at most once. */
+        private synchronized boolean expired() {
+            timer = NO_TIMER;
+            if (stopped) {
+                return false;
+            }
+            stopped = true;
+            return true;
+        }
+
+        private synchronized void disarm() {
             if (vertx != null && timer != NO_TIMER) {
                 vertx.cancelTimer(timer);
                 timer = NO_TIMER;

@@ -215,8 +215,9 @@ public final class EgressClients {
      * <strong>Pool size.</strong> An HTTP/1.1 connection carries one exchange at a time, so an upstream gets
      * as many of them as the gateway admits requests; an HTTP/2 connection carries
      * {@link #HTTP2_STREAMS_PER_CONNECTION} streams, so an upstream gets as many of them as carry the
-     * admission cap in streams, rounded up. A request the gateway admitted therefore never waits for
-     * another admitted request to give a connection back, and requests the gateway did not admit open none.
+     * admission cap in streams, rounded up. A request the gateway admitted therefore does not wait for
+     * another admitted request to give a connection back — unless an HTTP/2 upstream allows fewer
+     * streams on a connection than that bound — and requests the gateway did not admit open none.
      * <p>
      * <strong>Wait queue.</strong> Admission bounds the requests in flight gateway-wide, so the admission cap
      * is as many attempts as can be admitted to wait for one upstream's connections at once, even when every

@@ -42,8 +42,10 @@ import org.jspecify.annotations.Nullable;
  *       hexadecimal without leading zeros — one end site is routinely given a whole {@code /64}, so
  *       keying on the full address would let one host rotate through unbounded keys. An IPv4-mapped
  *       IPv6 address is an IPv4 address and is kept whole. An IPv4-embedded address of a NAT64 prefix
- *       (RFC 6052) is an IPv6 address like any other: its {@code /96} lies inside one {@code /64}, so
- *       every IPv4 client behind one NAT64 gateway shares one source;</li>
+ *       (RFC 6052) is an IPv6 address like any other. Under the well-known prefix, and under any
+ *       {@code /96} or {@code /64} prefix, the IPv4 bits lie below the {@code /64}, so every IPv4
+ *       client behind one such NAT64 gateway shares one source; a shorter prefix ({@code /32} to
+ *       {@code /56}) carries IPv4 bits above it and spreads its clients over several;</li>
  *   <li>an absent, blank or unparseable address folds to the one fixed
  *       {@link SourceKey#UNKNOWN_SOURCE}.</li>
  * </ul>

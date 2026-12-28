@@ -166,7 +166,7 @@ fixed positions (link:../adr/0007-anchor-scoped-policy.adoc#_security_headers_af
 
 *Precedence against origin headers.* Each header resolves a mode from `header_modes`: `set` (default)
 overwrites any upstream value, `default` applies only when the upstream response lacks that name.
-Gateway-authored responses and WebSocket upgrades apply both maps.
+Gateway-authored responses apply both maps. A successful WebSocket upgrade (`101`) carries neither.
 
 *`Location` rewrite in the relay.* On a proxy route with `upstream.rewrite_location: true`, the HTTP
 relay rewrites an upstream `Location` whose path-absolute value (or absolute URI matching the

@@ -83,7 +83,7 @@ class TerminalDispatchStalledClientTest {
         upstream = Awaits.connect(vertx.createHttpServer().requestHandler(request -> {
             // The answer is handed to the transport whole, so the response counts as ended at once: what
             // shows the release is the connection the gateway closes under it.
-            request.connection().closeHandler(closed -> upstreamExchangeClosed.tryComplete());
+            request.connection().closeHandler(_ -> upstreamExchangeClosed.tryComplete());
             request.response().end(answer);
         }).listen(0, LoopbackHost.ADDRESS), "the upstream to listen");
         int upstreamPort = upstream.actualPort();
@@ -91,7 +91,7 @@ class TerminalDispatchStalledClientTest {
         Router router = Router.router(vertx);
         router.route().handler(ctx -> {
             // Where the edge returns the admission permit.
-            ctx.addEndHandler(ended -> requestEnded.tryComplete());
+            ctx.addEndHandler(_ -> requestEnded.tryComplete());
             upstreamClient.request(HttpMethod.POST, upstreamPort, LoopbackHost.ADDRESS, "/")
                     .compose(HttpClientRequest::send)
                     .onSuccess(answered -> TerminalDispatch.relayOnEventLoop(ctx, List.of(), answered,

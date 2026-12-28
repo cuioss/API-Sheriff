@@ -39,6 +39,7 @@ import de.cuioss.sheriff.gateway.config.model.HttpMethod;
 import de.cuioss.sheriff.gateway.config.model.ResolvedUpstream;
 import de.cuioss.sheriff.gateway.config.model.SecurityDefaultsConfig;
 import de.cuioss.sheriff.gateway.edge.error.RejectionReporter;
+import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.quarkus.SheriffMetrics;
 import de.cuioss.sheriff.gateway.testsupport.Awaits;
 import de.cuioss.sheriff.gateway.testsupport.ClosingTokenValidators;
@@ -51,6 +52,7 @@ import de.cuioss.test.juli.TestLogLevel;
 import de.cuioss.test.juli.junit5.EnableTestLogger;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.vertx.core.Future;
+import io.quarkus.runtime.ShutdownEvent;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.Http2Settings;
@@ -776,7 +778,39 @@ class GatewayEdgeFramingCorpusTest {
                 () -> assertEquals(List.of(405), exchange.statuses(), exchange.raw()),
                 () -> assertTrue(exchange.raw().toLowerCase(Locale.ROOT).contains(CONNECTION_CLOSE),
                         () -> "the 405 must announce the connection's retirement: " + exchange.raw()),
+                () -> assertEquals(1.0, meterRegistry.get(SheriffMetrics.ERRORS_TOTAL)
+                                .tag("event", EventType.METHOD_NOT_ALLOWED.name()).counter().count(),
+                        "the refusal is metered as an error, as every other rejection is"),
                 () -> assertUpstreamSawOnlyTheDrain(exchange));
+    }
+
+    @Test
+    @DisplayName("a request refused admission is answered 503 and its connection retired: nothing pipelined behind it is processed")
+    void refusedAdmissionRetiresTheConnection() throws Exception {
+        // Arrange — an edge that drains, so it admits nothing, and a request with a second one behind it
+        GatewayEdgeRoute draining = EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor)
+                .routes(ConfigFixtures.route("echo", "/echo")
+                        .upstream(new ResolvedUpstream("http", LoopbackHost.ADDRESS, upstreamServer.actualPort(), ""))
+                        .build())
+                .gatewayConfig(ConfigFixtures.gateway().build()).metrics(new SheriffMetrics(new SimpleMeterRegistry()))
+                .build();
+        HttpServer drainingServer = EdgeFixtures.serve(vertx, draining);
+        frontServers.add(drainingServer);
+        draining.onShutdown(new ShutdownEvent());
+        String raw = "GET /echo/refused HTTP/1.1" + CRLF + host() + CRLF + smuggled();
+
+        // Act
+        String received = Awaits.connect(sendUntilClosed(drainingServer.actualPort(), raw),
+                "the draining edge to close the connection");
+        drain();
+
+        // Assert
+        assertAll("a request answered before the framing gate judged it",
+                () -> assertEquals(List.of(503), statusesOf(received), received),
+                () -> assertTrue(received.toLowerCase(Locale.ROOT).contains(CONNECTION_CLOSE),
+                        () -> "the 503 must announce the connection's retirement: " + received),
+                () -> assertFalse(upstreamStarted.stream().anyMatch(seen -> seen.contains(SMUGGLED)),
+                        () -> "the request behind it reached the upstream: " + upstreamStarted));
     }
 
     @Test
@@ -1309,8 +1343,13 @@ class GatewayEdgeFramingCorpusTest {
 
     /** Writes a verbatim byte sequence and completes with everything received once the connection closes. */
     private CompletableFuture<String> sendUntilClosed(String rawRequest) {
+        return sendUntilClosed(frontPort, rawRequest);
+    }
+
+    /** As {@link #sendUntilClosed(String)}, to the edge listening on {@code port}. */
+    private CompletableFuture<String> sendUntilClosed(int port, String rawRequest) {
         CompletableFuture<String> closed = new CompletableFuture<>();
-        netClient.connect(frontPort, LoopbackHost.ADDRESS)
+        netClient.connect(port, LoopbackHost.ADDRESS)
                 .onFailure(closed::completeExceptionally)
                 .onSuccess(socket -> {
                     receivedUntilClosed(socket).thenAccept(closed::complete);

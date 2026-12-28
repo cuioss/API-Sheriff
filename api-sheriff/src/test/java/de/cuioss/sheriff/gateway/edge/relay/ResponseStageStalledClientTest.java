@@ -154,16 +154,15 @@ class ResponseStageStalledClientTest {
         long started = System.nanoTime();
         try (SocketChannel client = request("/", 0)) {
             client.configureBlocking(false);
-            while (!relayed.future().isComplete() || read < LARGE_ANSWER_BYTES) {
+            boolean open = true;
+            while (open && (!relayed.future().isComplete() || read < LARGE_ANSWER_BYTES)
+                    && System.nanoTime() - started <= TimeUnit.SECONDS.toNanos(60)) {
                 sink.clear();
                 int count = client.read(sink);
-                if (count < 0) {
-                    break;
-                }
-                read += count;
-                TimeUnit.MILLISECONDS.sleep(10);
-                if (System.nanoTime() - started > TimeUnit.SECONDS.toNanos(60)) {
-                    break;
+                open = count >= 0;
+                if (open) {
+                    read += count;
+                    TimeUnit.MILLISECONDS.sleep(10);
                 }
             }
         }

@@ -35,7 +35,9 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -150,7 +152,7 @@ class WebSocketRelayContractTest {
         @DisplayName("a client that floods pings and reads nothing is held back")
         void pingFloodFromANonReadingClientIsHeldBack() throws Exception {
             // Arrange
-            int relayPort = relayOver(echoUpstream(frame -> {
+            int relayPort = relayOver(echoUpstream(_ -> {
             }));
 
             // Act
@@ -176,7 +178,7 @@ class WebSocketRelayContractTest {
             }));
             WebSocket socket = Awaits.connect(wsClient.connect(relayOptions(relayPort)), "the upgrade");
             AtomicInteger pongs = new AtomicInteger();
-            socket.pongHandler(pong -> pongs.incrementAndGet());
+            socket.pongHandler(_ -> pongs.incrementAndGet());
             int pings = 500;
 
             // Act
@@ -273,11 +275,11 @@ class WebSocketRelayContractTest {
             assertAll("the fragments the upstream received",
                     () -> assertEquals(WebSocketFrameType.TEXT, atUpstream.getFirst().type()),
                     () -> assertFalse(atUpstream.getFirst().isFinal(), "the first fragment is not final"),
-                    () -> assertArrayEquals(new byte[]{(byte) 0xC3}, atUpstream.getFirst().payload(),
+                    () -> assertArrayEquals(new byte[]{(byte) 0xC3}, atUpstream.getFirst().payload().getBytes(),
                             "the first fragment keeps the lead byte of the character"),
                     () -> assertEquals(WebSocketFrameType.CONTINUATION, atUpstream.get(1).type()),
                     () -> assertTrue(atUpstream.get(1).isFinal(), "the continuation is final"),
-                    () -> assertArrayEquals(new byte[]{(byte) 0xA9}, atUpstream.get(1).payload()));
+                    () -> assertArrayEquals(new byte[]{(byte) 0xA9}, atUpstream.get(1).payload().getBytes()));
         }
 
         @Test
@@ -285,7 +287,7 @@ class WebSocketRelayContractTest {
         void unfragmentedTextIsRelayedUnchanged() throws Exception {
             // Arrange
             String text = "grüße-" + Generators.letterStrings(4, 24).next();
-            int relayPort = relayOver(echoUpstream(frame -> {
+            int relayPort = relayOver(echoUpstream(_ -> {
             }));
             WebSocket socket = Awaits.connect(wsClient.connect(relayOptions(relayPort)), "the upgrade");
             CompletableFuture<String> echoed = new CompletableFuture<>();
@@ -325,7 +327,7 @@ class WebSocketRelayContractTest {
         @DisplayName("a frame one byte above the largest relayed size ends the relay")
         void frameAboveTheLargestSizeEndsTheRelay() throws Exception {
             // Arrange
-            int relayPort = relayOver(echoUpstream(frame -> {
+            int relayPort = relayOver(echoUpstream(_ -> {
             }));
             WebSocket socket = Awaits.connect(wsClient.connect(relayOptions(relayPort)), "the upgrade");
             CompletableFuture<Void> closed = new CompletableFuture<>();
@@ -415,7 +417,7 @@ class WebSocketRelayContractTest {
         @DisplayName("a subprotocol the upstream does not select is not confirmed to the client")
         void unselectedSubprotocolIsNotConfirmed() throws Exception {
             // Arrange — this upstream knows no subprotocol and selects none
-            int relayPort = relayOver(echoUpstream(frame -> {
+            int relayPort = relayOver(echoUpstream(_ -> {
             }));
 
             // Act
@@ -465,7 +467,7 @@ class WebSocketRelayContractTest {
         @DisplayName("an upstream that accepts the connection and never answers the handshake is a 504")
         void silentUpstreamIsATimeout() throws Exception {
             // Arrange
-            int silentPort = listen(vertx.createNetServer().connectHandler(socket -> {
+            int silentPort = listen(vertx.createNetServer().connectHandler(_ -> {
                 // accepts, and never answers
             }));
             int relayPort = relayOver(silentPort, 500);
@@ -491,7 +493,7 @@ class WebSocketRelayContractTest {
             // Arrange — the close frame follows well after the handshake, when the relay is wired
             int upstreamPort = listen(vertx.createNetServer().connectHandler(socket -> {
                 acceptThenSend(socket, new byte[0]);
-                vertx.setTimer(1_500, timer -> socket.write(Buffer.buffer(new byte[]{(byte) 0x88, 0x02, 0x03, (byte) 0xE9})));
+                vertx.setTimer(1_500, _ -> socket.write(Buffer.buffer(new byte[]{(byte) 0x88, 0x02, 0x03, (byte) 0xE9})));
             }));
             int relayPort = relayOver(upstreamPort);
 
@@ -563,7 +565,7 @@ class WebSocketRelayContractTest {
         router.route().handler(ctx -> {
             ctx.request().pause();
             // A forward-all route: every request header the client sent is handed to the relay.
-            Map<String, String> forwarded = new java.util.LinkedHashMap<>();
+            Map<String, String> forwarded = new LinkedHashMap<>();
             ctx.request().headers().forEach(header -> forwarded.put(header.getKey(), header.getValue()));
             forwarded.remove("Host");
             stage.relay(ctx, Vertx.currentContext(), route, forwarded, Map.of(), "/", () -> {
@@ -607,13 +609,13 @@ class WebSocketRelayContractTest {
             if (!head.contains("\r\n\r\n")) {
                 return;
             }
-            socket.handler(ignored -> {
+            socket.handler(_ -> {
                 // whatever the relay sends afterwards is left unread and unanswered
             });
-            String key = head.lines().filter(line -> line.toLowerCase().startsWith("sec-websocket-key:"))
+            String key = head.lines().filter(line -> line.toLowerCase(Locale.ROOT).startsWith("sec-websocket-key:"))
                     .map(line -> line.substring(line.indexOf(':') + 1).trim()).findFirst().orElseThrow();
-            socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-                    + "Sec-WebSocket-Accept: " + acceptFor(key) + "\r\n\r\n");
+            socket.write(String.join("\r\n", "HTTP/1.1 101 Switching Protocols", "Upgrade: websocket",
+                    "Connection: Upgrade", "Sec-WebSocket-Accept: " + acceptFor(key), "", ""));
             socket.write(Buffer.buffer(afterHandshake));
         });
     }
@@ -628,10 +630,10 @@ class WebSocketRelayContractTest {
     }
 
     /** What an upstream recorded of one frame. */
-    private record Recorded(WebSocketFrameType type, boolean isFinal, byte[] payload) {
+    private record Recorded(WebSocketFrameType type, boolean isFinal, Buffer payload) {
 
         static Recorded of(WebSocketFrame frame) {
-            return new Recorded(frame.type(), frame.isFinal(), frame.binaryData().getBytes());
+            return new Recorded(frame.type(), frame.isFinal(), frame.binaryData().copy());
         }
     }
 
@@ -654,7 +656,7 @@ class WebSocketRelayContractTest {
         }
 
         void start() {
-            vertx.runOnContext(v -> pump());
+            vertx.runOnContext(_ -> pump());
         }
 
         private void pump() {
@@ -666,7 +668,7 @@ class WebSocketRelayContractTest {
                 lastWriteNanos.set(System.nanoTime());
             }
             if (sent.get() < STREAM_FRAMES) {
-                socket.drainHandler(v -> pump());
+                socket.drainHandler(_ -> pump());
             }
         }
 
@@ -702,9 +704,9 @@ class WebSocketRelayContractTest {
 
         static RawClient upgrade(int port, List<String> extraHeaderLines) throws IOException {
             SocketChannel channel = SocketChannel.open(new InetSocketAddress(LoopbackHost.ADDRESS, port));
-            StringBuilder request = new StringBuilder("GET /relay HTTP/1.1\r\nHost: relay.test\r\n"
-                    + "Upgrade: websocket\r\nConnection: Upgrade\r\n"
-                    + "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n");
+            StringBuilder request = new StringBuilder(String.join("\r\n", "GET /relay HTTP/1.1", "Host: relay.test",
+                    "Upgrade: websocket", "Connection: Upgrade", "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
+                    "Sec-WebSocket-Version: 13", ""));
             extraHeaderLines.forEach(line -> request.append(line).append("\r\n"));
             request.append("\r\n");
             channel.write(ByteBuffer.wrap(request.toString().getBytes(StandardCharsets.ISO_8859_1)));
