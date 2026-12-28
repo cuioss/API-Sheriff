@@ -62,6 +62,7 @@ import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -138,6 +139,7 @@ import de.cuioss.sheriff.gateway.config.model.OidcConfig;
 import de.cuioss.sheriff.gateway.config.model.Require;
 import de.cuioss.sheriff.gateway.config.model.ResolvedUpstream;
 import de.cuioss.sheriff.gateway.config.model.SecurityDefaultsConfig;
+import de.cuioss.sheriff.gateway.config.model.SecurityProfile;
 import de.cuioss.sheriff.gateway.detection.SourceKey;
 import de.cuioss.sheriff.gateway.detection.SourceKeyResolver;
 import de.cuioss.sheriff.gateway.events.EventType;
@@ -603,10 +605,11 @@ class BffRuntimeProducerTest {
         }
 
         @ParameterizedTest(name = "security_defaults.profile {0}")
-        @ValueSource(strings = {"strict", "paranoid", "minimal"})
+        @EnumSource(value = SecurityProfile.class, mode = EnumSource.Mode.EXCLUDE, names = "LENIENT")
         @DisplayName("Should refuse the path parameter in every reader on any other gateway")
-        void shouldRefuseOnAnyOtherGateway(String profile) {
-            assertEquals(List.of(PathParameterPolicy.REFUSE), policiesUnder(profile),
+        void shouldRefuseOnAnyOtherGateway(SecurityProfile profile) {
+            assertEquals(List.of(PathParameterPolicy.REFUSE),
+                    policiesUnder(profile.name().toLowerCase(Locale.ROOT)),
                     "every reader holds REFUSE");
         }
 

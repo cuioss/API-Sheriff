@@ -804,11 +804,6 @@ class ThoroughChecksStageTest {
     }
 
     /**
-     * Builds a stage as {@code GatewayEdgeRoute} wires it: the gateway baseline plus the two
-     * header-value carve-out policies the pre-route floor receives, the {@code Authorization} one
-     * unconditional and the cookie one supplied only by an active cookie-mode BFF.
-     */
-    /**
      * On a {@code lenient} gateway the pre-route check admits a {@code ;}; the re-run under the
      * route's own configuration is then the only refusal, and {@code minimal} skips that re-run.
      */
@@ -866,6 +861,11 @@ class ThoroughChecksStageTest {
         }
     }
 
+    /**
+     * Builds a stage as {@code GatewayEdgeRoute} wires it: the gateway baseline plus the two
+     * header-value carve-out policies the pre-route floor receives, the {@code Authorization} one
+     * unconditional and the cookie one supplied only by an active cookie-mode BFF.
+     */
     private ThoroughChecksStage stageWith(SecurityConfiguration baseline,
             @Nullable SecurityConfiguration cookieHeaderConfiguration) {
         return new ThoroughChecksStage(baseline, counter, cookieHeaderConfiguration,

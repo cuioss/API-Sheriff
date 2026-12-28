@@ -38,6 +38,7 @@ import de.cuioss.sheriff.gateway.testsupport.ConfigFixtures;
 import de.cuioss.sheriff.gateway.testsupport.LoopbackHost;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpClient;
+import io.vertx.core.http.HttpClientRequest;
 import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.RequestOptions;
@@ -295,7 +296,7 @@ class GatewayEdgePathParameterTest {
         RequestOptions options = new RequestOptions().setHost(LoopbackHost.ADDRESS)
                 .setPort(front.actualPort()).setMethod(HttpMethod.GET).setURI(uri);
         CompletableFuture<Response> future = client.request(options)
-                .compose(request -> request.send())
+                .compose(HttpClientRequest::send)
                 .compose(response -> response.body().map(buffer -> new Response(response.statusCode(),
                         buffer == null ? "" : buffer.toString())))
                 .toCompletionStage().toCompletableFuture();
