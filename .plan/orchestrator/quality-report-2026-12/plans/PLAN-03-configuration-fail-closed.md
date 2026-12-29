@@ -67,6 +67,9 @@ Findings carried: 38 (3 HIGH, 9 MEDIUM, 23 LOW, 3 INFO). This is a deliberately 
    - QR-228 (INFO) — Repository and build contract tests live in the configuration test package, inflating its apparent size — at api-sheriff/src/test/java/de/cuioss/sheriff/gateway/config/ (AdrOrdinalUniquenessContractTest, AdrRecordLengthContractTest, BuildGateCoverageContractTest, ReactorModuleListContractTest, ReleaseGuardPinDocsContractTest, ReviewerRosterDocsContractTest, SurefireForkGroupContractTest)
    - Skills: pm-dev-java:java-core, pm-dev-java:java-security, pm-dev-java-cui:cui-logging, pm-documents:ref-asciidoc, pm-documents:ref-documentation
    - Persona: implementer
+5. QR-046, publish wiring (operator decision of 2026-12-29, handle-open item 4; residue of the PLAN-06 landing, #763): a project that inherits api-sheriff-build-parent and runs deploy publishes to Maven Central, because cui-parent-pom declares the central-publishing-maven-plugin as a build extension and build-parent/pom.xml leaves skipPublishing unset so that the parent itself publishes; PLAN-06 documented it (doc/user/downstream-parent.adoc, the warning on mvn deploy; build-parent/pom.xml, the comment on skipPublishing) and changed no wiring. Make publishing opt-in for an inheriting project, so that its deploy does not reach Maven Central by default. HYPOTHESIS, confirm by a build before the fix: the parent can switch publishing off for inheritors and still publish itself (not tried by the orchestrator). No release, no deploy to a real repository and no change of a release version is part of this deliverable; the proof is the effective POM of the parent and of an inheriting project. If the hypothesis is refuted, change no wiring, keep the documented warning and name the refutation and its build in the landing. Correct the user page and the POM comment to the resulting state.
+   - Skills: pm-dev-java:java-core, pm-dev-java:java-security, pm-documents:ref-asciidoc
+   - Persona: implementer
 
 **Done when:**
 
@@ -76,6 +79,7 @@ Findings carried: 38 (3 HIGH, 9 MEDIUM, 23 LOW, 3 INFO). This is a deliberately 
 - `verify -Ppre-commit` and `verify` are green through the executor, and the tree carries no unattributed gate churn.
 - The pull request's open Sonar read at the head lists zero new-code issues and zero hotspots left to review, with the rules left open named. A failed read is recorded as `unknown`, never as `0`.
 - The landing message lists every finding id of this spec with one of: fixed (commit), not reproducible (evidence), deferred (reason and owner).
+- Deliverable 5: the effective POM of an inheriting project shows publishing switched off by default and the effective POM of api-sheriff-build-parent itself shows it on, each read from a run and guarded by a test that turns red when the default is removed; doc/user/downstream-parent.adoc and the comment in build-parent/pom.xml state the resulting behaviour. Or, when the hypothesis is refuted: no wiring changed, and the landing names the build that refuted it.
 
 ## Standing Constraints
 
@@ -92,19 +96,19 @@ Findings carried: 38 (3 HIGH, 9 MEDIUM, 23 LOW, 3 INFO). This is a deliberately 
 ## Claim Labels
 
 - OBSERVED: QR-002 — Three documented security_filter limits (max_header_count, max_query_params, allowed_content_types) are accepted per route but never enforced at request time — confirmed by the adversarial verification of the review at `1547a67d`; read at `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/assembly/SecurityPostures.java` § `QR-002`
-  - verdict: corroborated | checked_at: d55b4f9d | by: quality-report-2026-12/cleanup | rescoped: n/a | evidence: archive/quality-report/findings.adoc § QR-002 carries Verdict Confirmed; that it still reproduces at the head is the HYPOTHESIS claim of this spec
+  - verdict: corroborated | checked_at: 3c7a194d | by: quality-report-2026-12/cleanup | rescoped: n/a | evidence: archive/quality-report/findings.adoc § QR-002 carries Verdict Confirmed; that it still reproduces at the head is the HYPOTHESIS claim of this spec
 - OBSERVED: QR-004 — Anchor coverage is certified on a normalised prefix but the runtime matches the raw prefix, so a trailing- or missing-slash covering route leaves the bare namespace to a broader public route — confirmed by the adversarial verification of the review at `1547a67d`; read at `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/validation/rule/AnchorRules.java` § `QR-004`
-  - verdict: corroborated | checked_at: d55b4f9d | by: quality-report-2026-12/cleanup | rescoped: n/a | evidence: archive/quality-report/findings.adoc § QR-004 carries Verdict Confirmed; that it still reproduces at the head is the HYPOTHESIS claim of this spec
+  - verdict: corroborated | checked_at: 3c7a194d | by: quality-report-2026-12/cleanup | rescoped: n/a | evidence: archive/quality-report/findings.adoc § QR-004 carries Verdict Confirmed; that it still reproduces at the head is the HYPOTHESIS claim of this spec
 - OBSERVED: QR-005 — A blank asset.directory boots and serves the process working directory, which in the shipped image holds the config and certificate mounts — confirmed by the adversarial verification of the review at `1547a67d`; read at `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/validation/rule/TerminalActionRules.java` § `QR-005`
-  - verdict: corroborated | checked_at: d55b4f9d | by: quality-report-2026-12/cleanup | rescoped: n/a | evidence: archive/quality-report/findings.adoc § QR-005 carries Verdict Confirmed; that it still reproduces at the head is the HYPOTHESIS claim of this spec
+  - verdict: corroborated | checked_at: 3c7a194d | by: quality-report-2026-12/cleanup | rescoped: n/a | evidence: archive/quality-report/findings.adoc § QR-005 carries Verdict Confirmed; that it still reproduces at the head is the HYPOTHESIS claim of this spec
 - OBSERVED: all 38 findings listed under Deliverables carry a verification verdict (confirmed, corrected, known or unsettled, flagged per item where not confirmed) recorded at `1547a67d` — read at `.plan/orchestrator/quality-report-2026-12/archive/quality-report/findings.adoc` § `QR-NNN` and `.plan/orchestrator/quality-report-2026-12/archive/quality-report/method-and-coverage.adoc`
-  - verdict: corroborated | checked_at: d55b4f9d | by: quality-report-2026-12/cleanup | rescoped: n/a | evidence: 38 finding ids under Deliverables (claim: 38); each has an entry in archive/quality-report/findings.adoc, whose header records every item as verified (missing: none)
+  - verdict: corroborated | checked_at: 3c7a194d | by: quality-report-2026-12/cleanup | rescoped: n/a | evidence: 38 finding ids under Deliverables (claim: 38); each has an entry in archive/quality-report/findings.adoc (missing: none)
 - OBSERVED: `f77c0834` differs from `1547a67d` only by the eight report files, which have since been moved into this epic's `archive/quality-report/` — read at `git diff --stat 1547a67d f77c0834`
-  - verdict: corroborated | checked_at: d55b4f9d | by: quality-report-2026-12/cleanup | rescoped: n/a | evidence: git diff --stat 1547a67d f77c0834: 8 files, all under doc/quality-report/
+  - verdict: corroborated | checked_at: 3c7a194d | by: quality-report-2026-12/cleanup | rescoped: n/a | evidence: git diff --name-only 1547a67d f77c0834: 8 files, all under doc/quality-report/
 - HYPOTHESIS: each finding still reproduces at the head the plan starts from — confirm/refute at the first file and symbol each finding names in its Deliverables line (verify-at-outline)
-  - verdict: unverifiable | checked_at: d55b4f9d | by: quality-report-2026-12/cleanup | rescoped: n/a | evidence: not read finding by finding; 13 of 43 files cited under Deliverables changed between f77c0834 and d55b4f9d (#758, #760, #761): RouteTableBuilder.java, OidcClientRules.java, ReservedPathRules.java, TerminalActionRules.java, UpstreamFailureMapper.java, BffRuntimeProducer.java, gateway.schema.json, TerminalActionRulesRedirectTest.java, authentication-and-oidc.adoc, security-and-edge-hardening.adoc, validation-rules.adoc, boot-validation-rules.adoc, security-threat-model.adoc; the lane confirms each finding before it builds on it
+  - verdict: unverifiable | checked_at: 3c7a194d | by: quality-report-2026-12/cleanup | rescoped: n/a | evidence: not read finding by finding; 13 of 43 files cited under Deliverables changed between f77c0834 and 3c7a194d (#758, #760, #761, #763): RouteTableBuilder.java, OidcClientRules.java, ReservedPathRules.java, TerminalActionRules.java, UpstreamFailureMapper.java, BffRuntimeProducer.java, gateway.schema.json, TerminalActionRulesRedirectTest.java, authentication-and-oidc.adoc, security-and-edge-hardening.adoc, validation-rules.adoc, boot-validation-rules.adoc, security-threat-model.adoc; the lane confirms each finding before it builds on it
 - HYPOTHESIS: the recommendation recorded for each finding is the right fix — confirm/refute at `.plan/orchestrator/quality-report-2026-12/archive/quality-report/findings.adoc` § `QR-NNN` Recommendation against the implementing source (verify-at-outline)
-  - verdict: unverifiable | checked_at: d55b4f9d | by: quality-report-2026-12/cleanup | rescoped: n/a | evidence: a recommendation is confirmed by the fix and its test, which the plan writes; nothing to read before
+  - verdict: unverifiable | checked_at: 3c7a194d | by: quality-report-2026-12/cleanup | rescoped: n/a | evidence: a recommendation is confirmed by the fix and its test, which the plan writes; nothing to read before
 
 ## Expected Surface
 
@@ -165,6 +169,9 @@ Findings carried: 38 (3 HIGH, 9 MEDIUM, 23 LOW, 3 INFO). This is a deliberately 
 - OBSERVED: `doc/user/offline-config-validation.adoc`
 - OBSERVED: `doc/variants/01-base-gateway.adoc`
 - HYPOTHESIS: `doc/LogMessages.adoc` [append]
+- OBSERVED: `build-parent/pom.xml`
+- OBSERVED: `doc/user/downstream-parent.adoc` [append]
+- OBSERVED: `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/quarkus/BuildParentContractTest.java`
 
 ## Dependencies and Sequencing
 
