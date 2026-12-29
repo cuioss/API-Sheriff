@@ -54,10 +54,11 @@ import org.junit.jupiter.params.provider.ValueSource;
  * <p>
  * No {@code HttpServerConfigCustomizer} reaches the management interface, so none of
  * {@code EdgeHardeningOptions}' bounds applies there. What does apply is the part of the
- * {@code quarkus.management.limits.*} family Quarkus 3.40.1 hands to the management interface: six
+ * {@code quarkus.management.limits.*} family Quarkus hands to the management interface: seven
  * listener options ({@code HttpServerOptionsUtils.applyCommonOptionsForManagementInterface}) — the
- * header block, the request line, the chunk and three form limits — and the body size, which the body
- * handler Quarkus installs on every management route enforces. The shipped
+ * header block, the request line, the chunk, three form limits and the query-parameter count, which
+ * this test does not exercise — and the body size, which the body handler Quarkus installs on every
+ * management route enforces. The shipped
  * {@code application.properties} sets the header block to the main listener's 16 KiB and the body to
  * 32 KiB, and keeps every other bound at its default. Quarkus applies no HTTP/2 setting to the
  * management listener at all.

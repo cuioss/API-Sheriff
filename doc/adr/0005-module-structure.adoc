@@ -106,7 +106,7 @@ The agnostic set it protects at 0.1.0 is five packages:
 
 [WARNING]
 ====
-*`routing` is deliberately excluded from the enforced set, and the Decision still lists it.* That divergence is intentional and recorded here, not silently reconciled. By operator resolution of 2026-07-19, `routing.RouteRuntime` holds the shared Vert.x `HttpClient` reference and the per-route SmallRye Fault-Tolerance guard by design, so it is framework-coupled and must not be asserted framework-agnostic.
+*`routing` is deliberately excluded from the enforced set, and the Decision still lists it.* That divergence is intentional and recorded here, not silently reconciled. By operator resolution, `routing.RouteRuntime` holds the shared Vert.x `HttpClient` reference and the per-route SmallRye Fault-Tolerance guard by design, so it is framework-coupled and must not be asserted framework-agnostic.
 
 *The enforced set of five packages is the baseline, not the Decision's six.* A reader measuring the seam must read the gate, not the prose.
 ====

@@ -143,7 +143,7 @@ link:0026-A_security_bound_declared_at_one_inbound-validation_stage_is_re-assert
 owns the principle that a bound declared at one stage holds at every later stage that re-validates
 the same input; this record fixes which check lives at which stage.
 
-=== Amendment 2026-12-27: (5) a path parameter follows the library preset, under the gateway-wide profile
+=== Amendment: (5) a path parameter follows the library preset, under the gateway-wide profile
 
 The first version of this record did not decide the path parameter. Until cui-http 3.4 the library
 left it to the gateway, and the canonical-path guard refused a literal `;` under every profile while
@@ -152,7 +152,7 @@ written.
 
 A path (matrix) parameter is a `;` in a path segment, written literally or as `%3B` / `%3b`.
 cui-http 3.4 decides it in its path pipeline: `strict` and `paranoid` refuse it, `lenient` admits
-it. The gateway follows that preset and adds no rule of its own (operator decision of 2026-12-27).
+it. The gateway follows that preset and adds no rule of its own (operator decision).
 `SecurityProfile.LENIENT` is the unmodified library preset. The canonical-path guard no longer
 judges a `;`.
 
