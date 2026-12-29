@@ -17,7 +17,6 @@ package de.cuioss.sheriff.gateway.asset;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -110,7 +109,7 @@ class AssetEnvelopeStorageDirectivesTest {
 
     @Test
     @DisplayName("the threat model names exactly the origin-wide statements the envelope strips")
-    void threatModelNamesTheOriginWideStatements() throws IOException {
+    void threatModelNamesTheOriginWideStatements() throws Exception {
         // Arrange — the sentence of doc/security-threat-model.adoc that enumerates the fields
         Path root = Path.of(System.getProperty("user.dir")).toAbsolutePath();
         while (!Files.exists(root.resolve(THREAT_MODEL))) {
