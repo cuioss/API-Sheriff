@@ -40,7 +40,7 @@ Two further routing needs do not fit a two-action model. Moving an address requi
 [[_shipped_surface_reconciliation]]
 === What the upstream source shares with the data plane
 
-`UpstreamAssetSource` keeps the shared topology model and the GW-05 SSRF controls: a scheme allowlist, `followRedirects(NEVER)`, a bounded response byte cap and the gateway-owned envelope. It runs its bounded buffered fetch through a dedicated JDK `HttpClient` with a 5 s connect and 10 s read timeout. It does not use the streaming Vert.x client pool or the upstream guard, so the circuit breaker does not cover this leg.
+`UpstreamAssetSource` keeps the shared topology model and the GW-05 SSRF controls: a scheme allowlist, `followRedirects(NEVER)`, a bounded response byte cap and the gateway-owned envelope. It runs its bounded buffered fetch through a dedicated JDK `HttpClient` with a 5 s connect and 10 s read timeout. It does not use the streaming Vert.x client pool or the upstream guard, so the circuit breaker does not cover this leg. The <<amendment-envelope-and-fetch,amendment below>> states the rules that hold today.
 
 === Two rules govern both sources
 
@@ -49,8 +49,9 @@ Two further routing needs do not fit a two-action model. Moving an address requi
 
 === One gateway-owned response envelope
 
-Both sources serve through `AssetResponseEnvelope`: a fixed content-type map (the gateway sets the type, never the source), `X-Content-Type-Options: nosniff`, `no-store` forced for `access: authenticated` regardless of source, a stripped `Set-Cookie`, and GET and HEAD only. For the upstream source this lets the gateway override a hostile `Content-Type`, strip an upstream `Set-Cookie` and force `no-store` on an authenticated asset that the upstream marked `Cache-Control: public`.
+Both sources serve through `AssetResponseEnvelope`: a fixed content-type map (the gateway sets the type, never the source), `X-Content-Type-Options: nosniff`, `no-store` forced for `access: authenticated` regardless of source, a stripped `Set-Cookie`, and GET and HEAD only. For the upstream source this lets the gateway override a hostile `Content-Type`, strip an upstream `Set-Cookie` and force `no-store` on an authenticated asset that the upstream marked `Cache-Control: public`. The <<amendment-envelope-and-fetch,amendment below>> states the rules that hold today.
 
+[#amendment-envelope-and-fetch]
 === Amendment: the envelope and the upstream fetch after the 2026-12 quality report
 
 The two sections above state the decision as it was taken. The rules below were added to it, and each replaces what the sections above say on its point.

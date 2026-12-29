@@ -38,6 +38,7 @@ import de.cuioss.test.generator.Generators;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -51,11 +52,6 @@ class AssetEnvelopeStorageDirectivesTest {
 
     private static final String FILENAME = "report.txt";
 
-    private static final String THREAT_MODEL = "doc/security-threat-model.adoc";
-    /** Opens the threat model's enumeration of the origin-wide fields. */
-    private static final String ORIGIN_WIDE_START = "by which an answer binds the whole origin";
-    /** Closes that enumeration. */
-    private static final String ORIGIN_WIDE_END = "that list is bounded by knowledge";
     private static final Pattern BACKTICKED = Pattern.compile("`([A-Za-z][A-Za-z0-9-]*)`");
 
     private static Map<String, String> governed(AccessLevel access, Map<String, String> sourceHeaders) {
@@ -107,26 +103,38 @@ class AssetEnvelopeStorageDirectivesTest {
                 () -> assertEquals("kept", governed.get("X-Trace"), "control: an ordinary header is kept"));
     }
 
-    @Test
-    @DisplayName("the threat model names exactly the origin-wide statements the envelope strips")
-    void threatModelNamesTheOriginWideStatements() throws Exception {
-        // Arrange — the sentence of doc/security-threat-model.adoc that enumerates the fields
+    /** Every document that enumerates the origin-wide fields: its path, and the text that opens and closes the list. */
+    static Stream<Arguments> originWideEnumerations() {
+        return Stream.of(
+                Arguments.of("doc/security-threat-model.adoc", "by which an answer binds the whole origin",
+                        "that list is bounded by knowledge"),
+                Arguments.of("doc/adr/0014-asset-serving-terminal-action.adoc",
+                        "by which an answer binds the whole origin are stripped:", "The set is an enumeration"),
+                Arguments.of("doc/architecture/terminal-actions-and-protocols.adoc", "and the origin-wide fields",
+                        "hop-by-hop/framing"));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("originWideEnumerations")
+    @DisplayName("a document that enumerates the origin-wide statements names exactly the ones the envelope strips")
+    void documentNamesTheOriginWideStatements(String path, String opens, String closes) throws Exception {
+        // Arrange — the sentence of the document that enumerates the fields
         Path root = Path.of(System.getProperty("user.dir")).toAbsolutePath();
-        while (!Files.exists(root.resolve(THREAT_MODEL))) {
-            root = Objects.requireNonNull(root.getParent(), "no directory above the module holds " + THREAT_MODEL);
+        while (!Files.exists(root.resolve(path))) {
+            root = Objects.requireNonNull(root.getParent(), "no directory above the module holds " + path);
         }
-        String document = Files.readString(root.resolve(THREAT_MODEL), StandardCharsets.UTF_8);
-        int start = document.indexOf(ORIGIN_WIDE_START);
-        int end = document.indexOf(ORIGIN_WIDE_END, start);
-        assertTrue(start >= 0 && end > start, "the threat model no longer holds the origin-wide enumeration");
+        String document = Files.readString(root.resolve(path), StandardCharsets.UTF_8);
+        int start = document.indexOf(opens);
+        int end = document.indexOf(closes, start);
+        assertTrue(start >= 0 && end > start, path + " no longer holds the origin-wide enumeration");
 
         // Act
-        Set<String> documented = BACKTICKED.matcher(document.substring(start, end)).results()
+        Set<String> documented = BACKTICKED.matcher(document.substring(start + opens.length(), end)).results()
                 .map(match -> match.group(1).toLowerCase(Locale.ROOT)).collect(Collectors.toCollection(TreeSet::new));
 
         // Assert
         assertEquals(new TreeSet<>(AssetResponseEnvelope.ORIGIN_WIDE_STATEMENTS), documented,
-                "the enumeration in " + THREAT_MODEL + " must match AssetResponseEnvelope.ORIGIN_WIDE_STATEMENTS");
+                "the enumeration in " + path + " must match AssetResponseEnvelope.ORIGIN_WIDE_STATEMENTS");
     }
 
     static Stream<String> originWideStatements() {

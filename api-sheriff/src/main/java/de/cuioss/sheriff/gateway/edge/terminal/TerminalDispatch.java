@@ -1320,7 +1320,7 @@ public final class TerminalDispatch {
      * cut-off answer for the whole one, and a response framed by {@code Content-Length} would leave the
      * client waiting for bytes that never come. The response is aborted instead
      * ({@link ResponseEnds#abortTruncatedResponse}): an HTTP/1.x connection is closed without the
-     * terminating chunk, an HTTP/2 stream is reset with {@code INTERNAL_ERROR}, and either tells the
+     * terminating chunk, an HTTP/2 stream is reset with {@code CANCEL}, and either tells the
      * client that the answer is incomplete.
      * <p>
      * A response whose head is still unwritten is answered {@code 502}, except after a late request-body
