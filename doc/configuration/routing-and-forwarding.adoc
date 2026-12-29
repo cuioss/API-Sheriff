@@ -358,6 +358,12 @@ or `X-Real-IP`. The value is a fixed string from the configuration, never the ca
 . the regenerated forwarding headers;
 . the mediated bearer -- gateway-owned transport truth replaces operator configuration.
 
+Two rules hold for what steps 1 to 3 take from the client. A header the client sent on several lines
+crosses with every line, joined with a comma and a space; no line is dropped. And the client's own
+copy of every header that its `Connection` field nominates is removed before step 4 (RFC 9110,
+section 7.6.1), so a nomination never removes a `set_headers` value, a regenerated forwarding
+header or the mediated bearer.
+
 [[_cookies]]
 == `cookies`
 
@@ -631,14 +637,18 @@ route declaring an `asset` block rides a `type: asset` anchor.
 
 | `source`
 | *Mandatory.* `directory` (a local directory / volume mount) or `upstream` (a secondary origin
-  reached through the SSRF-controlled data plane).
+  reached by the gateway's dedicated, SSRF-guarded asset fetch, not the proxy data plane).
 
 | `directory`
 | Required by `source: directory`: the root. The request sub-path is canonicalized and confined under
-  it; any escape is a `404`.
+  it; any escape is a `404`. A sub-path with a segment that begins with `.` is a `404` as well, whether
+  or not the file exists; the one exception is the segment `.well-known`.
 
 | `upstream`
-| Required by `source: upstream`: the topology alias of the origin; must resolve at boot.
+| Required by `source: upstream`: the topology alias of the origin; must resolve at boot. The fetch
+  follows no redirect and is bounded by a 5 s connect timeout, a 10 s deadline for the whole exchange
+  and a 10 MiB response cap. An origin that answers `3xx`, `401` or `407` is answered `502`; its other
+  statuses are relayed in the asset envelope.
 
 | `index`
 | *Optional, `source: directory` only.* A file name answering a *directory address* -- the bare
@@ -655,6 +665,11 @@ route declaring an `asset` block rides a `type: asset` anchor.
 `index` and `fallback` are served through the same confinement chain as any other asset, and each
 must be a *single file-name segment* -- no `/`, no `\`, no `..`, no control characters, not empty.
 Either key on a `source: upstream` block, or a value that is not a single segment, fails the boot.
+
+An asset route serves `GET` and `HEAD` only; another method its `allowed_methods` admits is answered
+`405` with `Allow: GET, HEAD`. Every asset answer of status `400` or above carries
+`Cache-Control: no-store`. What the envelope sets, strips and merges on an asset answer is described
+in the authoring guide linked above.
 
 [[_redirect]]
 == `redirect`

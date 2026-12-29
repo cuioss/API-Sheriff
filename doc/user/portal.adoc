@@ -358,8 +358,8 @@ the request asks for HTML explicitly. Three conditions must all hold:
 . the request's `Accept` header lists `text/html` explicitly with a quality above zero. Wildcards
   (`+*/*+`, `+text/*+`) do not count.
 
-Otherwise the response keeps its current shape, the RFC 9457 `application/problem+json` body or
-whatever that exit writes. A browser navigation sends `Accept: text/html,...` and gets the page.
+Otherwise the response keeps its current shape, the RFC 9457 `application/problem+json` body
+(served `Cache-Control: no-store`) or whatever that exit writes. A browser navigation sends `Accept: text/html,...` and gets the page.
 `fetch()`, XHR and REST clients send `+*/*+` by default and keep the JSON body. *The status code is
 the same either way.*
 
@@ -378,7 +378,7 @@ or the exit is not HTML-eligible, carries no `Accept` in its `Vary`.
 | `404` | no route matched, which is also the answer to a request whose `Host` names a hostname reserved for passthrough; a `source: directory` asset that has no file for the request
 | `405` | a method the route does not allow
 | `413` | a request body over the route's `max_body_bytes` cap
-| `502` / `503` / `504` | upstream connection failure or invalid upstream response; circuit breaker open; upstream timeout
+| `502` / `503` / `504` | upstream connection failure or invalid upstream response; circuit breaker open; the gateway's queue for an upstream connection full; a login start refused because the pending-authorization store is full; upstream timeout
 | error status | a failed OIDC callback (an error answer without a redirect); its own `Set-Cookie` lines still apply
 |===
 
@@ -397,9 +397,10 @@ route-scoped `400` of the security filter and the `401` of a missing or invalid 
 table and the paragraph above describe those exits with the switch off. The scope `403`, the
 streamed-body `413` and the pre-route `400` are not affected.
 
-*A response relayed from an origin is never replaced.* An upstream's own `404` or `500`, a
-`source: upstream` asset response, the gRPC and WebSocket relays and a relay that fails after the
-response head was sent all pass through unchanged, whatever the request accepts.
+*A response relayed from an origin is never replaced by a page.* An upstream's own `404` or `500`,
+the gRPC and WebSocket relays and a relay that fails after the response head was sent keep their
+shape, whatever the request accepts. So does every answer of a `source: upstream` asset route,
+including the `502`, `504`, `413`, `404` and `405` the gateway answers there itself.
 
 An error page:
 

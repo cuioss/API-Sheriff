@@ -186,7 +186,7 @@ link:../configuration/routing-and-forwarding.adoc#_cookies[the `cookies` referen
 
 | `forward`
 | endpoint, route
-| Forward-all on both dimensions, bounded by the gateway-owned sets no configuration re-admits (see
+| Forward-all on both dimensions, bounded by the gateway-owned never-forward set (see
   link:../configuration/routing-and-forwarding.adoc#_never_forward_set[the never-forward set]).
 | No
 | No anchor or gateway scope: forward filtering is upstream-specific
@@ -411,8 +411,9 @@ optional key per gateway-owned header of the same block -- `hsts`, `content_type
 |===
 
 An absent key means `set`, and an omitted `header_modes` block is exactly the overwrite behaviour. A
-response the gateway authors itself -- a rejection, a redirect, an asset, a preflight -- has no origin
-header to defer to, so both modes emit the configured value there. A mode naming a header its own
+response the gateway authors itself -- a rejection, a redirect, an asset, a preflight -- is the
+gateway's own answer, so both modes emit the configured value there, also over a header an asset
+origin sent. A mode naming a header its own
 block does not enable (for example `frame_deny: default` while `frame_deny` is absent or `false`) fails
 the boot: it would configure a header the gateway never emits.
 

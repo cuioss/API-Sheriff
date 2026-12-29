@@ -43,7 +43,10 @@ naming the category without leaking internal detail, with three exceptions: reje
 (<<_grpc_error_contract>>), browser navigations receive a negotiated HTML error page when
 `portal.error_pages: true` (<<_html_error_pages>>), and pre-pipeline / transport-level rejections
 write a bare status with no body (the Vert.x body-floor `413`, edge admission / executor /
-WebSocket relay-cap `503`s, and direct reserved-path `404`/`405` answers).
+WebSocket relay-cap `503`s, and direct reserved-path `404`/`405` answers). A problem document, and
+every bare-status rejection written through the edge's rejection seam (`ResponseEnds.reject`), the
+source gate's `429` and the refusal of a WebSocket upgrade included, carries `Cache-Control: no-store`:
+a shared cache never keeps a rejection of the gateway for the next caller.
 
 image::../resources/diagrams/rejection-rendering-and-trust-boundary.svg[Rejection rendering: record true event, apply pre-trust uniform 404 with timing floor, and select response shape, align=center]
 

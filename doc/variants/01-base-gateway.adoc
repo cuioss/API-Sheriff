@@ -97,7 +97,8 @@ link:../architecture/observability-and-errors.adoc#_html_error_pages[Architectur
   gateway-owned link:../configuration/routing-and-forwarding.adoc#_never_forward_set[never-forward set]
   withholds the hop-by-hop, framing and provenance names -- the provenance and URL-override class
   (`X-Forwarded-Server`, `X-Original-URL` and the rest) included, for every peer. Its re-admittable
-  members are an inbound `Authorization` and that provenance and URL-override class, each re-admitted
+  members are an inbound `Authorization`, that provenance and URL-override class and the identity and
+  method-override class (asserted user, client certificate, method override), each re-admitted
   only under a route's `headers_allow` naming it; forward-all and a negative-list never re-admit one.
   The browser `Cookie` reaches the
   upstream only as the route's link:../configuration/routing-and-forwarding.adoc#_cookies[`cookies`]

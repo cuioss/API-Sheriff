@@ -139,8 +139,10 @@ When the deadline passes while the gateway still reads the body, the upstream re
 the body is rejected as `REQUEST_BODY_TIMEOUT`:
 
 * *Before the response head* the dispatch fails as the request's: `408` (`INPUT_VALIDATION`).
-* *After the response head* the reset fails the relay. The relayed response ends with the status the
-  upstream sent, also when no upstream body byte had been relayed yet.
+* *After the response head* the reset fails the relay. A relayed response whose own head is still
+  unwritten ends with the status the upstream sent and no body. One whose head is written is aborted,
+  never ended as complete: an HTTP/1.x connection is closed without the terminating chunk, an HTTP/2
+  stream is reset with `INTERNAL_ERROR`.
 
 *Amendment: an answer whose head was not yet written is unstorable.* It now carries
 `Cache-Control: no-store` and none of the upstream's `Expires`, `Age`, `ETag`, `Last-Modified`,
@@ -449,8 +451,9 @@ for the property.
 * An upload whose body has not ended 25 s after its attempt started is ended, however steadily it
   arrives. The pool wait counts towards the 25 s. An upload that obtains its connection only after the
   deadline is answered `408` although its client sent the whole body in time.
-* After the response head the client keeps the upstream's status, so a `200` can end before its body
-  is complete; with no byte relayed, that answer is marked `no-store`.
+* After the response head the client keeps the upstream's status, so a `200` can be cut off before
+  its body is complete. Such an answer is aborted, so the client reads it as failed and not as whole;
+  with no byte relayed, the answer ends with no body and is marked `no-store`.
 * A gRPC call that legitimately stays silent in both directions for more than five minutes has to
   send messages to stay open.
 * Before its upstream answers, a gRPC client must complete each request message within 10 s of the

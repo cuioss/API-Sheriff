@@ -67,7 +67,11 @@ the upstream resets it makes close their connections as decided below.
 A writer that has composed a response does not end it. It hands the call that ends it to the edge's
 response-end seam (`ResponseEnd`, applied by `ResponseEnds.endResponse`). The edge decides when that
 call runs. The relay and the gRPC trailers-only status writer end their responses through the same
-seam as every answer the edge writes itself. A new writer inherits the rule by using the seam. The
+seam as every answer the edge writes itself. A new writer inherits the rule by using the seam. One
+response is not ended at all: a relayed answer that fails after its head was written is aborted
+(`ResponseEnds.abortTruncatedResponse`) -- the HTTP/1.x connection closed without the terminating
+chunk, the HTTP/2 stream reset with `INTERNAL_ERROR` -- because ending it would present a cut-off
+answer as a whole one. For a response that is ended, the
 decision has exactly two branches:
 
 * *HTTP/1.x, or a request body that has already ended.* The seam ends the response at once and does

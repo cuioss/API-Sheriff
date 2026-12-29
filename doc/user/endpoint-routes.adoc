@@ -388,23 +388,28 @@ The `asset` block selects one of two sources:
 [source,yaml]
 ----
 # endpoints/assets.yaml -- ROUTE FRAGMENT: the routes: list of an endpoint file whose anchor
-#   is type: asset. The enclosing endpoint: block (id, base_url, anchor, auth) has the same
-#   shape as the complete files above -- this fragment on its own is not a valid endpoint file.
+#   is type: asset. The enclosing endpoint: block (id, anchor, auth -- no base_url, since it
+#   has no proxy route) has the same shape as the complete files above -- this fragment on its
+#   own is not a valid endpoint file.
 routes:
   - id: bundle                       # a local directory / volume mount
     match: { path_prefix: /static/app }
     asset:
       source: directory              # directory | upstream
       directory: /srv/app-bundle     # the configured root; the request sub-path is confined
-                                     #   UNDER this root and any escape is a 404. No
-                                     #   classpath-embedded resources.
+                                     #   UNDER this root and any escape is a 404. A path with
+                                     #   a segment that begins with "." is a 404 too, except
+                                     #   the segment .well-known. No classpath-embedded
+                                     #   resources.
   - id: cdn                          # a secondary origin
     match: { path_prefix: /static/cdn }
     asset:
-      source: upstream               # reuses the existing upstream model -- the resolved
-      upstream: ASSET_ORIGIN         #   base_url + remainder -- the shared data-plane client and
-                                     #   the SSRF controls (scheme allowlist, followRedirects
-                                     #   NEVER, bounded size/timeout). No parallel fetch stack.
+      source: upstream               # the topology alias of the origin: its resolved URL +
+      upstream: ASSET_ORIGIN         #   the confined remainder. Fetched by a dedicated, bounded
+                                     #   client of the gateway, not the proxy data plane (no
+                                     #   pool, no circuit breaker, no egress_tls), with the
+                                     #   SSRF controls: scheme allowlist, no redirect followed,
+                                     #   5 s to connect, 10 s for the whole exchange, 10 MiB.
 ----
 
 Two cross-cutting rules govern *both* sources:
@@ -425,8 +430,17 @@ the backing directory or upstream -- governs the response metadata: the `Content
 the gateway's own extension map (overriding whatever the source claimed), `X-Content-Type-Options:
 nosniff` is always added, any source `Set-Cookie` is stripped, and an `access: authenticated`
 asset is forced to `Cache-Control: no-store` even when the source sent `Cache-Control: public`.
+Such an asset keeps no other storage directive either: `Expires`, `Age`, `X-Accel-Expires`,
+`Surrogate-Control`, `Edge-Control`, `CDN-Cache-Control` and every other `*-Cache-Control` header of
+the source are removed. From every asset answer the envelope removes the source's `Location`,
+`Refresh`, `WWW-Authenticate`, `Strict-Transport-Security` and every `Access-Control-*` header. The
+gateway's own headers (`security_headers` under both `header_modes`, and CORS) replace a source
+header of the same name, and `Vary` is merged. An asset answer with a status of `400` or above
+carries `Cache-Control: no-store`. An origin of `source: upstream` that answers `3xx`, `401` or `407`
+is answered `502`: the gateway neither redirects nor challenges a client on behalf of an asset
+origin. Its other statuses are relayed in the envelope.
 Only `GET` and `HEAD` are served; any other verb that the route's `allowed_methods` admits is
-rejected `405` by the asset action. A verb outside `allowed_methods` is refused earlier, by the verb
+rejected `405` with `Allow: GET, HEAD` by the asset action. A verb outside `allowed_methods` is refused earlier, by the verb
 gate, and an unauthenticated caller sees that refusal as the unrouted `404` (see
 link:edge-security.adoc#_uniform_not_found_operator_note[Why an existing route answers 404]).
 
