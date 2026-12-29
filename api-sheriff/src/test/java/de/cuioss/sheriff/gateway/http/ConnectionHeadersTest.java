@@ -90,7 +90,7 @@ class ConnectionHeadersTest {
     }
 
     @Test
-    @DisplayName("Should carry exactly the 63 request-direction never-forward names")
+    @DisplayName("Should carry exactly the 86 request-direction never-forward names")
     void shouldCarryTheExactRequestSet() {
         assertEquals(
                 ConnectionHeaders.REQUEST_STRIP, Set.of(
@@ -129,10 +129,19 @@ class ConnectionHeadersTest {
                         "x-forwarded-preferred-username", "x-remote-user", "remote-user",
                         "x-webauth-user", "x-auth-request-user", "x-auth-request-email",
                         "x-auth-request-groups", "x-auth-request-preferred-username",
+                        "x-auth-request-access-token", "x-forwarded-access-token",
+                        "x-authenticated-user", "x-authenticated-userid", "x-user",
+                        "remote-groups", "remote-name", "remote-email", "x-remote-group",
+                        "x-webauth-groups", "x-webauth-email", "x-webauth-role",
                         "x-forwarded-client-cert", "x-client-cert", "ssl-client-cert", "x-ssl-cert",
                         "x-ssl-client-cert", "x-ssl-client-verify", "x-ssl-client-dn",
-                        "x-ssl-client-s-dn", "x-ssl-client-i-dn",
-                        "x-http-method-override", "x-http-method", "x-method-override"),
+                        "x-ssl-client-s-dn", "x-ssl-client-i-dn", "x-client-dn",
+                        "client-cert", "client-cert-chain", "x-forwarded-tls-client-cert",
+                        "x-forwarded-tls-client-cert-info", "ssl-client-verify",
+                        "ssl-client-subject-dn", "ssl-client-issuer-dn", "ssl-client-s-dn",
+                        "ssl-client-i-dn",
+                        "x-http-method-override", "x-http-method", "x-method-override",
+                        "x-original-method"),
                 "the request-direction set is what bounds the forward-all baseline — a name removed"
                         + " here silently starts relaying it to every upstream");
     }
@@ -144,7 +153,7 @@ class ConnectionHeadersTest {
                 "the response set stays at its 10 names; the provenance-variant widening is"
                         + " request-direction only and must not propagate here — a response"
                         + " carrying X-Real-IP is the source's business, not the gateway's");
-        assertEquals(63, ConnectionHeaders.REQUEST_STRIP.size(), "the request set carries 63 names");
+        assertEquals(86, ConnectionHeaders.REQUEST_STRIP.size(), "the request set carries 86 names");
         assertTrue(ConnectionHeaders.REQUEST_STRIP.containsAll(ConnectionHeaders.RESPONSE_STRIP),
                 "the request set currently contains every response name — asserted as the OBSERVATION"
                         + " it is, with both sets pinned exhaustively above, so a name added to one"
@@ -293,10 +302,19 @@ class ConnectionHeadersTest {
                         "x-forwarded-preferred-username", "x-remote-user", "remote-user",
                         "x-webauth-user", "x-auth-request-user", "x-auth-request-email",
                         "x-auth-request-groups", "x-auth-request-preferred-username",
+                        "x-auth-request-access-token", "x-forwarded-access-token",
+                        "x-authenticated-user", "x-authenticated-userid", "x-user",
+                        "remote-groups", "remote-name", "remote-email", "x-remote-group",
+                        "x-webauth-groups", "x-webauth-email", "x-webauth-role",
                         "x-forwarded-client-cert", "x-client-cert", "ssl-client-cert", "x-ssl-cert",
                         "x-ssl-client-cert", "x-ssl-client-verify", "x-ssl-client-dn",
-                        "x-ssl-client-s-dn", "x-ssl-client-i-dn",
-                        "x-http-method-override", "x-http-method", "x-method-override"),
+                        "x-ssl-client-s-dn", "x-ssl-client-i-dn", "x-client-dn",
+                        "client-cert", "client-cert-chain", "x-forwarded-tls-client-cert",
+                        "x-forwarded-tls-client-cert-info", "ssl-client-verify",
+                        "ssl-client-subject-dn", "ssl-client-issuer-dn", "ssl-client-s-dn",
+                        "ssl-client-i-dn",
+                        "x-http-method-override", "x-http-method", "x-method-override",
+                        "x-original-method"),
                 "the re-admittable subset decides which withheld names a headers_allow entry can bring"
                         + " back — a name added here silently becomes forwardable on request");
     }

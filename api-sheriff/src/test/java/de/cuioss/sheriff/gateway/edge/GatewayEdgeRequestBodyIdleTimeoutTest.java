@@ -48,6 +48,7 @@ import de.cuioss.test.juli.TestLogLevel;
 import de.cuioss.test.juli.junit5.EnableTestLogger;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.vertx.core.Future;
+import io.vertx.core.Promise;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.HttpClient;
@@ -62,6 +63,7 @@ import io.vertx.core.http.HttpVersion;
 import io.vertx.core.http.StreamResetException;
 import io.vertx.core.net.NetClient;
 import io.vertx.core.net.NetSocket;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -164,6 +166,8 @@ class GatewayEdgeRequestBodyIdleTimeoutTest {
     /** The route the trickling uploads take: it enables retry, so a retried dispatch would show upstream. */
     private static final String TRICKLE_ROUTE = "trickle";
     private static final String CRLF = "\r\n";
+    /** The HTTP/2 error code {@code CANCEL}, with which the edge resets a cut-off relayed answer. */
+    private static final long HTTP2_CANCEL = 8L;
     private static final String REQUEST_BODY_TIMEOUT = "REQUEST_BODY_TIMEOUT";
     private static final String UPSTREAM_TIMEOUT = "UPSTREAM_TIMEOUT";
     /** The INFO record a request-body idle timeout is reported with. */
@@ -413,14 +417,15 @@ class GatewayEdgeRequestBodyIdleTimeoutTest {
     /**
      * Shape (b): the upstream answers at once and keeps reading, so the guarded call returned at the
      * response head and the idle clock stopped with it. The request-body deadline still runs: when it
-     * passes, the upstream request is reset and the relayed answer is ended through the one end rule — the
-     * {@code 200} the upstream began ends, and the upload stream is then reset with {@code NO_ERROR}. The
-     * end comes no earlier than the deadline, so neither the idle bound nor anything else ended it first.
+     * passes, the upstream request is reset and the relayed answer, whose head and first part the client
+     * already has, is cut off: the stream is reset with {@code CANCEL} and never ended, since an end would
+     * present the part as the whole answer. The
+     * reset comes no earlier than the deadline, so neither the idle bound nor anything else ended it first.
      * The breaker counted the dispatch when its head arrived; the end is metered as
      * {@value #REQUEST_BODY_TIMEOUT}.
      */
     @Test
-    @DisplayName("HTTP/2 — a body trickling to an upstream that answered at once: the answer ends at the deadline, then a NO_ERROR reset")
+    @DisplayName("HTTP/2 — a body trickling to an upstream that answered at once: the partly relayed answer is reset at the deadline, never ended")
     void http2TrickleToAStreamingUpstreamIsEndedAtTheDeadline() throws Exception {
         HttpClient http2Client = client(HttpVersion.HTTP_2);
         HttpClientRequest upload = open(http2Client, "POST", "/" + TRICKLE_ROUTE + STREAMING);
@@ -432,12 +437,12 @@ class GatewayEdgeRequestBodyIdleTimeoutTest {
         });
         HttpConnection connection = upload.connection();
         AtomicBoolean connectionLost = watchForLoss(connection);
-        Future<Answer> answered = answerOf(upload);
+        Future<CutOffAnswer> answered = cutOffAnswerOf(upload);
 
         long startNanos = System.nanoTime();
         Awaits.connect(upload.setChunked(true).writeHead(), "the head of the trickling upload to be sent");
         trickle(streamEnd::isDone, () -> upload.write(TRICKLE_CHUNK), upload::end);
-        Answer answer = Awaits.connect(answered, "the relayed answer to the trickling upload to end");
+        CutOffAnswer answer = Awaits.connect(answered, "the relayed answer to the trickling upload to be cut off");
         Throwable reset = Awaits.connect(streamEnd, "the edge to reset the trickling upload stream");
         Awaits.until(() -> upstreamAborted.contains("POST " + STREAMING),
                 "the upstream request of the trickling upload to be reset", Awaits.CONNECT_CEILING_SECONDS);
@@ -445,10 +450,13 @@ class GatewayEdgeRequestBodyIdleTimeoutTest {
         long endedMillis = TimeUnit.NANOSECONDS.toMillis(endedNanos.get() - startNanos);
 
         assertAll("an HTTP/2 upload trickling to an upstream that answered at once",
-                () -> assertEquals(200, answer.response().statusCode(), "the head the upstream sent stands"),
-                () -> assertEquals(ANSWER, answer.body(), "what the upstream sent before the end is relayed"),
-                () -> assertEquals(0L, assertInstanceOf(StreamResetException.class, reset).getCode(),
-                        "the stream must be reset with NO_ERROR"),
+                () -> assertEquals(200, answer.status(), "the head the upstream sent stands"),
+                () -> assertEquals(ANSWER, answer.received(), "what the upstream sent before the end is relayed"),
+                () -> assertEquals(HTTP2_CANCEL, assertInstanceOf(StreamResetException.class, answer.failure(),
+                        "the answer must fail at the client, never end as a whole one").getCode(),
+                        "the cut-off answer is reset with CANCEL"),
+                () -> assertEquals(HTTP2_CANCEL, assertInstanceOf(StreamResetException.class, reset).getCode(),
+                        "the stream must be reset with CANCEL"),
                 () -> assertTrue(endedMillis >= BODY_DEADLINE_MILLIS,
                         () -> "the upload is ended by the deadline, not before it: " + endedMillis + " ms"),
                 () -> assertFalse(connectionLost.get(), "the connection must neither close nor receive GOAWAY"),
@@ -476,22 +484,21 @@ class GatewayEdgeRequestBodyIdleTimeoutTest {
         HttpClient http2Client = client(HttpVersion.HTTP_2);
         List<String> paths = List.of("/" + TRICKLE_ROUTE + STREAMING + "-1", "/" + TRICKLE_ROUTE + STREAMING + "-2",
                 "/" + ROUTE + STREAMING + "-3");
-        List<Future<Answer>> answers = new ArrayList<>();
+        List<Future<CutOffAnswer>> answers = new ArrayList<>();
         List<CompletableFuture<Throwable>> streamEnds = new ArrayList<>();
         for (String path : paths) {
             HttpClientRequest upload = open(http2Client, "POST", path);
             CompletableFuture<Throwable> streamEnd = new CompletableFuture<>();
             upload.exceptionHandler(streamEnd::complete);
-            answers.add(answerOf(upload));
+            answers.add(cutOffAnswerOf(upload));
             streamEnds.add(streamEnd);
             Awaits.connect(upload.setChunked(true).writeHead(),
                     "the head of the trickling upload " + path + " to be sent");
             trickle(streamEnd::isDone, () -> upload.write(TRICKLE_CHUNK), upload::end);
         }
         List<Integer> statuses = new ArrayList<>();
-        for (Future<Answer> answered : answers) {
-            statuses.add(Awaits.connect(answered, "a relayed answer to a trickling upload to end").response()
-                    .statusCode());
+        for (Future<CutOffAnswer> answered : answers) {
+            statuses.add(Awaits.connect(answered, "a relayed answer to a trickling upload to be cut off").status());
         }
         for (CompletableFuture<Throwable> streamEnd : streamEnds) {
             Awaits.connect(streamEnd, "the edge to reset a trickling upload stream");
@@ -516,11 +523,12 @@ class GatewayEdgeRequestBodyIdleTimeoutTest {
 
     /**
      * Shape (b) on HTTP/1.1: the relayed answer's head is already written when the deadline passes, so
-     * the answer cannot carry {@code Connection: close}. Its end closes the connection instead — the body
-     * behind it was not read and cannot frame a following request.
+     * the answer cannot carry {@code Connection: close}. The connection is closed instead, without the
+     * terminating chunk: the answer is cut off, and the body behind it was not read and cannot frame a
+     * following request.
      */
     @Test
-    @DisplayName("HTTP/1.1 — a body trickling to an upstream that answered at once: the answer ends at the deadline, then the connection closes")
+    @DisplayName("HTTP/1.1 — a body trickling to an upstream that answered at once: the connection closes at the deadline without a terminating chunk")
     void http1TrickleToAStreamingUpstreamClosesTheConnectionAtTheDeadline() throws Exception {
         NetSocket socket = Awaits.connect(netClient.connect(frontServer.actualPort(), LoopbackHost.ADDRESS),
                 "the raw TCP client to connect to the edge");
@@ -548,6 +556,8 @@ class GatewayEdgeRequestBodyIdleTimeoutTest {
                         () -> "the head the upstream sent stands: " + exchange),
                 () -> assertTrue(exchange.contains(ANSWER),
                         () -> "what the upstream sent before the end is relayed: " + exchange),
+                () -> assertFalse(exchange.endsWith("0" + CRLF + CRLF),
+                        () -> "a cut-off answer must not end with the terminating chunk: " + exchange),
                 () -> assertTrue(closedMillis >= BODY_DEADLINE_MILLIS,
                         () -> "the connection is closed by the deadline, not before it: " + closedMillis + " ms"),
                 () -> assertEquals(List.of("POST " + STREAMING), upstreamAborted,
@@ -759,6 +769,23 @@ class GatewayEdgeRequestBodyIdleTimeoutTest {
     }
 
     /** The answer to {@code request}: its response, with the body read whole. */
+    /**
+     * The answer to {@code request} as far as it arrives: its status, the body chunks received, and how
+     * the body ended — the failure of a cut-off answer, {@code null} when it ended as a whole one.
+     */
+    private static Future<CutOffAnswer> cutOffAnswerOf(HttpClientRequest request) {
+        return request.response().compose(response -> {
+            Buffer received = Buffer.buffer();
+            Promise<CutOffAnswer> ended = Promise.promise();
+            response.handler(received::appendBuffer);
+            response.exceptionHandler(
+                    failure -> ended.tryComplete(new CutOffAnswer(response.statusCode(), received.toString(), failure)));
+            response.endHandler(
+                    _ -> ended.tryComplete(new CutOffAnswer(response.statusCode(), received.toString(), null)));
+            return ended.future();
+        });
+    }
+
     private static Future<Answer> answerOf(HttpClientRequest request) {
         return request.response().compose(response -> response.body()
                 .map(body -> new Answer(response, body.toString(), request.connection())));
@@ -803,5 +830,9 @@ class GatewayEdgeRequestBodyIdleTimeoutTest {
 
     /** The response to one client request, its body read whole, and the connection it was sent on. */
     private record Answer(HttpClientResponse response, String body, HttpConnection connection) {
+    }
+
+    /** A relayed answer that may have been cut off: what arrived of it and the failure that ended it. */
+    private record CutOffAnswer(int status, String received, @Nullable Throwable failure) {
     }
 }

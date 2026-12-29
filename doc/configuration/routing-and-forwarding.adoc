@@ -241,17 +241,26 @@ an upstream hears.
 The set holds, last, the *identity and method-override class*: the asserted-identity names
 `X-Forwarded-User`, `X-Forwarded-Email`, `X-Forwarded-Groups`, `X-Forwarded-Preferred-Username`,
 `X-Remote-User`, `Remote-User`, `X-WebAuth-User`, `X-Auth-Request-User`, `X-Auth-Request-Email`,
-`X-Auth-Request-Groups` and `X-Auth-Request-Preferred-Username`; the client-certificate names
+`X-Auth-Request-Groups`, `X-Auth-Request-Preferred-Username`, `X-Auth-Request-Access-Token`,
+`X-Forwarded-Access-Token`, `X-Authenticated-User`, `X-Authenticated-Userid`, `X-User`,
+`Remote-Groups`, `Remote-Name`, `Remote-Email`, `X-Remote-Group`, `X-WebAuth-Groups`,
+`X-WebAuth-Email` and `X-WebAuth-Role`; the client-certificate names
 `X-Forwarded-Client-Cert`, `X-Client-Cert`, `SSL-Client-Cert`, `X-SSL-Cert`, `X-SSL-Client-Cert`,
-`X-SSL-Client-Verify`, `X-SSL-Client-DN`, `X-SSL-Client-S-DN` and `X-SSL-Client-I-DN`; and the
-method-override names `X-HTTP-Method-Override`, `X-HTTP-Method` and `X-Method-Override` -- names a
+`X-SSL-Client-Verify`, `X-SSL-Client-DN`, `X-SSL-Client-S-DN`, `X-SSL-Client-I-DN`, `X-Client-DN`,
+`Client-Cert`, `Client-Cert-Chain`, `X-Forwarded-Tls-Client-Cert`, `X-Forwarded-Tls-Client-Cert-Info`,
+`SSL-Client-Verify`, `SSL-Client-Subject-DN`, `SSL-Client-Issuer-DN`, `SSL-Client-S-DN` and
+`SSL-Client-I-DN`; and the method-override names `X-HTTP-Method-Override`, `X-HTTP-Method`,
+`X-Method-Override` and `X-Original-Method` -- names a
 backend may read as the authenticated user, as a client certificate a proxy in front of it verified,
 or as the method to run in place of the one on the request line. The gateway makes none of these
 statements itself, so a copy that reached an upstream would be the caller's own: an upstream that
 trusts `X-Remote-User` would take an anonymous caller's word for it, and a framework that honours
 `X-HTTP-Method-Override` would run a method the route's allowed methods never admitted. The class
 lists the names the gateway knows; a header of the same kind that is not listed is an ordinary client
-header, which a route withholds with a negative-list entry or by declaring a positive-list.
+header, which a route withholds with a negative-list entry or by declaring a positive-list. The
+principal headers of a cloud platform or an API-management product (`X-Amzn-Oidc-*`,
+`X-MS-Client-Principal*`, `X-Goog-Authenticated-User-*`, `Cf-Access-*`, `X-Consumer-*`) are such
+headers: a deployment whose upstream trusts one of them withholds it that way.
 
 Every name in the set is matched on its *separator-folded* spelling --
 lower-cased with each `_` mapped to `-` -- so `X_Real_IP` and `X-Real_IP` are withheld exactly as
@@ -359,10 +368,14 @@ or `X-Real-IP`. The value is a fixed string from the configuration, never the ca
 . the mediated bearer -- gateway-owned transport truth replaces operator configuration.
 
 Two rules hold for what steps 1 to 3 take from the client. A header the client sent on several lines
-crosses with every line, joined with a comma and a space; no line is dropped. And the client's own
+crosses with every line, joined with a comma and a space; no line of a list-valued field is
+dropped. `Authorization`, `Sec-Fetch-Site`, `Sec-Fetch-Mode` and `Sec-Fetch-Dest` are the exception:
+the gateway judges their first line, and only that line crosses. And the client's own
 copy of every header that its `Connection` field nominates is removed before step 4 (RFC 9110,
 section 7.6.1), so a nomination never removes a `set_headers` value, a regenerated forwarding
-header or the mediated bearer.
+header or the mediated bearer. It does not remove a member of the never-forward set that
+`headers_allow` re-admitted either: such a header is the statement of a trusted component in front
+of the gateway, which a client must not be able to delete by naming it.
 
 [[_cookies]]
 == `cookies`

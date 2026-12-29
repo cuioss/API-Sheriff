@@ -126,6 +126,33 @@ class ForwardPolicyClientHeaderIntegrityTest {
 
             assertEquals(only, valueOf(headers, "X-List"));
         }
+
+        @Test
+        @DisplayName("a repeated Authorization crosses as the line the gateway validated, never joined")
+        void repeatedAuthorizationCrossesAsItsFirstLine() {
+            // Arrange — the gateway validates the first line; the second is a token it never saw
+            Map<String, List<String>> client = Map.of(
+                    "Authorization", List.of("Bearer validated", "Bearer unseen"), "X-List", List.of("a", "b"));
+
+            // Act
+            Map<String, String> headers = forwarded(client, allow("Authorization", "X-List"));
+
+            // Assert
+            assertAll("a route that re-admits Authorization",
+                    () -> assertEquals("Bearer validated", valueOf(headers, "Authorization"),
+                            "the upstream must be handed no credential the gateway did not judge"),
+                    () -> assertEquals("a, b", valueOf(headers, "X-List"),
+                            "control: a list-valued header beside it still crosses whole"));
+        }
+
+        @ParameterizedTest(name = "{0}")
+        @ValueSource(strings = {"Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest", "sec-fetch-site"})
+        @DisplayName("repeated fetch metadata crosses as the line the gateway judged")
+        void repeatedFetchMetadataCrossesAsItsFirstLine(String name) {
+            Map<String, String> headers = forwarded(Map.of(name, List.of("same-origin", "cross-site")), forwardAll());
+
+            assertEquals("same-origin", valueOf(headers, name));
+        }
     }
 
     @Nested
@@ -180,6 +207,27 @@ class ForwardPolicyClientHeaderIntegrityTest {
             assertEquals("fixed", valueOf(headers, "X-Static"),
                     "a client can neither remove nor replace a header the operator sets");
         }
+
+        @ParameterizedTest(name = "{0}")
+        @ValueSource(strings = {"X-Forwarded-User", "x-forwarded-user", "X_Forwarded_User", "Authorization"})
+        @DisplayName("a nomination does not remove a never-forward header the route re-admitted")
+        void nominationDoesNotRemoveAReadmittedHeader(String nominated) {
+            // Arrange — a trusted component in front of the gateway sets the headers; the client names one
+            Map<String, List<String>> client = Map.of(
+                    "Connection", List.of(nominated + ", X-Hop"), "X-Forwarded-User", List.of("alice"),
+                    "Authorization", List.of("Bearer t"), "X-Hop", List.of("a"));
+
+            // Act
+            Map<String, String> headers = forwarded(client,
+                    allow("X-Forwarded-User", "Authorization", "X-Hop"));
+
+            // Assert
+            assertAll("a route that re-admits trust headers",
+                    () -> assertEquals("alice", valueOf(headers, "X-Forwarded-User")),
+                    () -> assertEquals("Bearer t", valueOf(headers, "Authorization")),
+                    () -> assertNull(valueOf(headers, "X-Hop"),
+                            "control: an ordinary nominated header is still removed"));
+        }
     }
 
     @Nested
@@ -190,7 +238,9 @@ class ForwardPolicyClientHeaderIntegrityTest {
         @ValueSource(strings = {
                 "X-Forwarded-User", "X-Remote-User", "X-Forwarded-Client-Cert", "X-SSL-Client-Cert",
                 "X-SSL-Client-Verify", "X-SSL-Client-S-DN", "X-HTTP-Method-Override", "X_Remote_User",
-                "x-http-method-override", "X-Auth-Request-User", "Remote-User"})
+                "x-http-method-override", "X-Auth-Request-User", "Remote-User", "Client-Cert",
+                "X-Forwarded-Tls-Client-Cert", "ssl-client-subject-dn", "SSL_CLIENT_S_DN",
+                "X-Auth-Request-Access-Token", "Remote-Groups", "X-WebAuth-Role", "X-Original-Method"})
         @DisplayName("forward-all withholds the header while an ordinary header crosses")
         void forwardAllWithholdsTheHeader(String name) {
             // Arrange — an anonymous caller claims an identity, a client certificate or another method

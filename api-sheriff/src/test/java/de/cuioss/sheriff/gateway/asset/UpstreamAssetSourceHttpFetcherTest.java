@@ -99,6 +99,8 @@ class UpstreamAssetSourceHttpFetcherTest {
                         .code(200)
                         .addHeader("Content-Type", "text/javascript")
                         .addHeader("X-Trace", "trace-1")
+                        .addHeader("Vary", "Accept-Encoding")
+                        .addHeader("Vary", "Cookie")
                         .body(SMALL_BODY)
                         .build());
             }
@@ -123,7 +125,7 @@ class UpstreamAssetSourceHttpFetcherTest {
     }
 
     @Test
-    @DisplayName("Should stream a small body and map the first value per header name")
+    @DisplayName("Should stream a small body and keep every line of each header")
     void shouldStreamBodyAndMapHeaders(URIBuilder uriBuilder) throws Exception {
         // Arrange
         URI target = uriBuilder.addPathSegments("assets", "small.js").build();
@@ -137,7 +139,9 @@ class UpstreamAssetSourceHttpFetcherTest {
                 () -> assertEquals(SMALL_BODY, new String(fetched.body(), StandardCharsets.UTF_8),
                         "the streamed body is delivered intact when under the cap"),
                 () -> assertEquals("text/javascript", headerValue(fetched.headers(), "Content-Type"),
-                        "each header contributes its first value"),
+                        "a header sent once is kept as it is"),
+                () -> assertEquals("Accept-Encoding, Cookie", headerValue(fetched.headers(), "Vary"),
+                        "a header the origin sent on two lines keeps both, joined"),
                 () -> assertEquals("trace-1", headerValue(fetched.headers(), "X-Trace")));
     }
 

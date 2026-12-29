@@ -52,8 +52,14 @@ public final class ResponseEnds {
     private static final String RESPONSE_ALREADY_ENDED = "The response was ended by another writer while its end waited";
     /** The HTTP/2 error code {@code NO_ERROR}: the stream is ended without signalling a fault. */
     private static final long HTTP2_NO_ERROR = 0L;
-    /** The HTTP/2 error code {@code INTERNAL_ERROR}: the stream ends on a fault of the answering side. */
-    private static final long HTTP2_INTERNAL_ERROR = 2L;
+    /**
+     * The HTTP/2 error code {@code CANCEL}, with which a cut-off answer is reset. Any reset before the
+     * end of a stream tells the client that the answer is incomplete; this code is one of the two the
+     * transport does not count against its bound on the resets a connection sends
+     * ({@code NO_ERROR} is the other), so answers cut off by an upstream cannot end the connection
+     * that other streams share.
+     */
+    private static final long HTTP2_CANCEL = 8L;
     private static final String SET_COOKIE_HEADER = "Set-Cookie";
     private static final String CACHE_CONTROL_HEADER = "Cache-Control";
     private static final String NO_STORE = "no-store";
@@ -180,9 +186,10 @@ public final class ResponseEnds {
      *       tell the client the body is incomplete. A body framed by the close of the connection — an
      *       HTTP/1.0 client — cannot carry that signal; nothing the gateway could send would.</li>
      *   <li><strong>HTTP/2, request body ended</strong> — the stream is reset with
-     *       {@code INTERNAL_ERROR} at once; the connection's other streams are untouched.</li>
+     *       {@code CANCEL} at once; the connection's other streams are untouched, and the reset is
+     *       not counted against the transport's bound on sent resets.</li>
      *   <li><strong>HTTP/2, request body still open</strong> — the gateway stops receiving the body at
-     *       once, as {@link #endResponse} does, and resets the stream with {@code INTERNAL_ERROR} once
+     *       once, as {@link #endResponse} does, and resets the stream with {@code CANCEL} once
      *       request data stops arriving or the time cap passes, for the reason that rule gives: a
      *       reset written while request data is still on the way draws one transport reset per frame
      *       that arrives after it.</li>
@@ -202,7 +209,7 @@ public final class ResponseEnds {
             return;
         }
         if (request.isEnded()) {
-            response.reset(HTTP2_INTERNAL_ERROR);
+            response.reset(HTTP2_CANCEL);
             return;
         }
         DispatchStage.InboundBody armed = ctx.get(INBOUND_BODY_KEY);
@@ -213,7 +220,7 @@ public final class ResponseEnds {
         }
         EarlyResponseEnd.endWhenQuiet(request, () -> {
             if (!response.ended()) {
-                response.reset(HTTP2_INTERNAL_ERROR);
+                response.reset(HTTP2_CANCEL);
             }
             return Future.succeededFuture();
         }, () -> {

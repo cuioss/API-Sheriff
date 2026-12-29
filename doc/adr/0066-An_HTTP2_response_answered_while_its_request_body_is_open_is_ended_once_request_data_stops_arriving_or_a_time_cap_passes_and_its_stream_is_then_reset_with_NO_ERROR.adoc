@@ -70,7 +70,7 @@ call runs. The relay and the gRPC trailers-only status writer end their response
 seam as every answer the edge writes itself. A new writer inherits the rule by using the seam. One
 response is not ended at all: a relayed answer that fails after its head was written is aborted
 (`ResponseEnds.abortTruncatedResponse`) -- the HTTP/1.x connection closed without the terminating
-chunk, the HTTP/2 stream reset with `INTERNAL_ERROR` -- because ending it would present a cut-off
+chunk, the HTTP/2 stream reset with `CANCEL` -- because ending it would present a cut-off
 answer as a whole one. For a response that is ended, the
 decision has exactly two branches:
 

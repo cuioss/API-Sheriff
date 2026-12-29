@@ -129,6 +129,11 @@ class WebSocketRelayContractTest {
 
     /** Far below Vert.x's closing timeout of ten seconds, which ends a close nobody completes. */
     private static final long CLOSE_COMPLETION_CEILING_MILLIS = 5_000;
+    /**
+     * How long the relay may take to end the connection of a client that never reads: the idle
+     * timeout, the relay's closing deadline and a margin, well below the idle timeout of a listener.
+     */
+    private static final long NEVER_READING_CEILING_MILLIS = 25_000;
 
     private static final String SUBPROTOCOL = "graphql-transport-ws";
 
@@ -303,6 +308,28 @@ class WebSocketRelayContractTest {
                     () -> assertTrue(closeTookMillis < CLOSE_COMPLETION_CEILING_MILLIS, "the close took "
                             + closeTookMillis + " ms from the relay's close frame: a relay that leaves the leg "
                             + "paused never reads the client's answer and waits out the closing timeout"));
+        }
+
+        @Test
+        @DisplayName("a relay closed while it is held back ends the connection of a client that never reads")
+        void closeWhileHeldBackEndsAClientThatNeverReads() throws Exception {
+            // Arrange — the relay gives an idle relay up after two seconds
+            int relayPort = relayOver(echoUpstream(_ -> {
+            }), WebSocketRelayStage.UPSTREAM_HANDSHAKE_TIMEOUT_MILLIS, HELD_IDLE_SECONDS);
+
+            // Act — the client floods pings and reads nothing, neither a pong nor the relay's close
+            // frame, and goes on sending for as long as the relay takes a byte
+            try (RawClient client = RawClient.upgrade(relayPort, List.of())) {
+                Flood flood = client.floodWithoutReading(maskedPing());
+                long closedAfterMillis = client.millisUntilClosedWhileSending(maskedPing(), NEVER_READING_CEILING_MILLIS);
+
+                // Assert
+                assertAll("a relay that ended against a client that reads nothing",
+                        () -> assertTrue(flood.heldBack(), "the client was held back"),
+                        () -> assertTrue(closedAfterMillis >= 0, "the relay never closed the client's connection within "
+                                + NEVER_READING_CEILING_MILLIS + " ms: its close frame waits for a peer that takes "
+                                + "nothing, and nothing else ends the connection"));
+            }
         }
 
         @Test
@@ -895,6 +922,32 @@ class WebSocketRelayContractTest {
                 }
             }
             return new Flood(false, sent);
+        }
+
+        /**
+         * Goes on writing {@code frame} without ever reading, for as long as the peer takes bytes, until
+         * the peer has closed the connection.
+         *
+         * @return the milliseconds until a write failed because the connection is gone, {@code -1} when
+         *         it was still there after {@code ceilingMillis}
+         */
+        long millisUntilClosedWhileSending(byte[] frame, long ceilingMillis) throws InterruptedException {
+            long startNanos = System.nanoTime();
+            ByteBuffer buffer = ByteBuffer.wrap(frame);
+            while (TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos) < ceilingMillis) {
+                try {
+                    channel.configureBlocking(false);
+                    if (!buffer.hasRemaining()) {
+                        buffer.rewind();
+                    }
+                    if (channel.write(buffer) == 0) {
+                        TimeUnit.MILLISECONDS.sleep(20);
+                    }
+                } catch (IOException _) {
+                    return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
+                }
+            }
+            return -1;
         }
 
         /**

@@ -441,13 +441,13 @@ class GatewayEdgeEarlyResponseResetTest {
      * A relay that fails mid-stream, after the response head has been written, on an upload whose body
      * is still open. The relay leaves the truncated response to its failure path, which must not end it
      * as if it were whole: the request body is stopped as the end rule stops it, and the stream is then
-     * reset with {@code INTERNAL_ERROR}, so the client sees a failed response and not a complete one,
+     * reset with {@code CANCEL}, so the client sees a failed response and not a complete one,
      * and the connection carries on. The upstream connection is dropped only once the client has received the
      * head, so the failure is a mid-stream one and not a relay that failed to start.
      */
     @Test
-    @DisplayName("an upstream body failing mid-stream on an open HTTP/2 upload: the stream is reset with INTERNAL_ERROR")
-    void midStreamRelayFailureIsEndedThroughTheEndRule() throws Exception {
+    @DisplayName("an upstream body failing mid-stream on an open HTTP/2 upload: the stream is reset with CANCEL")
+    void midStreamRelayFailureResetsTheOpenUploadStream() throws Exception {
         HttpClient http2Client = client(HttpVersion.HTTP_2);
         Upload upload = startUpload(http2Client, frontPort, "POST", "/up" + PARTIAL + "-upload", Map.of());
         HttpConnection connection = upload.request().connection();
@@ -467,10 +467,10 @@ class GatewayEdgeEarlyResponseResetTest {
         Answer after = sendAfter(http2Client, frontPort);
 
         assertAll("a relay failing mid-stream on an open HTTP/2 upload",
-                () -> assertEquals(2L, assertInstanceOf(StreamResetException.class, truncation).getCode(),
+                () -> assertEquals(8L, assertInstanceOf(StreamResetException.class, truncation).getCode(),
                         "the truncated body must fail at the client, never end as a whole answer"),
-                () -> assertEquals(2L, assertInstanceOf(StreamResetException.class, streamEnd).getCode(),
-                        "the stream must be reset by the gateway with INTERNAL_ERROR"),
+                () -> assertEquals(8L, assertInstanceOf(StreamResetException.class, streamEnd).getCode(),
+                        "the stream must be reset by the gateway with CANCEL"),
                 () -> assertEquals(200, after.response().statusCode(), "a further stream is served"),
                 () -> assertSame(connection, after.connection(), "the further stream reuses the connection"),
                 () -> assertFalse(connectionLost.get(), "the connection must neither close nor receive GOAWAY"),

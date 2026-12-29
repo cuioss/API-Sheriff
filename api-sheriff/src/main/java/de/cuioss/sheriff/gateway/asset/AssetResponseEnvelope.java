@@ -111,6 +111,16 @@ public class AssetResponseEnvelope {
     public static final String WWW_AUTHENTICATE = "WWW-Authenticate";
     /** The {@code Strict-Transport-Security} response header name (always stripped). */
     public static final String STRICT_TRANSPORT_SECURITY = "Strict-Transport-Security";
+    /**
+     * Further response fields by which an answer binds the whole origin it is served from, beyond the
+     * one resource (always stripped), all lower case: the scope of a service worker, the clearing of
+     * the origin's stored data, where the browser reports the origin's traffic, an alternative
+     * service for the origin, and the internal-redirect fields a server in front of the gateway would
+     * act on. Bounded by knowledge, like the gateway's other header sets: a field not named here
+     * passes, unless the gateway emits one of the same name, which replaces it.
+     */
+    static final Set<String> ORIGIN_WIDE_STATEMENTS = Set.of("service-worker-allowed", "clear-site-data", "nel",
+            "report-to", "reporting-endpoints", "alt-svc", "x-accel-redirect", "x-sendfile");
     /** The name prefix of every CORS response field (always stripped), matched case-insensitively. */
     public static final String ACCESS_CONTROL_PREFIX = "Access-Control-";
 
@@ -279,14 +289,16 @@ public class AssetResponseEnvelope {
     }
 
     /**
-     * @return whether the header would redirect the user, challenge for credentials or set the
-     *         transport policy of the gateway's host — statements a source never makes for it
+     * @return whether the header would redirect the user, challenge for credentials, set the
+     *         transport policy of the gateway's host or make another statement that binds the whole
+     *         origin ({@link #ORIGIN_WIDE_STATEMENTS}) — statements a source never makes for it
      */
     private static boolean speaksForTheGatewayHost(String headerName) {
         return LOCATION.equalsIgnoreCase(headerName)
                 || REFRESH.equalsIgnoreCase(headerName)
                 || WWW_AUTHENTICATE.equalsIgnoreCase(headerName)
-                || STRICT_TRANSPORT_SECURITY.equalsIgnoreCase(headerName);
+                || STRICT_TRANSPORT_SECURITY.equalsIgnoreCase(headerName)
+                || ORIGIN_WIDE_STATEMENTS.contains(headerName.toLowerCase(Locale.ROOT));
     }
 
     private static boolean isStorageDirective(String headerName) {

@@ -106,9 +106,15 @@ class ProvenanceHeaderPolicyIT extends BaseIntegrationTest {
             "X-Forwarded-User", "X-Forwarded-Email", "X-Forwarded-Groups", "X-Forwarded-Preferred-Username",
             "X-Remote-User", "Remote-User", "X-WebAuth-User", "X-Auth-Request-User", "X-Auth-Request-Email",
             "X-Auth-Request-Groups", "X-Auth-Request-Preferred-Username",
+            "X-Auth-Request-Access-Token", "X-Forwarded-Access-Token", "X-Authenticated-User",
+            "X-Authenticated-Userid", "X-User", "Remote-Groups", "Remote-Name", "Remote-Email",
+            "X-Remote-Group", "X-WebAuth-Groups", "X-WebAuth-Email", "X-WebAuth-Role",
             "X-Forwarded-Client-Cert", "X-Client-Cert", "SSL-Client-Cert", "X-SSL-Cert", "X-SSL-Client-Cert",
-            "X-SSL-Client-Verify", "X-SSL-Client-DN", "X-SSL-Client-S-DN", "X-SSL-Client-I-DN",
-            "X-HTTP-Method-Override", "X-HTTP-Method", "X-Method-Override");
+            "X-SSL-Client-Verify", "X-SSL-Client-DN", "X-SSL-Client-S-DN", "X-SSL-Client-I-DN", "X-Client-DN",
+            "Client-Cert", "Client-Cert-Chain", "X-Forwarded-Tls-Client-Cert",
+            "X-Forwarded-Tls-Client-Cert-Info", "SSL-Client-Verify", "SSL-Client-Subject-DN",
+            "SSL-Client-Issuer-DN", "SSL-Client-S-DN", "SSL-Client-I-DN",
+            "X-HTTP-Method-Override", "X-HTTP-Method", "X-Method-Override", "X-Original-Method");
 
     /** The one member {@code provenance-positive-list} names in its {@code headers_allow}. */
     private static final String READMITTED = "X-Forwarded-Server";

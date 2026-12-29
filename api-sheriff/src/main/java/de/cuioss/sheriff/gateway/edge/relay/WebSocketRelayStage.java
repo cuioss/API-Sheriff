@@ -235,6 +235,13 @@ public final class WebSocketRelayStage {
      * The legs' drain handlers resume it as well; the look covers what they do not report.
      */
     private static final long BACKPRESSURE_POLL_MILLIS = 50L;
+    /**
+     * How long after its end a relay leaves a connection to close on its own, in milliseconds. A leg
+     * closes when its peer answers the close frame; a peer that takes no bytes never receives that
+     * frame, and the closing timeout of the transport starts only once the frame is written. What is
+     * left of either connection at this point is closed by the relay.
+     */
+    static final long CLOSING_DEADLINE_MILLIS = 10_000L;
 
     /**
      * How long the upstream may take to answer the WebSocket handshake once the dial has started, in
@@ -905,7 +912,6 @@ public final class WebSocketRelayStage {
             heldBack = false;
             resumeUnlessClosed(clientWs);
             resumeUnlessClosed(upstreamWs);
-            resumeConnectionsOnceDelivered();
         }
 
         private static void resumeUnlessClosed(WebSocketBase leg) {
@@ -919,46 +925,86 @@ public final class WebSocketRelayStage {
          * delivery the resumed legs have just scheduled, and only when the relay has not been held
          * back again by then. A relay held back again in the middle of that delivery has left frames
          * in a leg's queue, and a connection resumed over such a queue feeds it without bound
-         * ({@link ConnectionReads}); it stays paused until the relay next resumes.
-         * <p>
-         * Of a relay that has ended, only a connection whose channel takes bytes again is resumed. One
-         * that still takes none has a peer that reads nothing, the close frame included; handling its
-         * pings again would answer each one into a buffer nobody empties. It is looked at again until
-         * its channel takes bytes — a peer that reads again then has its answer to the close frame
-         * read — or until the channel is gone, which Vert.x's closing timeout sees to.
+         * ({@link ConnectionReads}); it stays paused until the relay next resumes. The connections
+         * of a relay that has ended are left to {@link #watchClosingConnections}.
          */
         private void resumeConnectionsOnceDelivered() {
             if (!clientReadsPaused && !upstreamReadsPaused) {
                 return;
             }
             clientContext.runOnContext(_ -> {
-                if (heldBack) {
+                if (heldBack || closed) {
                     return;
                 }
-                clientReadsPaused = clientReadsPaused && staysPaused(clientChannel);
-                upstreamReadsPaused = upstreamReadsPaused && staysPaused(upstreamChannel);
-                if (clientReadsPaused || upstreamReadsPaused) {
-                    vertx.setTimer(BACKPRESSURE_POLL_MILLIS, _ -> resumeConnectionsOnceDelivered());
+                if (clientReadsPaused) {
+                    resumeReads(clientChannel);
+                    clientReadsPaused = false;
+                }
+                if (upstreamReadsPaused) {
+                    resumeReads(upstreamChannel);
+                    upstreamReadsPaused = false;
+                }
+            });
+        }
+
+        private static void resumeReads(@Nullable Channel channel) {
+            if (channel != null && channel.isActive()) {
+                ConnectionReads.resume(channel);
+            }
+        }
+
+        /**
+         * Looks after both connections from the end of the relay until they are gone.
+         * <p>
+         * The end of the relay does not end the reading: a closing leg still answers every ping its
+         * peer sends, and the relay no longer sees those frames. So a connection whose channel takes
+         * no bytes is paused here as it is while the relay runs — its peer reads nothing, the close
+         * frame included, and each ping handled would be answered into a buffer nobody empties — and
+         * one whose channel takes bytes again is resumed, so that the answer of a peer that reads
+         * again to the close frame is read.
+         * <p>
+         * A peer that never reads again would hold its connection for good: the closing timeout of the
+         * transport starts when the close frame is written, which never happens for it. Whatever is
+         * left of either connection {@link #CLOSING_DEADLINE_MILLIS} after the end is therefore closed
+         * at the channel.
+         */
+        private void watchClosingConnections() {
+            long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(CLOSING_DEADLINE_MILLIS);
+            vertx.setPeriodic(BACKPRESSURE_POLL_MILLIS, timerId -> {
+                boolean expired = System.nanoTime() - deadlineNanos >= 0;
+                clientReadsPaused = holdClosingConnection(clientChannel, clientReadsPaused, expired);
+                upstreamReadsPaused = holdClosingConnection(upstreamChannel, upstreamReadsPaused, expired);
+                if (expired || isGone(clientChannel) && isGone(upstreamChannel)) {
+                    vertx.cancelTimer(timerId);
                 }
             });
         }
 
         /**
-         * Resumes a paused connection unless it has to stay paused.
+         * One look at the connection of an ended relay: closed when the deadline has passed, paused
+         * while its channel takes no bytes, resumed once it takes them again.
          *
-         * @param channel the channel of a leg whose connection the relay paused
-         * @return whether the connection stays paused: only that of an ended relay whose channel is
-         *         still there and still takes no bytes
+         * @return whether the connection is paused after this look
          */
-        private boolean staysPaused(@Nullable Channel channel) {
+        private static boolean holdClosingConnection(@Nullable Channel channel, boolean paused, boolean expired) {
             if (channel == null || !channel.isActive()) {
                 return false;
             }
-            if (closed && !channel.isWritable()) {
-                return true;
+            if (expired) {
+                ConnectionReads.closeAtOnce(channel);
+                return false;
             }
-            ConnectionReads.resume(channel);
+            if (!channel.isWritable()) {
+                return paused || ConnectionReads.pause(channel);
+            }
+            if (paused) {
+                ConnectionReads.resume(channel);
+            }
             return false;
+        }
+
+        private static boolean isGone(@Nullable Channel channel) {
+            return channel == null || !channel.isActive();
         }
 
         private void cancelBackpressurePoll() {
@@ -1031,6 +1077,7 @@ public final class WebSocketRelayStage {
             releaseHeldLegs();
             closeLeg(clientWs, code, reason);
             closeLeg(upstreamWs, code, reason);
+            watchClosingConnections();
         }
 
         private static void closeLeg(WebSocketBase ws, short code, @Nullable String reason) {

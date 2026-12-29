@@ -22,6 +22,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -86,13 +87,16 @@ import org.jspecify.annotations.Nullable;
  *   <li><strong>A repeated header crosses whole.</strong> A client may send a field on several
  *       lines (RFC 9110 section 5.3). Every line of a copied header crosses, joined in order by
  *       {@code ", "} into the one line the section defines as equivalent — never the first line
- *       alone, which would cut a list-valued field such as {@code Accept} short.</li>
+ *       alone, which would cut a list-valued field such as {@code Accept} short. The exception is a
+ *       header of which the gateway itself judges one value — {@code Authorization} and the
+ *       {@code Sec-Fetch-*} metadata: it crosses as the judged first line alone.</li>
  *   <li><strong>A header the client's {@code Connection} field nominates does not cross.</strong>
  *       Each token of the request's {@code Connection} names a field meant for the hop the gateway
  *       terminates (RFC 9110 section 7.6.1), so the client's copy of that field is removed. Only
  *       what the client sent is removed: the nomination is read before {@code set_headers}, the
  *       regenerated forwarding headers and the mediated bearer are applied, so a client cannot use
- *       it to strip a header the gateway adds.</li>
+ *       it to strip a header the gateway adds, and a re-admitted member of the never-forward set
+ *       is not removed either.</li>
  *   <li><strong>The {@code Cookie} header is rebuilt, never copied.</strong> No forward mode copies
  *       the client's {@code Cookie}: the header is governed by the route's {@code cookies} block
  *       alone, and {@link #admittedCookiePairs} decides which of its pairs cross. The gateway's own
@@ -187,6 +191,14 @@ public final class ForwardPolicyStage {
     private static final String CONNECTION = "Connection";
     /** The separator that joins the lines of a repeated header into one (RFC 9110 section 5.3). */
     private static final String FIELD_LINE_SEPARATOR = ", ";
+    /**
+     * The copied headers of which the gateway itself judges exactly one value, the first line, all
+     * lower case: the bearer token it validates and the fetch metadata its CSRF defence reads. Each
+     * crosses as that judged line alone, so the upstream is handed no value the gateway did not
+     * judge; none of them is a list-valued field, so nothing of a well-formed request is lost.
+     */
+    private static final Set<String> JUDGED_ON_FIRST_LINE = Set.of("authorization", "sec-fetch-site",
+            "sec-fetch-mode", "sec-fetch-dest");
     /** The separator the rebuilt {@code Cookie} header joins its kept pairs with (RFC 6265 §5.4). */
     private static final String COOKIE_PAIR_SEPARATOR = "; ";
 
@@ -411,7 +423,7 @@ public final class ForwardPolicyStage {
             if (isSkippedByModeCopy(name)) {
                 continue;
             }
-            joinedValue(request.headerValues(name)).ifPresent(value -> headers.put(name, value));
+            forwardedValue(name, request.headerValues(name)).ifPresent(value -> headers.put(name, value));
         }
     }
 
@@ -420,11 +432,22 @@ public final class ForwardPolicyStage {
      * joined by {@code ", "} — the combination RFC 9110 section 5.3 defines as equivalent to the
      * separate lines. A header sent once crosses as it is.
      *
-     * @param values every line of one client header, in arrival order
-     * @return the joined value, empty when the client sent no line of that header
+     * <p>
+     * A header of {@link #JUDGED_ON_FIRST_LINE} is the exception: it crosses as its first line alone,
+     * the one the gateway judged.
+     *
+     * @param name   the header's name
+     * @param values every line of that client header, in arrival order
+     * @return the value to forward, empty when the client sent no line of that header
      */
-    private static Optional<String> joinedValue(List<String> values) {
-        return values.isEmpty() ? Optional.empty() : Optional.of(String.join(FIELD_LINE_SEPARATOR, values));
+    private static Optional<String> forwardedValue(String name, List<String> values) {
+        if (values.isEmpty()) {
+            return Optional.empty();
+        }
+        if (JUDGED_ON_FIRST_LINE.contains(name.toLowerCase(Locale.ROOT))) {
+            return Optional.of(values.getFirst());
+        }
+        return Optional.of(String.join(FIELD_LINE_SEPARATOR, values));
     }
 
     /**
@@ -432,6 +455,10 @@ public final class ForwardPolicyStage {
      * is addressed to the hop the gateway terminates (RFC 9110 section 7.6.1). Every line of
      * {@code Connection} is read, each split on commas; a token is compared with the copied names
      * case-insensitively.
+     * <p>
+     * A member of the never-forward set is left alone: it is in the copy only because the route's
+     * positive-list re-admitted it, as a header a trusted component in front of the gateway sets, and
+     * a client must not be able to delete that component's statement by naming it.
      * <p>
      * Runs after everything copied from the client — the mode copy, the rebuilt {@code Cookie}, the
      * protocol set — and before everything the gateway adds, so no nomination reaches
@@ -441,7 +468,7 @@ public final class ForwardPolicyStage {
         for (String line : request.headerValues(CONNECTION)) {
             for (String token : line.split(",")) {
                 String nominated = token.strip();
-                if (!nominated.isEmpty()) {
+                if (!nominated.isEmpty() && !ConnectionHeaders.isRequestStripped(nominated)) {
                     headers.remove(nominated);
                 }
             }
@@ -463,7 +490,7 @@ public final class ForwardPolicyStage {
             if (values.isEmpty() || isSkippedByModeCopy(name) || isDenied(name, denied)) {
                 continue;
             }
-            headers.put(name, String.join(FIELD_LINE_SEPARATOR, values));
+            forwardedValue(name, values).ifPresent(value -> headers.put(name, value));
         }
     }
 
@@ -719,7 +746,7 @@ public final class ForwardPolicyStage {
             if (isDenied(name, denied)) {
                 continue;
             }
-            joinedValue(request.headerValues(name)).ifPresent(value -> headers.put(name, value));
+            forwardedValue(name, request.headerValues(name)).ifPresent(value -> headers.put(name, value));
         }
     }
 

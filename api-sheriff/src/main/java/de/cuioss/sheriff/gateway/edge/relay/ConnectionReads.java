@@ -63,11 +63,22 @@ final class ConnectionReads {
      */
     static boolean pause(@Nullable Channel channel) {
         VertxConnection connection = connectionOf(channel);
-        if (connection == null) {
+        if (channel == null || connection == null) {
             return false;
         }
         onEventLoop(channel, connection::doPause);
         return true;
+    }
+
+    /**
+     * Closes a channel at once, past its pipeline. The close Vert.x offers for a WebSocket connection
+     * first writes a close frame and waits for the peer's answer, which a peer that takes no bytes
+     * never gives; the channel's own close discards what is still to be written and closes the socket.
+     *
+     * @param channel the channel to close
+     */
+    static void closeAtOnce(Channel channel) {
+        channel.eventLoop().execute(() -> channel.unsafe().close(channel.voidPromise()));
     }
 
     /**
@@ -78,7 +89,7 @@ final class ConnectionReads {
      */
     static void resume(@Nullable Channel channel) {
         VertxConnection connection = connectionOf(channel);
-        if (connection != null) {
+        if (channel != null && connection != null) {
             onEventLoop(channel, connection::doResume);
         }
     }

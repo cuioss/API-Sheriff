@@ -116,11 +116,17 @@ public class ConnectionHeaders {
             "x-forwarded-user", "x-forwarded-email", "x-forwarded-groups", "x-forwarded-preferred-username",
             "x-remote-user", "remote-user", "x-webauth-user",
             "x-auth-request-user", "x-auth-request-email", "x-auth-request-groups",
-            "x-auth-request-preferred-username",
+            "x-auth-request-preferred-username", "x-auth-request-access-token", "x-forwarded-access-token",
+            "x-authenticated-user", "x-authenticated-userid", "x-user",
+            "remote-groups", "remote-name", "remote-email", "x-remote-group",
+            "x-webauth-groups", "x-webauth-email", "x-webauth-role",
             "x-forwarded-client-cert", "x-client-cert", "ssl-client-cert", "x-ssl-cert",
             "x-ssl-client-cert", "x-ssl-client-verify", "x-ssl-client-dn", "x-ssl-client-s-dn",
-            "x-ssl-client-i-dn",
-            "x-http-method-override", "x-http-method", "x-method-override");
+            "x-ssl-client-i-dn", "x-client-dn",
+            "client-cert", "client-cert-chain", "x-forwarded-tls-client-cert", "x-forwarded-tls-client-cert-info",
+            "ssl-client-verify", "ssl-client-subject-dn", "ssl-client-issuer-dn", "ssl-client-s-dn",
+            "ssl-client-i-dn",
+            "x-http-method-override", "x-http-method", "x-method-override", "x-original-method");
     /**
      * The connection-specific and framing response headers, all lower case.
      * <p>

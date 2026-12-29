@@ -119,7 +119,7 @@ class UpstreamAssetBodyDeadlineTest {
 
     @RepeatedTest(5)
     @DisplayName("an origin that stalls inside the body is given up at the read budget")
-    void stalledBodyIsGivenUpAtTheBudget() throws Exception {
+    void stalledBodyIsGivenUpAtTheBudget() {
         // Arrange — head and 20 of 100 body bytes arrive at once, the rest not within the test
         serveOnce(STALL);
         UpstreamFetcher fetcher = UpstreamAssetSource.httpFetcher(CONNECT_TIMEOUT, READ_BUDGET, CAP);

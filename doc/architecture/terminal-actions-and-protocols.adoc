@@ -112,7 +112,9 @@ image::../resources/diagrams/asset-and-redirect-actions.svg[Asset terminal actio
   `Content-Type` from the extension map, `X-Content-Type-Options: nosniff`, `Cache-Control:
   no-store` on authenticated routes with every other storage directive of the source removed there,
   and stripping of any source `Set-Cookie`, `Location`, `Refresh`, `WWW-Authenticate`,
-  `Strict-Transport-Security` and `Access-Control-*`, hop-by-hop/framing
+  `Strict-Transport-Security`, `Access-Control-*` and the origin-wide fields `Service-Worker-Allowed`,
+  `Clear-Site-Data`, `NEL`, `Report-To`, `Reporting-Endpoints`, `Alt-Svc`, `X-Accel-Redirect` and
+  `X-Sendfile`, hop-by-hop/framing
   headers, HTTP/2 pseudo-headers, and upstream identity headers (unless `keep_identity_headers:
   true`). The gateway's own security and CORS headers replace a source header of the same name,
   `Vary` is merged, a `405` carries `Allow: GET, HEAD`, and an answer of status `400` or above

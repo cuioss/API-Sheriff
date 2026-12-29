@@ -140,7 +140,7 @@ the body is rejected as `REQUEST_BODY_TIMEOUT`:
 
 * *Before the response head* the dispatch fails as the request's: `408` (`INPUT_VALIDATION`).
 * *After the response head* the reset fails the relay. An answer whose head is unwritten ends with the upstream's
-  status and no body; one whose head is written is aborted (HTTP/1.x: connection closed, HTTP/2: `INTERNAL_ERROR`).
+  status and no body; one whose head is written is aborted (HTTP/1.x: connection closed, HTTP/2: `CANCEL`).
 
 *Amendment: an answer whose head was not yet written is unstorable.* It now carries
 `Cache-Control: no-store` and none of the upstream's `Expires`, `Age`, `ETag`, `Last-Modified`,

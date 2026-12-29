@@ -339,7 +339,7 @@ still passes before the guard's 30 s timeout, which is what keeps a slow body fr
 against the upstream's breaker.
 Expiry before the upstream response head answers `408` (`REQUEST_BODY_TIMEOUT`); expiry after the
 response head preserves the upstream status and resets/closes the stream (an answer already partly
-sent is aborted: `INTERNAL_ERROR` on HTTP/2, a connection closed short of the body's end on HTTP/1.x). When the response head has not
+sent is aborted: `CANCEL` on HTTP/2, a connection closed short of the body's end on HTTP/1.x). When the response head has not
 been written yet -- the upstream answered but no byte of its answer was relayed -- the answer carries the
 upstream's status and no body, and is made unstorable: `Cache-Control: no-store` replaces the upstream's
 directives, and every field a cache could store the empty answer by is removed, family by family -- the

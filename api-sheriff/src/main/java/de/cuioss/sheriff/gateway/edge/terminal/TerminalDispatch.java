@@ -983,10 +983,16 @@ public final class TerminalDispatch {
             }
             response.setStatusCode(served.status());
             ResponseEnds.applyStageSetCookies(response, stageSetCookies);
-            assetResponseHeaders(stageHeaders, served.headers()).forEach(response::putHeader);
-            if (served.status() >= LOWEST_ERROR_STATUS) {
-                // An asset answer that is an error is never storable, whoever made it: the source's
-                // refusal (404, 405, 413, 502, 504) and a status a secondary origin sent alike.
+            // An asset answer that is an error is never storable, whoever made it: the source's
+            // refusal (404, 405, 413, 502, 504) and a status a secondary origin sent alike. The
+            // fields a cache would obey in place of Cache-Control go with it.
+            boolean unstorable = served.status() >= LOWEST_ERROR_STATUS;
+            assetResponseHeaders(stageHeaders, served.headers()).forEach((name, value) -> {
+                if (!unstorable || !StorageDirectiveHeaders.defeatsNoStore(name)) {
+                    response.putHeader(name, value);
+                }
+            });
+            if (unstorable) {
                 response.putHeader(CACHE_CONTROL_HEADER, NO_STORE);
             }
             ResponseEnds.endResponse(ctx, () -> response.end(Buffer.buffer(served.body())));

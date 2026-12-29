@@ -80,6 +80,24 @@ class AssetEnvelopeStorageDirectivesTest {
         assertEquals(value, governed.get(name), "a public asset is the origin's to make cacheable");
     }
 
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {
+            "Service-Worker-Allowed", "service-worker-allowed", "Clear-Site-Data", "NEL", "Report-To",
+            "Reporting-Endpoints", "Alt-Svc", "X-Accel-Redirect", "X-Sendfile"})
+    @DisplayName("no asset keeps a field by which its source would bind the whole origin")
+    void assetKeepsNoOriginWideStatement(String name) {
+        // Arrange
+        Map<String, String> source = Map.of(name, "/", "X-Trace", "kept");
+
+        // Act
+        Map<String, String> governed = governed(AccessLevel.PUBLIC, source);
+
+        // Assert
+        assertAll("the governed headers of a public asset",
+                () -> assertFalse(carries(governed, name), () -> name + " speaks for the whole origin: " + governed),
+                () -> assertEquals("kept", governed.get("X-Trace"), "control: an ordinary header is kept"));
+    }
+
     @Test
     @DisplayName("control: an authenticated asset keeps a header that is no storage directive")
     void authenticatedAssetKeepsUnrelatedHeaders() {

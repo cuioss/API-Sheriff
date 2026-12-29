@@ -441,7 +441,7 @@ class EgressClientsTest {
                     .requestHandler(request -> {
                         connections.add(request.connection());
                         // Never answered, so a stream of this upstream closes only by the client's reset
-                        request.response().closeHandler(closed -> resets.incrementAndGet());
+                        request.response().closeHandler(_ -> resets.incrementAndGet());
                         requests.incrementAndGet();
                     }).listen(0, LoopbackHost.ADDRESS), "the h2c upstream to listen");
             HttpClient client = egress.clientFor(

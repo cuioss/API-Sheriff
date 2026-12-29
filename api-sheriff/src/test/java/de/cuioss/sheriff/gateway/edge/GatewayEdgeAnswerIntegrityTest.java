@@ -94,7 +94,7 @@ class GatewayEdgeAnswerIntegrityTest {
     private static final int ANNOUNCED_LENGTH = 100;
     /** How long a client waits for a cut-off answer to fail before the case counts it as hanging. */
     private static final long CUT_OFF_CEILING_SECONDS = 10;
-    private static final long HTTP2_INTERNAL_ERROR = 2L;
+    private static final long HTTP2_CANCEL = 8L;
 
     private Vertx vertx;
     private ExecutorService virtualThreadExecutor;
@@ -143,6 +143,13 @@ class GatewayEdgeAnswerIntegrityTest {
             response.putHeader(VARY, "*");
         } else if (path.endsWith("/cacheable")) {
             response.putHeader(CACHE_CONTROL, "public, max-age=60");
+        } else if (path.startsWith("/assets/gone")) {
+            response.setStatusCode(404)
+                    .putHeader(CACHE_CONTROL, "public, max-age=600")
+                    .putHeader("CDN-Cache-Control", "max-age=600")
+                    .putHeader("Surrogate-Control", "max-age=600")
+                    .putHeader("Expires", "Thu, 31 Dec 2099 23:59:59 GMT")
+                    .putHeader("X-Asset-Trace", "kept");
         } else if (path.startsWith("/assets/hostile")) {
             response.putHeader(CONTENT_SECURITY_POLICY, "default-src *")
                     .putHeader(FRAME_OPTIONS, "ALLOWALL")
@@ -174,11 +181,11 @@ class GatewayEdgeAnswerIntegrityTest {
             } else if (requestLine.contains("/length")) {
                 socket.write("HTTP/1.1 200 OK" + CRLF + "Content-Length: " + ANNOUNCED_LENGTH + CRLF
                                 + "Cache-Control: public, max-age=600" + CRLF + CRLF + sentPart)
-                        .onSuccess(written -> rawConnection.complete(socket));
+                        .onSuccess(_ -> rawConnection.complete(socket));
             } else {
                 socket.write("HTTP/1.1 200 OK" + CRLF + "Transfer-Encoding: chunked" + CRLF
                                 + "Cache-Control: public, max-age=600" + CRLF + CRLF + chunk20)
-                        .onSuccess(written -> rawConnection.complete(socket));
+                        .onSuccess(_ -> rawConnection.complete(socket));
             }
         });
     }
@@ -268,7 +275,7 @@ class GatewayEdgeAnswerIntegrityTest {
                         + ANNOUNCED_LENGTH + " announced bytes");
             } catch (ExecutionException failed) {
                 return failed.getCause();
-            } catch (TimeoutException hanging) {
+            } catch (TimeoutException _) {
                 return fail("the client of the cut-off answer was left waiting for bytes that never come");
             }
         }
@@ -290,15 +297,16 @@ class GatewayEdgeAnswerIntegrityTest {
         }
 
         @Test
-        @DisplayName("an HTTP/2 answer cut off mid-body is reset with INTERNAL_ERROR and the connection lives on")
+        @DisplayName("an HTTP/2 answer cut off mid-body is reset with CANCEL and the connection lives on")
         void http2AnswerCutOffIsResetWithAnError() throws Exception {
             Throwable failure = bodyFailureOf(HttpVersion.HTTP_2, "/cut/chunked");
             Answer after = answer(httpClients.getLast(), frontServers.getLast().actualPort(), "/up/after", Map.of());
 
             assertAll("an HTTP/2 relay failing mid-body",
-                    () -> assertEquals(HTTP2_INTERNAL_ERROR,
+                    () -> assertEquals(HTTP2_CANCEL,
                             assertInstanceOf(StreamResetException.class, failure).getCode(),
-                            "the stream must be reset with an error, not ended and not reset with NO_ERROR"),
+                            "the stream must be reset with CANCEL: not ended, not reset with NO_ERROR, and not with a code the "
+                                    + "transport counts against its bound on sent resets"),
                     () -> assertEquals(200, after.response().statusCode(),
                             "the connection's next stream is served"));
         }
@@ -337,7 +345,7 @@ class GatewayEdgeAnswerIntegrityTest {
         }
 
         @Test
-        @DisplayName("a 405 problem document carries Cache-Control: no-store")
+        @DisplayName("the refusal of a method the route does not allow carries Cache-Control: no-store")
         void methodRefusalCarriesNoStore() throws Exception {
             int port = startEdge(HeaderMode.SET);
             HttpClient http = client(HttpVersion.HTTP_1_1);
@@ -347,7 +355,7 @@ class GatewayEdgeAnswerIntegrityTest {
                             .compose(HttpClientRequest::send), "the refusal of a method the route does not allow");
 
             assertAll("a method the route does not allow",
-                    () -> assertTrue(refused.statusCode() >= 400, "the request is refused: " + refused.statusCode()),
+                    () -> assertEquals(404, refused.statusCode(), "the refusal is shown as the uniform 404: " + refused.statusCode()),
                     () -> assertEquals(NO_STORE, refused.getHeader(CACHE_CONTROL)));
         }
 
@@ -429,6 +437,24 @@ class GatewayEdgeAnswerIntegrityTest {
                             "the origin grants no cross-origin read of the gateway's host"),
                     () -> assertEquals("kept", asset.header("X-Asset-Trace"),
                             "control: a header the gateway has no opinion about still crosses"));
+        }
+
+        @Test
+        @DisplayName("an error status of a public asset's origin keeps no field a cache would store it by")
+        void originErrorOfAPublicAssetIsUnstorable() throws Exception {
+            int port = startEdge(HeaderMode.SET);
+
+            Answer asset = answer(client(HttpVersion.HTTP_1_1), port, "/pub/gone.txt", Map.of());
+
+            assertAll("a 404 a secondary origin sent for a public asset",
+                    () -> assertEquals(404, asset.response().statusCode()),
+                    () -> assertEquals(NO_STORE, asset.header(CACHE_CONTROL)),
+                    () -> assertNull(asset.header("CDN-Cache-Control"),
+                            "a cache this field targets never reads Cache-Control"),
+                    () -> assertNull(asset.header("Surrogate-Control")),
+                    () -> assertNull(asset.header("Expires")),
+                    () -> assertEquals("kept", asset.header("X-Asset-Trace"),
+                            "control: a header that says nothing about storing is kept"));
         }
 
         @Test

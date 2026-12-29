@@ -737,7 +737,7 @@ deployment that never writes it keeps the behaviour shown here.
   (from the start of the upstream attempt)
 | A proxied request whose body has not ended this long after its upstream attempt started is ended,
   however steadily the body arrives: answered `408` when the upstream has not answered yet, and
-  otherwise its relayed response is cut off -- on HTTP/2 the stream is reset (with `INTERNAL_ERROR`
+  otherwise its relayed response is cut off -- on HTTP/2 the stream is reset (with `CANCEL`
   when a part of the answer was already sent), on HTTP/1.x the connection is closed without
   completing the body. When nothing of the upstream's answer had been relayed yet, the client gets the
   upstream's status with no body, marked `Cache-Control: no-store` and without any upstream field a

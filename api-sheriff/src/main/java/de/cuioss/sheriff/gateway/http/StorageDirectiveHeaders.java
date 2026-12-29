@@ -35,10 +35,10 @@ import lombok.experimental.UtilityClass;
  * is not to be stored at all. So wherever the gateway forces {@code no-store} over what a source
  * proposed, every member named here is removed as well.
  * <p>
- * Two response paths read the set: the failed relay's head
- * ({@code edge.terminal.TerminalDispatch}) and the asset envelope of an authenticated asset
- * ({@code asset.AssetResponseEnvelope}). It is declared once so the two cannot disagree about which
- * field defeats a {@code no-store}.
+ * The asset paths read the set: the envelope of an authenticated asset
+ * ({@code asset.AssetResponseEnvelope}) and an asset answer of an error status
+ * ({@code edge.terminal.TerminalDispatch}). The failed relay's head shares the RFC 9213 suffix and
+ * keeps a removal list of its own, which also names the validators it must drop.
  * <p>
  * Stateless and thread-safe.
  *

@@ -258,8 +258,8 @@ class ErrorResponseWriterTest {
                     () -> assertNull(response.headers().get(ALLOW), "the Allow header is dropped"),
                     () -> assertNull(response.headers().get(VARY), "the match.headers Vary is dropped"),
                     () -> assertNull(response.headers().get(SET_COOKIE), "the stage cookie is dropped"),
-                    () -> assertNull(response.headers().get(CACHE_CONTROL),
-                            "the no-store a cookie forced leaves with the cookie"));
+                    () -> assertEquals("no-store", response.headers().get(CACHE_CONTROL),
+                            "the uniform 404 is a problem document, which is never storable"));
         }
 
         @Test

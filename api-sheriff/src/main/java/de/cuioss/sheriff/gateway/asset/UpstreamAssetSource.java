@@ -427,7 +427,9 @@ public final class UpstreamAssetSource implements AssetSource {
             Map<String, String> headers = new LinkedHashMap<>();
             response.headers().map().forEach((name, values) -> {
                 if (!values.isEmpty()) {
-                    headers.put(name, values.getFirst());
+                    // Every line of a repeated field, as the one line RFC 9110 section 5.3 defines as
+                    // equivalent: a second Vary or Cache-Control line of the origin is not dropped.
+                    headers.put(name, String.join(", ", values));
                 }
             });
             return new UpstreamFetcher.Fetched(response.statusCode(), headers, body.bytes(), body.truncated());
@@ -492,7 +494,7 @@ public final class UpstreamAssetSource implements AssetSource {
          * A raw upstream response, before gateway governance.
          *
          * @param status    the upstream HTTP status
-         * @param headers   the upstream response headers (first value per name)
+         * @param headers   the upstream response headers (the lines of a repeated name joined by {@code ", "})
          * @param body      the upstream response body, possibly truncated at the seam's own cap
          * @param truncated {@code true} when the fetch stopped at its own body cap, so {@code body}
          *                  is a PREFIX of the upstream response rather than the whole of it. This is
