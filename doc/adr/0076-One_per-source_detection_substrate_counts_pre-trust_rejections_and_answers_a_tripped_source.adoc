@@ -300,8 +300,10 @@ to prevent -- and choosing the lowest entry costs a scan or an ordered index on 
 bound, the cost the rate-limited sweep exists to avoid. A reserved slice for new sources only delays
 the fill by the size of the slice. Keeping the ledger full takes a sustained stream of rejections from
 as many distinct keys as the bound -- pairs of a source and a host, so fewer sources than that when
-they are rejected on several declared hosts -- each holding its slot for at least `window / threshold`
-seconds per unit of weight it added -- the level drains at `threshold / window` per second; the
+they are rejected on several declared hosts -- each holding its slot until its level has drained: `window / threshold`
+seconds per unit of level, and at most two windows after its last admission, because the level stops
+rising at two thresholds and weight admitted beyond that does not extend the hold. A blocked key
+holds its slot until its block ends as well. The
 documented consequence and the operator's choice of `observe` stand in for a bound.
 
 [[amendment-no-reserve]]
