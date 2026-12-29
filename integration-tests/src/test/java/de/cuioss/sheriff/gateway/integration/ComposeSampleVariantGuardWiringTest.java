@@ -66,14 +66,14 @@ class ComposeSampleVariantGuardWiringTest {
                 <activation>
                     <property>
                         <name>compose-sample.variant</name>
-                        <value>plain-http</value>
+                        <value>synthetic-variant</value>
                     </property>
                 </activation>
             </profile>
             """;
 
-    /** The guard as the POM writes it; the divergence cases replace it. */
-    private static final String SHIPPED_GUARD = "<regex>base|auth-fronted</regex>";
+    /** A variant value no profile of the POM is activated by; the divergence cases plant it. */
+    private static final String SYNTHETIC_VARIANT = "synthetic-variant";
 
     @Test
     @DisplayName("the guard's accepted values are the property default and the variant profile's activation value")
@@ -89,13 +89,17 @@ class ComposeSampleVariantGuardWiringTest {
     @DisplayName("a guard that drifts from the default, from the variant value, or is skipped, is reported")
     void divergedGuardIsReported() throws Exception {
         String pom = Files.readString(DEPLOYMENT_POM);
+        String shippedGuard = shippedGuardOf(pom);
+        String fallback = defaultOf(pom);
+        String withoutTheDefault = shippedGuard.replace(fallback + "|", "").replace("|" + fallback, "");
 
         assertAll(
-                () -> assertEquals(1, guardFailures(pom.replace(SHIPPED_GUARD,
-                                "<regex>base|auth-fronted|plain-http</regex>")).size(),
+                () -> assertFalse(pom.contains(SYNTHETIC_VARIANT), "control: the planted variant is not a real one"),
+                () -> assertNotEquals(shippedGuard, withoutTheDefault, "control: the guard names the default"),
+                () -> assertEquals(1, guardFailures(pom.replace(shippedGuard,
+                                shippedGuard.replace("</regex>", "|" + SYNTHETIC_VARIANT + "</regex>"))).size(),
                         "a value the guard accepts and no profile runs"),
-                () -> assertEquals(1, guardFailures(pom.replace(SHIPPED_GUARD,
-                                "<regex>auth-fronted</regex>")).size(),
+                () -> assertEquals(1, guardFailures(pom.replace(shippedGuard, withoutTheDefault)).size(),
                         "a guard that refuses the default would fail every plain run"),
                 () -> assertEquals(1, guardFailures(pom.replace("<skip>false</skip>", "<skip>true</skip>")).size(),
                         "a skipped guard refuses nothing"),
@@ -104,10 +108,24 @@ class ComposeSampleVariantGuardWiringTest {
                 () -> assertNotEquals(pom, pom.replace("</profiles>", ""), "control: the POM has a profiles section"),
                 () -> assertFalse(guardFailures(pom.replace("<requireProperty>", "<requireOther>")).isEmpty(),
                         "a missing guard is reported"),
-                () -> assertNotEquals(pom, pom.replace(SHIPPED_GUARD, ""),
+                () -> assertNotEquals(pom, pom.replace(shippedGuard, ""),
                         "control: the replacements above matched the file"),
                 () -> assertNotEquals(pom, pom.replace("<skip>false</skip>", ""),
                         "control: the skip replacement matched the file"));
+    }
+
+    /** The {@code <regex>} element of the guard exactly as {@code pom} writes it. */
+    private static String shippedGuardOf(String pom) {
+        Matcher guard = GUARD.matcher(pom);
+        assertTrue(guard.find(), "the POM declares the requireProperty rule for " + VARIANT_PROPERTY);
+        return "<regex>" + guard.group(1) + "</regex>";
+    }
+
+    /** The default {@code pom} gives the property. */
+    private static String defaultOf(String pom) {
+        Matcher fallback = DEFAULT_VALUE.matcher(pom);
+        assertTrue(fallback.find(), "the POM declares a default for " + VARIANT_PROPERTY);
+        return fallback.group(1);
     }
 
     /** What is wrong with the guard of {@code pom}; empty when it is bound as the class Javadoc says. */

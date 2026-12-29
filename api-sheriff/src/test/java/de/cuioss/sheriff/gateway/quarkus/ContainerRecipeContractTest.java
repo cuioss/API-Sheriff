@@ -200,7 +200,11 @@ class ContainerRecipeContractTest {
                 () -> assertEquals("0", finalUserOf(List.of("FROM base", "USER 1001", "  USER 0")),
                         "and whatever its indentation"),
                 () -> assertEquals(NO_USER, finalUserOf(List.of("FROM build AS build", "USER 1001", "from runtime", "COPY a b")),
-                        "the user of an earlier stage does not carry over to the last one"));
+                        "the user of an earlier stage does not carry over to the last one"),
+                () -> assertEquals(NO_USER, finalUserOf(List.of("FROM scratch AS build", "USER 1001", "FROM\tscratch")),
+                        "a tab after FROM starts a stage as a space does"),
+                () -> assertEquals("1001", finalUserOf(List.of("FROM base", "USER 1001", "FROMAGE 1")),
+                        "a word that only starts with FROM starts none"));
     }
 
     /** README.adoc and every AsciiDoc document under doc/, the ADRs included. */
@@ -263,13 +267,20 @@ class ContainerRecipeContractTest {
         String user = NO_USER;
         for (String line : dockerfileLines) {
             Matcher instruction = USER_INSTRUCTION.matcher(line);
-            if (line.strip().regionMatches(true, 0, "FROM ", 0, 5)) {
+            if (startsABuildStage(line)) {
                 user = NO_USER;
             } else if (instruction.matches()) {
                 user = instruction.group(1);
             }
         }
         return user;
+    }
+
+    /** Whether a line is a {@code FROM} instruction, whatever its case and the whitespace after it. */
+    private static boolean startsABuildStage(String line) {
+        String instruction = line.strip();
+        return instruction.length() > 4 && instruction.regionMatches(true, 0, "FROM", 0, 4)
+                && Character.isWhitespace(instruction.charAt(4));
     }
 
     private static boolean isNumericNonRootUser(String user) {
