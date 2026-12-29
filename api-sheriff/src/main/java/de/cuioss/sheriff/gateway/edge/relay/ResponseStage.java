@@ -215,6 +215,7 @@ public final class ResponseStage {
      *                           ({@code keep_identity_headers: true}); with {@code false} they are
      *                           stripped
      * @param setHeaders         the set-mode gateway headers, overwriting an upstream value of the same name
+     *                           ({@code Vary} is merged)
      * @param defaultHeaders     the default-mode gateway headers, added only for a name the upstream
      *                           response did not carry
      * @param end                ends the client response once the upstream body has been streamed
@@ -389,6 +390,7 @@ public final class ResponseStage {
      * @param keepIdentityHeaders whether the route keeps the upstream's {@link UpstreamIdentityHeaders}
      *                           — leading header or trailer; with {@code false} they are stripped
      * @param setHeaders         the set-mode gateway headers, overwriting an upstream value of the same name
+     *                           ({@code Vary} is merged)
      * @param defaultHeaders     the default-mode gateway headers, added only for a name the upstream
      *                           response did not carry in its leading headers
      * @param end                ends the client response once the trailers have been copied onto it

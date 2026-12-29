@@ -26,15 +26,15 @@ import org.jspecify.annotations.Nullable;
  * <p>
  * An asset action serves static content through the gateway-owned
  * {@code AssetResponseEnvelope} instead of proxying to an upstream. A route
- * carries at most one terminal action: either {@code upstream} or {@code asset},
- * never both. The {@link Source source} discriminator selects where the bytes come
+ * resolves to one terminal action: a route that declares an {@code asset} block is an asset
+ * route, and upstream settings declared beside it are not used. The {@link Source source} discriminator selects where the bytes come
  * from:
  * <ul>
  *   <li>{@link Source#DIRECTORY} — a local directory / volume mount, served through
  *       path confinement ({@code directory} names the root; no classpath-embedded
  *       resources).</li>
- *   <li>{@link Source#UPSTREAM} — a secondary origin reached through the same
- *       SSRF-controlled data plane the proxy action uses ({@code upstream} names the
+ *   <li>{@link Source#UPSTREAM} — a secondary origin reached by the gateway's dedicated,
+ *       SSRF-guarded asset fetch, not the proxy data plane ({@code upstream} names the
  *       topology alias).</li>
  * </ul>
  * The configuration values ({@code directory} / {@code upstream}) are lowercase; the
@@ -70,7 +70,7 @@ Source source,
 
         /** A local directory / volume mount. */
         DIRECTORY,
-        /** A secondary origin reached through the SSRF-controlled data plane. */
+        /** A secondary origin reached by the dedicated, SSRF-guarded asset fetch. */
         UPSTREAM
     }
 

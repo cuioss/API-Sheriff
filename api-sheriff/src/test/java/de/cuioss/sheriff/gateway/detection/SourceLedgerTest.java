@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
@@ -34,6 +35,8 @@ import de.cuioss.sheriff.gateway.detection.SourceLedger.Action;
 import de.cuioss.sheriff.gateway.detection.SourceLedger.Settings;
 import de.cuioss.sheriff.gateway.detection.SourceState.Status;
 import de.cuioss.test.generator.junit.EnableGeneratorController;
+import de.cuioss.test.generator.junit.parameterized.GeneratorType;
+import de.cuioss.test.generator.junit.parameterized.GeneratorsSource;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -92,7 +95,7 @@ class SourceLedgerTest {
             }
 
             assertAll("nine events stay clear, the tenth trips",
-                    () -> assertEquals(Status.CLEAR, statuses.get(8)),
+                    () -> assertEquals(Collections.nCopies(9, Status.CLEAR), statuses.subList(0, 9)),
                     () -> assertEquals(Status.TRIPPED, statuses.get(9)),
                     () -> assertEquals(1, trips.size()),
                     () -> assertEquals(scanner, trips.getFirst().key()),
@@ -130,10 +133,14 @@ class SourceLedgerTest {
             ledger.admit(source, 2, Tag.PROBE);
             ledger.admit(source, 1, Tag.LOGIN);
             SourceState state = ledger.admit(source, 2, Tag.PROBE);
+            advance(WINDOW);
+            SourceState afterEmpty = ledger.admit(source, 1, Tag.LOGIN);
 
             assertAll("the breakdown is per tag",
                     () -> assertEquals(Map.of(Tag.PROBE, 4L, Tag.LOGIN, 1L), state.contributions()),
-                    () -> assertEquals(state.contributions(), trips.getFirst().contributions()));
+                    () -> assertEquals(state.contributions(), trips.getFirst().contributions()),
+                    () -> assertEquals(Map.of(Tag.LOGIN, 1L), afterEmpty.contributions(),
+                            "a bucket that was empty starts its breakdown anew"));
         }
 
         @Test
@@ -165,12 +172,15 @@ class SourceLedgerTest {
             SourceKey source = key(5);
             ledger.admit(source, 8, Tag.PROBE);
 
-            advance(Duration.ofSeconds(30));
+            advance(Duration.ofSeconds(15));
+            SourceState quarter = ledger.state(source).orElseThrow();
+            advance(Duration.ofSeconds(15));
             SourceState half = ledger.state(source).orElseThrow();
             advance(Duration.ofSeconds(30));
             SourceState drained = ledger.state(source).orElseThrow();
 
             assertAll("10 per 60 s drains 5 in 30 s",
+                    () -> assertEquals(5.5, quarter.level(), LEVEL_TOLERANCE),
                     () -> assertEquals(3.0, half.level(), LEVEL_TOLERANCE),
                     () -> assertEquals(0.0, drained.level(), LEVEL_TOLERANCE),
                     () -> assertTrue(drained.contributions().isEmpty()));
@@ -233,11 +243,13 @@ class SourceLedgerTest {
             SourceState stillTripped = ledger.state(source).orElseThrow();
             advance(Duration.ofSeconds(30));
             SourceState cleared = ledger.state(source).orElseThrow();
+            int tripsBeforeTheRearm = trips.size();
             ledger.admit(source, 10, Tag.PROBE);
 
             assertAll("the trip re-arms only at an empty bucket",
                     () -> assertEquals(Status.TRIPPED, stillTripped.status()),
                     () -> assertEquals(Status.CLEAR, cleared.status()),
+                    () -> assertEquals(1, tripsBeforeTheRearm, "the second event above the threshold was no trip"),
                     () -> assertEquals(2, trips.size()));
         }
 
@@ -295,15 +307,20 @@ class SourceLedgerTest {
 
             SourceState blocked = ledger.admit(source, 10, Tag.PROBE);
             long remaining = blocked.remainingBlockNanos(clock.get());
-            advance(Duration.ofSeconds(30));
+            advance(Duration.ofSeconds(29));
+            boolean blockedBeforeTheEnd = ledger.isBlocked(source);
+            advance(Duration.ofSeconds(1));
             SourceState afterBlock = ledger.state(source).orElseThrow();
+            boolean blockedAtTheEnd = ledger.isBlocked(source);
             advance(Duration.ofSeconds(30));
             SourceState drained = ledger.state(source).orElseThrow();
 
             assertAll("BLOCKED -> TRIPPED -> CLEAR",
                     () -> assertEquals(Status.BLOCKED, blocked.status()),
                     () -> assertEquals(Duration.ofSeconds(30).toNanos(), remaining),
+                    () -> assertTrue(blockedBeforeTheEnd, "one second before the block duration has passed"),
                     () -> assertEquals(Status.TRIPPED, afterBlock.status()),
+                    () -> assertFalse(blockedAtTheEnd, "once the block duration has passed"),
                     () -> assertFalse(ledger.isBlocked(source)),
                     () -> assertEquals(Status.CLEAR, drained.status()),
                     () -> assertEquals(0L, drained.remainingBlockNanos(clock.get())));
@@ -317,10 +334,14 @@ class SourceLedgerTest {
             ledger.admit(source, 10, Tag.PROBE);
 
             advance(Duration.ofSeconds(12));
+            SourceState expired = ledger.state(source).orElseThrow();
             SourceState reBlocked = ledger.admit(source, 5, Tag.PROBE);
 
             assertAll("the block follows the level; the trip follows the CLEAR period",
+                    () -> assertEquals(Status.TRIPPED, expired.status(), "the first block had expired"),
                     () -> assertEquals(Status.BLOCKED, reBlocked.status()),
+                    () -> assertEquals(Duration.ofSeconds(10).toNanos(), reBlocked.remainingBlockNanos(clock.get()),
+                            "the new block runs its whole duration"),
                     () -> assertEquals(1, trips.size()));
         }
 
@@ -335,7 +356,9 @@ class SourceLedgerTest {
                     () -> assertEquals(Status.TRIPPED, observe.admit(source, 1, Tag.PROBE).status()),
                     () -> assertEquals(Status.TRIPPED, delay.admit(source, 1, Tag.PROBE).status()),
                     () -> assertFalse(observe.isBlocked(source)),
-                    () -> assertEquals(Action.DELAY, trips.get(1).action()));
+                    () -> assertFalse(delay.isBlocked(source)),
+                    () -> assertEquals(List.of(Action.OBSERVE, Action.DELAY),
+                            trips.stream().map(SourceTrip::action).toList()));
         }
     }
 
@@ -362,7 +385,9 @@ class SourceLedgerTest {
 
             int finalUntracked = untracked;
             assertAll("single-threaded insertion stays exactly at the bound",
-                    () -> assertTrue(ledger.trackedSources() <= SourceLedger.MAX_TRACKED_SOURCES),
+                    () -> assertEquals(SourceLedger.MAX_TRACKED_SOURCES, ledger.trackedSources()),
+                    () -> assertEquals(SourceLedger.MAX_TRACKED_SOURCES, tripCount.get(),
+                            "every tracked source tripped once, no untracked one did"),
                     () -> assertEquals(70_000 - SourceLedger.MAX_TRACKED_SOURCES, finalUntracked),
                     () -> assertEquals(finalUntracked, ledger.untrackedCount()),
                     () -> firstBlocked.forEach(source -> assertTrue(ledger.isBlocked(source),
@@ -382,20 +407,29 @@ class SourceLedgerTest {
 
             SourceState admittedAfterSweep = ledger.admit(key(4), 1, Tag.PROBE);
             ledger.admit(key(5), 1, Tag.PROBE);
-            SourceState refusedWithinInterval = ledger.admit(key(6), 1, Tag.PROBE);
+            SourceState refusedWhileFull = ledger.admit(key(6), 1, Tag.PROBE);
+            advance(SourceLedger.SWEEP_INTERVAL.minusMillis(100));
+            SourceState refusedWithinInterval = ledger.admit(key(7), 1, Tag.PROBE);
+            advance(Duration.ofMillis(200));
+            SourceState admittedAfterInterval = ledger.admit(key(8), 1, Tag.PROBE);
 
             assertAll("the two drained keys made room; the blocked ones stayed",
                     () -> assertEquals(Status.CLEAR, admittedAfterSweep.status()),
                     () -> assertTrue(ledger.isBlocked(key(0))),
                     () -> assertTrue(ledger.isBlocked(key(1))),
                     () -> assertTrue(ledger.state(key(2)).isEmpty()),
-                    () -> assertEquals(Status.UNTRACKED, refusedWithinInterval.status()),
-                    () -> assertEquals(1L, ledger.untrackedCount()));
+                    () -> assertTrue(ledger.state(key(3)).isEmpty()),
+                    () -> assertEquals(Status.UNTRACKED, refusedWhileFull.status()),
+                    () -> assertEquals(Status.UNTRACKED, refusedWithinInterval.status(),
+                            "keys 4 and 5 have drained, but no second sweep runs inside the interval"),
+                    () -> assertEquals(Status.CLEAR, admittedAfterInterval.status(),
+                            "the sweep after the interval evicts them"),
+                    () -> assertEquals(2L, ledger.untrackedCount()));
         }
 
         @Test
-        @DisplayName("an untracked key answers no state and is never blocked")
-        void untrackedKeyHasNoState() {
+        @DisplayName("a key that was never admitted answers no state and is not blocked")
+        void neverAdmittedKeyHasNoState() {
             SourceLedger ledger = ledger(1, Action.BLOCK, WINDOW);
 
             assertAll("nothing is known of a key never admitted",
@@ -413,11 +447,26 @@ class SourceLedgerTest {
 
         assertAll("each bound is enforced",
                 () -> assertThrows(IllegalArgumentException.class,
-                        () -> new Settings(0, WINDOW, Action.OBSERVE, WINDOW)),
-                () -> assertThrows(IllegalArgumentException.class,
                         () -> new Settings(1, Duration.ZERO, Action.OBSERVE, WINDOW)),
                 () -> assertThrows(IllegalArgumentException.class,
                         () -> new Settings(1, WINDOW, Action.BLOCK, negativeBlock)),
                 () -> assertThrows(IllegalArgumentException.class, () -> ledger.admit(source, 0, Tag.PROBE)));
+    }
+
+    @ParameterizedTest(name = "a threshold of {0}")
+    @GeneratorsSource(generator = GeneratorType.INTEGERS, low = "-100000", high = "0", count = 8)
+    @DisplayName("settings refuse every threshold that is not positive")
+    void refusesANonPositiveThreshold(int threshold) {
+        assertThrows(IllegalArgumentException.class, () -> new Settings(threshold, WINDOW, Action.OBSERVE, WINDOW));
+    }
+
+    @ParameterizedTest(name = "a weight of {0}")
+    @GeneratorsSource(generator = GeneratorType.INTEGERS, low = "-100000", high = "0", count = 8)
+    @DisplayName("admission refuses every weight that is not positive")
+    void refusesANonPositiveWeight(int weight) {
+        SourceLedger ledger = ledger(1, Action.OBSERVE, WINDOW);
+        SourceKey source = key(1);
+
+        assertThrows(IllegalArgumentException.class, () -> ledger.admit(source, weight, Tag.PROBE));
     }
 }

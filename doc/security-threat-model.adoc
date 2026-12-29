@@ -1494,11 +1494,16 @@ A relay is as exposed as its slowest side. Each case below is bounded in the edg
 | `ResponseStageStalledClientTest` (`idleGrpcCallOfAFinishedUpstreamIsEnded`)
 
 | A WebSocket side that does not read, a client that floods pings without reading the answers included
-| The gateway relays no further frame in either direction and stops reading from the side that takes
-  nothing until it takes frames again; what waits for that side is bounded by the write buffer of its
-  channel. The relay's idle timeout ends the relay and returns its permits
+| The gateway relays no further frame in either direction and pauses the connection it would read
+  from until the side that takes nothing takes frames again. What then waits in the gateway is the
+  write buffer of the channel that takes nothing and the frames already read when the pause took
+  effect; it does not grow while the pause lasts, also when the relay is held back again and again
+  with frames still queued. A relay that ends while it is held back releases both legs, so its close
+  completes with a peer that answers it. The relay's idle timeout ends the relay and returns its
+  permits
 | `WebSocketRelayContractTest` (`pingFloodFromANonReadingClientIsHeldBack`,
-  `nonReadingClientHoldsTheUpstreamBack`, `nonReadingUpstreamHoldsTheClientBack`, with
+  `nonReadingClientHoldsTheUpstreamBack`, `nonReadingUpstreamHoldsTheClientBack`,
+  `floodStaysHeldBackAcrossRepeatedHolds`, `closeWhileHeldBackCompletesWithAClientThatAnswers`, with
   `pingsFromAReadingClientAllPass` as the control)
 
 | An upstream that accepts a WebSocket connection and never answers the handshake
@@ -1543,6 +1548,18 @@ An upstream's HTTP/1.x pool holds up to `edge_hardening.admission_cap` connectio
 one caller can open that many connections to one upstream; the circuit breaker and the admission cap
 are the only bounds on it. A WebSocket dial whose client left is not cancelled: it holds a dialer
 connection until the upstream answers or the 10 s handshake bound ends it, outside both permit pools.
+The WebSocket dialer sets no wait-queue bound, unlike the HTTP clients: it may open as many
+connections as the relay sub-budget admits relays, a dial waits only while a relay that ended has
+not yet given its dialer connection back, and the relay sub-budget bounds how many dials exist.
+
+A call that a client cancels is forwarded to an HTTP/2 upstream as `RST_STREAM`. The client for such
+an upstream opens a further connection only once 100 streams are open at the same time, so the
+resets of calls that are cancelled one after the other -- by one client or by many -- travel on one
+connection (`EgressClientsTest`: `callsCancelledInSequenceResetOnOneConnection`,
+`streamsPastTheBoundUseAFurtherConnection`). An upstream that ends a connection for the number of
+resets it carried, as this gateway's own listener does at 200 in 30 s, then ends every call in
+flight on that connection. The gateway neither limits nor spreads the resets it forwards; this
+coupling is an open residual.
 The `Sec-WebSocket-Protocol` offer of the client reaches the upstream whatever the route's forward
 policy says of that header.
 
@@ -2606,7 +2623,11 @@ encoded slash, mixed/double encoding, `%00`, overlong UTF-8, backslash, and `..;
 gateway confines the normalized path under the configured root/prefix and rejects any escape.
 Honouring the Gravitee lesson, a generator-driven traversal/encoding regression corpus
 (`PathConfinementTest`) asserts the whole *class* is closed for the shared confinement, not one
-spelling.
+spelling. A rejection of the confinement is counted on the gateway's shared security-event counter,
+like every other path rejection. Inside the root, a `source: directory` route serves no hidden name:
+a confined path with a segment that begins with `.` -- `.git`, `.env`, `.htpasswd` in a mounted
+bundle -- is a `404` whether or not the file exists, with `.well-known` as the one exception
+(`DirectoryAssetSourceTest`).
 
 *Status:* COVERED. Part of the failure class is eliminated outright -- no SQL, no SAML, no
 management endpoints -- and the surfaces that do exist are owned by code: config-path handling

@@ -236,6 +236,9 @@ class EgressClientsTest {
     @DisplayName("the clients as built")
     class ClientsAsBuilt {
 
+        /** How many calls the sequence test opens and cancels, one after the other. */
+        private static final int CANCELLED_CALLS = 20;
+
         /** More than the fifty connections Vert.x gives a WebSocket client by default. */
         private static final int RELAY_CAP = 60;
 
@@ -425,6 +428,45 @@ class EgressClientsTest {
             Awaits.until(() -> requests.get() == calls, "every call to reach the upstream", 30);
             assertEquals(2, connections.size(),
                     "the call past the bound travels on a second connection, as do its resets");
+        }
+
+        @Test
+        @DisplayName("calls cancelled one after the other are reset on one HTTP/2 connection")
+        void callsCancelledInSequenceResetOnOneConnection() throws Exception {
+            // Arrange — an upstream that answers nobody, and counts its connections and the resets it is sent
+            Set<HttpConnection> connections = ConcurrentHashMap.newKeySet();
+            AtomicInteger requests = new AtomicInteger();
+            AtomicInteger resets = new AtomicInteger();
+            HttpServer upstream = Awaits.connect(vertx.createHttpServer()
+                    .requestHandler(request -> {
+                        connections.add(request.connection());
+                        // Never answered, so a stream of this upstream closes only by the client's reset
+                        request.response().closeHandler(closed -> resets.incrementAndGet());
+                        requests.incrementAndGet();
+                    }).listen(0, LoopbackHost.ADDRESS), "the h2c upstream to listen");
+            HttpClient client = egress.clientFor(
+                    new UpstreamTarget("http", LoopbackHost.ADDRESS, upstream.actualPort(), true));
+
+            // Act — each call reaches the upstream and is cancelled before the next one starts, as the
+            // calls of a caller that gives each one up do: never more than one stream is open
+            for (int call = 1; call <= CANCELLED_CALLS; call++) {
+                int reached = call;
+                HttpClientRequest request = Awaits.connect(
+                        client.request(HttpMethod.POST, upstream.actualPort(), LoopbackHost.ADDRESS, "/"),
+                        "a call to open");
+                request.send();
+                Awaits.until(() -> requests.get() == reached, "the call to reach the upstream", 30);
+                request.reset();
+                Awaits.until(() -> resets.get() == reached, "the reset to reach the upstream", 30);
+            }
+
+            // Assert — the bound on streams per connection spreads streams that are open together, and
+            // nothing else: every one of these resets reached the upstream on the same connection
+            assertAll("the resets of calls cancelled in sequence",
+                    () -> assertEquals(CANCELLED_CALLS, resets.get()),
+                    () -> assertEquals(1, connections.size(),
+                            "they are spread over no further connection, so an upstream that counts "
+                                    + "resets per connection counts all of them together"));
         }
     }
 }

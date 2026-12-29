@@ -963,8 +963,9 @@ public final class TerminalDispatch {
     /**
      * Writes a buffered asset response. A {@code source: directory} miss ({@code 404}) is the one asset
      * outcome that negotiates an HTML error page ({@link ErrorPageClassifier.Exit#DIRECTORY_ASSET_NOT_FOUND});
-     * every other outcome — and every {@code source: upstream} response, which relays what a secondary
-     * origin said ({@link ErrorPageClassifier.Exit#UPSTREAM_ASSET}) — is written in its governed shape.
+     * every other outcome — and every answer of a {@code source: upstream} route, the origin's governed
+     * answer or the source's own refusal ({@link ErrorPageClassifier.Exit#UPSTREAM_ASSET}) — is written
+     * in its governed shape.
      */
     private void writeBufferedAsset(RoutingContext ctx, PipelineRequest request, AssetSource.Served served,
             boolean directorySource) {

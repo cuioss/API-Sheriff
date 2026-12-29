@@ -156,7 +156,8 @@ import org.jspecify.annotations.Nullable;
  * {@link #process} runs: the mode copy, the never-forward strip and — on a {@code GET} or
  * {@code HEAD} when {@code not_modified} is off — the withholding of the conditional validators,
  * then the rebuilt {@code Cookie},
- * then the protocol set, then {@code set_headers}, then the regenerated forwarding headers, then the
+ * then the protocol set, then the removal of the client's copy of every header its {@code Connection}
+ * field nominates, then {@code set_headers}, then the regenerated forwarding headers, then the
  * mediated bearer. Two sentences explain every step of it — <em>operator configuration beats client input</em>, so
  * {@code set_headers} is merged after everything sourced from the request; and <em>gateway-owned
  * transport truth beats operator configuration</em>, so regeneration and the mediated bearer are

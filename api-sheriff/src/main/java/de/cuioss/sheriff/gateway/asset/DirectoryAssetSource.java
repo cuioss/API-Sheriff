@@ -298,10 +298,6 @@ public final class DirectoryAssetSource implements AssetSource {
     }
 
     /**
-     * @param target the confined, non-existent request target
-     * @return {@code true} when the target's last path segment carries no {@code .} at all
-     */
-    /**
      * Whether a confined target lies behind a hidden name: a path segment below the root that begins
      * with {@code .} and is not {@value #WELL_KNOWN_SEGMENT}. Judged on the confined path, so every
      * encoding of the request has already been resolved to the name the filesystem would be asked
@@ -320,6 +316,10 @@ public final class DirectoryAssetSource implements AssetSource {
         return false;
     }
 
+    /**
+     * @param target the confined, non-existent request target
+     * @return {@code true} when the target's last path segment carries no {@code .} at all
+     */
     private static boolean hasNoExtension(Path target) {
         Path name = target.getFileName();
         return name != null && name.toString().indexOf('.') < 0;

@@ -60,7 +60,7 @@ import org.jspecify.annotations.Nullable;
  * starve each other (see {@link #clientOptionsFor}), and the WebSocket dialer opens as many connections as
  * the relay sub-budget allows relays (see {@link #webSocketClient()}).
  * <p>
- * <strong>Every upstream client bounds how it waits for a connection.</strong> Each client queues at most
+ * <strong>Every upstream HTTP client bounds how it waits for a connection.</strong> Each HTTP client queues at most
  * {@linkplain #poolOptionsFor(int) a wait-queue bound} of attempts waiting for a pooled connection; an attempt
  * beyond it is refused at once, and the dispatch answers it as the gateway's own saturation
  * ({@code UPSTREAM_POOL_SATURATED}, {@code 503}), which the circuit breaker records as neutral. A TCP connect to
@@ -69,7 +69,9 @@ import org.jspecify.annotations.Nullable;
  * breaker counts. The dispatch bounds an attempt's whole wait for a connection on its own
  * ({@code DispatchStage.UPSTREAM_CONNECTION_WAIT_MILLIS}), longer than the dial and handshake timeouts together;
  * a wait that reaches that bound is the upstream's timeout ({@code UPSTREAM_TIMEOUT}, {@code 504}), which the
- * breaker counts as well. All of them are fixed values, not configuration keys.
+ * breaker counts as well. All of them are fixed values, not configuration keys. The WebSocket dialer sets
+ * no wait-queue bound: the relay sub-budget admits as many relays as the dialer may open connections, so a
+ * dial waits only for the connection of a relay that has just ended (see {@link #webSocketClient()}).
  * <p>
  * Built once at boot and immutable afterwards; the clients it creates are Vert.x's own thread-safe
  * clients.
@@ -328,10 +330,14 @@ public final class EgressClients {
      * window, and a stream that is being read still has its own and room on the connection.
      * Left at the Vert.x defaults — every stream of an upstream on one connection, a window of 1 MiB per
      * stream and of 16 MiB for the connection — sixteen callers that stopped reading held the whole
-     * connection window, and no other call to that upstream received another byte. Further streams go to
-     * further connections ({@link #poolOptionsFor(int)}), so the resets of cancelled calls are spread over
-     * them as well: an upstream that ends a connection for the number of resets it carried ends the calls
-     * of that one connection and not every call to the upstream.
+     * connection window, and no other call to that upstream received another byte. Streams past that
+     * number go to further connections ({@link #poolOptionsFor(int)}).
+     * <p>
+     * <strong>The resets of cancelled calls are not spread.</strong> A further connection is opened only
+     * while {@link #HTTP2_STREAMS_PER_CONNECTION} streams are open at the same time. Calls that are
+     * cancelled one after the other, by one caller or by many, are therefore reset on the same
+     * connection, and an upstream that ends a connection for the number of resets it carried ends every
+     * call in flight on it. The gateway neither limits nor spreads the resets it forwards.
      */
     static HttpClientOptions clientOptionsFor(UpstreamTarget target, boolean verifyHostname,
             @Nullable TrustOptions trustOptions) {
