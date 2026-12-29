@@ -2,7 +2,8 @@
 """Assert that every third-party container image reference is pinned to the latest version.
 
 Covers the `FROM` lines of every tracked Dockerfile, the `image:` lines of every tracked
-`docker-compose*.yml`, digest-pinned image literals in Java sources, and the Go module `ARG`
+`docker-compose*.yml`, digest-pinned image literals in Java sources, the native builder image
+(`quarkus.native.builder-image` in a tracked `application.properties`), and the Go module `ARG`
 pins of the k6 dashboard build. "Latest" means the newest release tag of the same tag shape
 (`1.27-alpine` compares against `<major>.<minor>-alpine` only, so pre-releases and variants
 never qualify) together with the digest that tag serves right now.
@@ -29,6 +30,8 @@ LOCAL_IMAGES = {"api-sheriff"}
 # Tags that must not move to a newer version; their digest is still refreshed.
 HELD_TAGS = {
     "eclipse-temurin": ("25-jre", "follows the Java release the project compiles for"),
+    "quay.io/quarkus/ubi9-quarkus-mandrel-builder-image": (
+        "jdk-25", "follows the Java release the project compiles for"),
 }
 
 # Compose variables that name an image this repository builds itself.
@@ -62,6 +65,8 @@ ARG_USE = re.compile(r"(?P<prefix>v?)\$(?:\{(?P<braced>\w+)\}|(?P<plain>\w+))")
 # An xk6 extension named without a version, which builds whatever is newest.
 UNVERSIONED_EXTENSION = re.compile(r"--with[\s=]+[\"']?" + GO_PATH + r"(?![A-Za-z0-9._/@-])")
 ARG_ASSIGNMENT = re.compile(r"(?<![\w-])(?P<key>\w+)=(?P<raw>\"[^\"]*\"|'[^']*'|[^\s\\]*)")
+# The image the native executable is compiled in; a property line, never a comment.
+BUILDER_IMAGE_PROPERTY = re.compile(r"^quarkus\.native\.builder-image\s*[=:]\s*(?P<ref>\S+)\s*$")
 JAVA_LITERAL = re.compile(r"\"(?P<ref>[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64})\"")
 
 
@@ -84,6 +89,8 @@ def kind_of(path):
         return "compose"
     if name.endswith(".java"):
         return "java"
+    if name == "application.properties" and "/src/main/" in path:
+        return "properties"
     return None
 
 
@@ -133,11 +140,16 @@ def dockerfile_references(path, text):
 
 
 def line_references(path, kind, text):
-    """Yields (line number, reference) for the image references of a Compose file or Java source."""
+    """Yields (line number, reference) for the image references of a Compose file, a properties
+    file or a Java source."""
     for number, line in enumerate(text.splitlines(), 1):
         if kind == "compose":
             match = IMAGE_LINE.match(line)
             if match and match["ref"] not in LOCAL_IMAGE_VARIABLES:
+                yield number, match["ref"]
+        elif kind == "properties":
+            match = BUILDER_IMAGE_PROPERTY.match(line)
+            if match:
                 yield number, match["ref"]
         else:
             for match in JAVA_LITERAL.finditer(line):

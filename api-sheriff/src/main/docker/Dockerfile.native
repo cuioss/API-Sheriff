@@ -67,6 +67,10 @@ EXPOSE 8080 8443 9000
 HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=3 \
     CMD ["/app/application", "--health-probe"]
 
-USER nonroot
+# The base image's `nonroot` user, by its numeric ids. A name would do for Docker, but Kubernetes
+# refuses a non-numeric USER under securityContext.runAsNonRoot: true, because the kubelet cannot
+# prove a name is not root without reading the image's /etc/passwd. 65532:65532 is what `nonroot`
+# resolves to in quay.io/quarkus/quarkus-distroless-image:2.0.
+USER 65532:65532
 
 ENTRYPOINT ["/app/application", "-Dquarkus.http.host=0.0.0.0"]

@@ -947,7 +947,7 @@ services:
       # passthrough_sni — so the SNI front listener claims the public port 8443 exactly as on the
       # primary api-sheriff service, and the terminated HTTPS listener MUST be moved to the internal
       # port or the two collide and boot fails with "Port 8443 seems to be in use by another
-      # process". The five other gateway instances escape this only because each overlays
+      # process". The ten other gateway instances escape this only because each overlays
       # gateway.yaml with a variant declaring no passthrough_sni; this one deliberately does not
       # overlay, so that the management opt-out is the single variable under test. Keep in lockstep
       # with the primary service's identical setting — the invariant is documented at the

@@ -863,6 +863,8 @@ deployment that never writes it keeps the behaviour shown here.
 | 25 s
 | The bounded wait for in-flight requests to complete on `SIGTERM`; kept below the Quarkus default
   shutdown timeout so the drain completes within the shutdown window rather than being cut short.
+  The drain runs first: with `tls.passthrough_sni` set, the SNI front listener and its relay client,
+  through which every terminated request arrives, are closed only after it has finished.
 |===
 
 [[_request_head_deadline]]

@@ -20,6 +20,12 @@ Accepted
 
 The gateway records every request on its metrics (`sheriff_requests_total` and its siblings), but
 those carry no request-derived input by design, so they answer "how many" and never "which request".
+That holds for the gateway's own meters and for nothing else Quarkus would add: its built-in
+`http.server.requests` meter labels a request with its raw path and query string on this gateway's
+one catch-all route, so it is switched off in the shipped `application.properties`
+(`quarkus.micrometer.binder.http-server.enabled=false`). "Every request" includes the two the edge
+refuses before admission, the `503` of a full admission cap or a drain and the `429` of a blocked
+source; both are counted under the `<no-route>` route.
 Operators asked for the per-request record an access log gives. Quarkus ships one: the HTTP layer
 writes a line per request when `quarkus.http.access-log.enabled` is `true`, in the format
 `quarkus.http.access-log.pattern` names.

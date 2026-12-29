@@ -114,10 +114,12 @@ import io.vertx.core.http.HttpConnection;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.ext.web.Router;
 import io.vertx.ext.web.RoutingContext;
+import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
+import jakarta.interceptor.Interceptor;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -269,6 +271,14 @@ import org.jspecify.annotations.Nullable;
 public class GatewayEdgeRoute {
 
     private static final CuiLogger LOGGER = new CuiLogger(GatewayEdgeRoute.class);
+
+    /**
+     * The priority of the shutdown drain: {@code Interceptor.Priority.LIBRARY_BEFORE}, below the
+     * default observer priority ({@code Interceptor.Priority.APPLICATION + 500}). An observer with a
+     * lower value is notified first, so the drain has finished before any observer that releases what
+     * an in-flight request still uses is notified.
+     */
+    public static final int SHUTDOWN_DRAIN_PRIORITY = Interceptor.Priority.LIBRARY_BEFORE;
 
     private static final String DEFAULT_EMIT_MODE = "x-forwarded";
     private static final int SERVICE_UNAVAILABLE = 503;
@@ -590,10 +600,15 @@ public class GatewayEdgeRoute {
      * Stops admitting new requests on {@code SIGTERM} and drains in-flight ones within a bounded
      * window so the shutdown completes cleanly within the Quarkus shutdown timeout (see
      * {@link EdgeAdmission#drain()}).
+     * <p>
+     * It is notified at {@link #SHUTDOWN_DRAIN_PRIORITY}, ahead of every observer at the default
+     * priority and of the one that closes the SNI front listener and its relay client: with
+     * {@code tls.passthrough_sni} set, every terminated request reaches this gateway through that
+     * listener, so closing it first would cut the requests this drain waits for.
      *
      * @param event the Quarkus shutdown event
      */
-    void onShutdown(@Observes ShutdownEvent event) {
+    void onShutdown(@Observes @Priority(SHUTDOWN_DRAIN_PRIORITY) ShutdownEvent event) {
         edgeAdmission.drain();
     }
 

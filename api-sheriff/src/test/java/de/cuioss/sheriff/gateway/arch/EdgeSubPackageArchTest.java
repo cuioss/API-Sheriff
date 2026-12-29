@@ -113,6 +113,10 @@ class EdgeSubPackageArchTest {
     private static final ImportOption EXCLUDE_SPECIMENS =
             location -> !location.contains("/" + SPECIMEN_PACKAGE.replace('.', '/') + "/");
 
+    /** The English word of a count, by index; a count beyond the list is accepted as digits only. */
+    private static final List<String> CARDINALS = List.of("zero", "one", "two", "three", "four", "five", "six",
+            "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen");
+
     private static final JavaClasses PRODUCTION_CLASSES = new ClassFileImporter()
             .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
             .withImportOption(EXCLUDE_SPECIMENS)
@@ -201,9 +205,39 @@ class EdgeSubPackageArchTest {
                         "The edge sub-package table contains duplicate rows: " + rawDocumented),
                 () -> assertEquals(declared, documented,
                         "The edge sub-package table in doc/architecture/README.adoc must match the declared sub-packages exactly"),
-                () -> assertTrue(section.contains(declared.size() + " acyclic sub-packages")
-                        || section.contains("nine acyclic sub-packages"),
-                        "doc/architecture/README.adoc must state the exact count of acyclic sub-packages (" + declared.size() + ")"));
+                () -> assertTrue(statesSubPackageCount(section, declared.size()),
+                        "doc/architecture/README.adoc must state the exact count of acyclic sub-packages ("
+                                + declared.size() + "), as a number or as its word"));
+    }
+
+    /**
+     * Whether {@code text} states {@code count} acyclic sub-packages, as digits or as the count's
+     * English word. The word is derived from the count, never fixed: a literal such as "nine" here
+     * would keep accepting the document after a tenth sub-package was added. The count must stand as
+     * a word of its own, so "19 acyclic sub-packages" does not state nine.
+     */
+    private static boolean statesSubPackageCount(String text, int count) {
+        String digits = Integer.toString(count);
+        String spelled = count < CARDINALS.size() ? "|" + CARDINALS.get(count) : "";
+        return Pattern.compile("(?<![\\w-])(?:" + digits + spelled + ") acyclic sub-packages").matcher(text).find();
+    }
+
+    @Test
+    @DisplayName("The count check accepts the declared count alone, as digits or as its word")
+    void countCheckControl() {
+        assertAll(
+                () -> assertTrue(statesSubPackageCount("root and nine acyclic sub-packages", 9)),
+                () -> assertTrue(statesSubPackageCount("root and 9 acyclic sub-packages", 9)),
+                () -> assertTrue(statesSubPackageCount("root and ten acyclic sub-packages", 10)),
+                () -> assertFalse(statesSubPackageCount("root and nine acyclic sub-packages", 10),
+                        "a stale word is refused once the count has moved"),
+                () -> assertFalse(statesSubPackageCount("root and 9 acyclic sub-packages", 10)),
+                () -> assertFalse(statesSubPackageCount("root and 19 acyclic sub-packages", 9),
+                        "a number that only ends in the count does not state it"),
+                () -> assertFalse(statesSubPackageCount("root and twenty-nine acyclic sub-packages", 9)),
+                () -> assertTrue(statesSubPackageCount("root and 21 acyclic sub-packages", 21),
+                        "a count beyond the spelled cardinals is accepted as digits"),
+                () -> assertFalse(statesSubPackageCount("root and several acyclic sub-packages", 9)));
     }
 
     @Nested

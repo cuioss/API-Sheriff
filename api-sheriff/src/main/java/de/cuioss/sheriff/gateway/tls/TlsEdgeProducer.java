@@ -40,11 +40,13 @@ import io.quarkus.runtime.StartupEvent;
 import io.vertx.core.Vertx;
 import io.vertx.core.net.NetClient;
 import io.vertx.core.net.NetClientOptions;
+import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.enterprise.inject.Produces;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
+import jakarta.interceptor.Interceptor;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jspecify.annotations.Nullable;
 
@@ -111,6 +113,14 @@ import org.jspecify.annotations.Nullable;
 public class TlsEdgeProducer {
 
     private static final CuiLogger LOGGER = new CuiLogger(TlsEdgeProducer.class);
+
+    /**
+     * The priority at which the front listener and its relay client are closed on shutdown:
+     * {@code Interceptor.Priority.LIBRARY_AFTER}, above the default observer priority
+     * ({@code Interceptor.Priority.APPLICATION + 500}) and above the priority of the edge's shutdown
+     * drain. An observer with a higher value is notified later.
+     */
+    public static final int SHUTDOWN_CLOSE_PRIORITY = Interceptor.Priority.LIBRARY_AFTER;
     private static final String TERMINATED_HOST = "localhost";
     private static final int BIND_TIMEOUT_SECONDS = 15;
 
@@ -336,10 +346,14 @@ public class TlsEdgeProducer {
 
     /**
      * Stops the front listener and closes the backend client on shutdown.
+     * <p>
+     * It is notified at {@link #SHUTDOWN_CLOSE_PRIORITY}, after every observer at the default
+     * priority and after the edge's shutdown drain: a terminated request arrives through this listener
+     * and its relay client, so both stay open until the drain has waited for the requests in flight.
      *
      * @param event the Quarkus shutdown event
      */
-    void onShutdown(@Observes ShutdownEvent event) {
+    void onShutdown(@Observes @Priority(SHUTDOWN_CLOSE_PRIORITY) ShutdownEvent event) {
         if (listener != null) {
             listener.stop();
         }

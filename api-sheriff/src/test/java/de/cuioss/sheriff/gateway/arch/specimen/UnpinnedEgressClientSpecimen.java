@@ -20,15 +20,19 @@ import java.net.http.HttpClient;
 
 import de.cuioss.sheriff.token.client.config.ClientConfiguration;
 
+import io.vertx.core.Vertx;
+
 /**
  * Standing <strong>negative control</strong> for {@code EgressTlsPostureArchTest}: a class that
- * constructs two egress TLS clients and passes neither its posture, so the rule has known violations
+ * constructs three egress TLS clients and passes none its posture, so the rule has known violations
  * to detect.
  * <p>
  * It builds a JDK {@link HttpClient} through {@link HttpClient#newBuilder()} without calling
  * {@code sslContext} or {@code sslParameters}, and a token-sheriff {@link ClientConfiguration} through
  * {@link ClientConfiguration#builder()} without calling {@code verifyHostname}. Two families rather than
  * one, so the control proves the rule discriminates per family instead of failing on the first match.
+ * The third client comes from Vert.x {@code httpClientBuilder()}, a target the rule reports wherever it
+ * appears.
  * <p>
  * <strong>Neither construction may gain its posture call</strong>, and no posture call for either family
  * may be added anywhere in this class. The rule reads co-occurrence per class, so either change silently
@@ -67,5 +71,16 @@ public final class UnpinnedEgressClientSpecimen {
      */
     static ClientConfiguration implicitBackChannel() {
         return ClientConfiguration.builder().issuer(ISSUER).clientId(CLIENT_ID).build();
+    }
+
+    /**
+     * The third deliberate violation: a Vert.x client taken from the builder, which receives its
+     * options, if any, in a later call the rule does not follow.
+     *
+     * @param vertx the Vert.x instance to build the client on
+     * @return an HTTP client relying on the option defaults of Vert.x
+     */
+    static io.vertx.core.http.HttpClient implicitVertxBuilderClient(Vertx vertx) {
+        return vertx.httpClientBuilder().build();
     }
 }
