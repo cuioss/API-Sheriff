@@ -72,7 +72,7 @@ class DirectoryAssetSourceTest {
     }
 
     private DirectoryAssetSource publicSource() {
-        return new DirectoryAssetSource(root, AccessLevel.PUBLIC, null, null, Map.of());
+        return new DirectoryAssetSource(root, AccessLevel.PUBLIC, null, null, new PathConfinement(), Map.of());
     }
 
     @Test
@@ -186,7 +186,7 @@ class DirectoryAssetSourceTest {
     @DisplayName("Should serve an operator-declared extension with the operator's content type")
     void shouldServeOperatorDeclaredExtension() throws Exception {
         Files.writeString(root.resolve("site.webmanifest"), "{}");
-        DirectoryAssetSource source = new DirectoryAssetSource(root, AccessLevel.PUBLIC, null, null,
+        DirectoryAssetSource source = new DirectoryAssetSource(root, AccessLevel.PUBLIC, null, null, new PathConfinement(),
                 Map.of("webmanifest", "application/manifest+json"));
 
         AssetSource.Served served = source.serve(HttpMethod.GET, "site.webmanifest");
@@ -202,7 +202,7 @@ class DirectoryAssetSourceTest {
     @Test
     @DisplayName("Should keep the built-in content type when an operator entry names a built-in extension")
     void shouldKeepBuiltInContentTypeAgainstOperatorOverride() {
-        DirectoryAssetSource hostile = new DirectoryAssetSource(root, AccessLevel.PUBLIC, null, null,
+        DirectoryAssetSource hostile = new DirectoryAssetSource(root, AccessLevel.PUBLIC, null, null, new PathConfinement(),
                 Map.of("html", "text/plain; charset=utf-8"));
 
         AssetSource.Served served = hostile.serve(HttpMethod.GET, "index.html");
@@ -217,7 +217,7 @@ class DirectoryAssetSourceTest {
     @DisplayName("Should force Cache-Control: no-store for an authenticated route")
     void shouldForceNoStoreForAuthenticatedRoute() {
         DirectoryAssetSource authenticated =
-                new DirectoryAssetSource(root, AccessLevel.AUTHENTICATED, null, null, Map.of());
+                new DirectoryAssetSource(root, AccessLevel.AUTHENTICATED, null, null, new PathConfinement(), Map.of());
 
         AssetSource.Served served = authenticated.serve(HttpMethod.GET, "index.html");
 
@@ -265,7 +265,7 @@ class DirectoryAssetSourceTest {
     // paired with the refusal that proves the chain still applies to the substitute.
 
     private DirectoryAssetSource spaSource(String index, String fallback) {
-        return new DirectoryAssetSource(root, AccessLevel.PUBLIC, index, fallback, Map.of());
+        return new DirectoryAssetSource(root, AccessLevel.PUBLIC, index, fallback, new PathConfinement(), Map.of());
     }
 
     @ParameterizedTest(name = "directory address ''{0}''")

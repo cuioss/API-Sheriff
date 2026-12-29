@@ -236,20 +236,41 @@ URL-override class* `X-Forwarded-Server`, `X-Forwarded-Ssl`, `Front-End-Https`, 
 the scheme, host or server it was reached through, or as the URL to serve in place of the request
 line. They are withheld for every peer, a trusted proxy included: unless a route re-admits a member by
 naming it in its positive-list (the re-admission rule below), the gateway is the only provenance authority
-an upstream hears. Every name in the set is matched on its *separator-folded* spelling --
+an upstream hears.
+
+The set holds, last, the *identity and method-override class*: the asserted-identity names
+`X-Forwarded-User`, `X-Forwarded-Email`, `X-Forwarded-Groups`, `X-Forwarded-Preferred-Username`,
+`X-Remote-User`, `Remote-User`, `X-WebAuth-User`, `X-Auth-Request-User`, `X-Auth-Request-Email`,
+`X-Auth-Request-Groups` and `X-Auth-Request-Preferred-Username`; the client-certificate names
+`X-Forwarded-Client-Cert`, `X-Client-Cert`, `SSL-Client-Cert`, `X-SSL-Cert`, `X-SSL-Client-Cert`,
+`X-SSL-Client-Verify`, `X-SSL-Client-DN`, `X-SSL-Client-S-DN` and `X-SSL-Client-I-DN`; and the
+method-override names `X-HTTP-Method-Override`, `X-HTTP-Method` and `X-Method-Override` -- names a
+backend may read as the authenticated user, as a client certificate a proxy in front of it verified,
+or as the method to run in place of the one on the request line. The gateway makes none of these
+statements itself, so a copy that reached an upstream would be the caller's own: an upstream that
+trusts `X-Remote-User` would take an anonymous caller's word for it, and a framework that honours
+`X-HTTP-Method-Override` would run a method the route's allowed methods never admitted. The class
+lists the names the gateway knows; a header of the same kind that is not listed is an ordinary client
+header, which a route withholds with a negative-list entry or by declaring a positive-list.
+
+Every name in the set is matched on its *separator-folded* spelling --
 lower-cased with each `_` mapped to `-` -- so `X_Real_IP` and `X-Real_IP` are withheld exactly as
 `X-Real-IP` is.
 
 Two behaviours depend on the value or the mode:
 
-* *Re-admission.* `Authorization` and the provenance and URL-override class are the re-admittable
+* *Re-admission.* `Authorization`, the provenance and URL-override class and the identity and
+  method-override class are the re-admittable
   members. A route re-admits one only by naming it in `headers_allow` -- a *positive*-list -- and
   only the named member crosses; every other withheld name stays withheld on that route. Membership
   is tested separator-folded, but the copy then looks the client header up under the entry's own
   spelling, case-insensitively, so the entry must use the separators the client sends:
   `headers_allow: [X-Original-URL]` does not copy an inbound `X_Original_URL`. There is no global switch, and a negative-list or forward-all never
   re-admits a member, so a permissive baseline passes neither an inbound credential nor a client's
-  provenance claim. A typical use is `Authorization` on a pure-proxy route. The vendor client-IP
+  provenance, identity or method claim. A typical use is `Authorization` on a pure-proxy route; another
+  is `X-Forwarded-User` on a route whose callers all arrive through an authenticating proxy that sets
+  it -- the gateway cannot tell that proxy's value from a caller's, so name the header only where no
+  caller reaches the gateway past that proxy. The vendor client-IP
   aliases, the underscore spellings of the regenerated forwarding names and every other member are
   never re-admitted. On a `require: session` route the mediated bearer is merged last and
   overwrites a re-admitted `Authorization`.

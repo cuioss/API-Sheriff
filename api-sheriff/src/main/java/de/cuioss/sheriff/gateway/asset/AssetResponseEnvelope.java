@@ -25,6 +25,7 @@ import java.util.Set;
 import de.cuioss.sheriff.gateway.config.model.AccessLevel;
 import de.cuioss.sheriff.gateway.config.model.HttpMethod;
 import de.cuioss.sheriff.gateway.http.ConnectionHeaders;
+import de.cuioss.sheriff.gateway.http.StorageDirectiveHeaders;
 import de.cuioss.sheriff.gateway.http.UpstreamIdentityHeaders;
 import lombok.experimental.UtilityClass;
 
@@ -47,7 +48,21 @@ import lombok.experimental.UtilityClass;
  *       is always set.</li>
  *   <li><strong>Governed caching.</strong> An {@link AccessLevel#AUTHENTICATED}
  *       asset is forced to {@code Cache-Control: no-store} regardless of source, so
- *       authenticated content is never written to a shared cache.</li>
+ *       authenticated content is never written to a shared cache. Every field a cache obeys
+ *       beside or in place of {@code Cache-Control} ({@link StorageDirectiveHeaders}:
+ *       {@code Expires}, {@code Surrogate-Control}, {@code CDN-Cache-Control} and the other
+ *       RFC 9213 targeted fields, …) is removed from such an asset as well — a targeted cache
+ *       never reads the {@code no-store} written beside them.</li>
+ *   <li><strong>No redirect, no challenge.</strong> {@code Location}, {@code Refresh} and
+ *       {@code WWW-Authenticate} are stripped from every asset answer: a source can neither send
+ *       the user of the gateway's origin somewhere else nor make the browser ask for credentials
+ *       in the gateway's name.</li>
+ *   <li><strong>No transport policy.</strong> {@code Strict-Transport-Security} is stripped: the
+ *       HSTS policy of the gateway's host is the gateway's {@code security_headers.hsts} to state,
+ *       and a source's {@code max-age=0} would switch it off for that host.</li>
+ *   <li><strong>No cross-origin grant.</strong> Every {@code Access-Control-*} field the source
+ *       proposed is stripped: which origins may read a response of the gateway's origin is the
+ *       gateway's {@code security_headers.cors} block to decide, never a source's.</li>
  *   <li><strong>No cookies.</strong> Any {@code Set-Cookie} the source emitted is
  *       stripped — an asset action never establishes a session.</li>
  *   <li><strong>No borrowed connection state.</strong> Every connection-specific and
@@ -84,6 +99,20 @@ public class AssetResponseEnvelope {
     public static final String NOSNIFF = "nosniff";
     /** The {@code no-store} value forced for authenticated assets. */
     public static final String NO_STORE = "no-store";
+    /** The {@code Allow} response header name a {@code 405} answer carries. */
+    public static final String ALLOW = "Allow";
+    /** The {@code Allow} value of an asset route: the two verbs {@link #isAllowedMethod} admits. */
+    public static final String ALLOWED_METHODS = "GET, HEAD";
+    /** The {@code Location} response header name (always stripped). */
+    public static final String LOCATION = "Location";
+    /** The {@code Refresh} response header name, a redirect by another name (always stripped). */
+    public static final String REFRESH = "Refresh";
+    /** The {@code WWW-Authenticate} response header name (always stripped). */
+    public static final String WWW_AUTHENTICATE = "WWW-Authenticate";
+    /** The {@code Strict-Transport-Security} response header name (always stripped). */
+    public static final String STRICT_TRANSPORT_SECURITY = "Strict-Transport-Security";
+    /** The name prefix of every CORS response field (always stripped), matched case-insensitively. */
+    public static final String ACCESS_CONTROL_PREFIX = "Access-Control-";
 
     private static final Map<String, String> CONTENT_TYPES = Map.ofEntries(
             Map.entry("html", "text/html; charset=utf-8"),
@@ -175,13 +204,28 @@ public class AssetResponseEnvelope {
     }
 
     /**
+     * The headers of the {@code 405} an asset source answers a verb other than {@code GET} and
+     * {@code HEAD} with: the {@code Allow} field RFC 9110 section 15.5.6 requires on that status,
+     * naming the two verbs an asset route serves.
+     *
+     * @return the immutable header set of an asset {@code 405}
+     */
+    public static Map<String, String> methodNotAllowedHeaders() {
+        return Map.of(ALLOW, ALLOWED_METHODS);
+    }
+
+    /**
      * Builds the final, gateway-governed response header set for a served asset.
      * <p>
      * The source headers are copied verbatim except for the ones the gateway owns:
      * {@code Content-Type} is overridden from the extension map, {@code Set-Cookie}
      * is dropped, {@code X-Content-Type-Options: nosniff} is added, and — for
      * {@link AccessLevel#AUTHENTICATED} — {@code Cache-Control: no-store} overrides
-     * whatever the source declared. Everything {@link ConnectionHeaders#isConnectionSpecific
+     * whatever the source declared, and every {@link StorageDirectiveHeaders#defeatsNoStore field a
+     * cache obeys beside it} is dropped. {@code Location}, {@code Refresh},
+     * {@code WWW-Authenticate}, {@code Strict-Transport-Security} and every {@code Access-Control-*}
+     * field are dropped for every access
+     * level. Everything {@link ConnectionHeaders#isConnectionSpecific
      * ConnectionHeaders} rejects is dropped as well — the connection-specific and framing
      * headers, and any HTTP/2 pseudo-header ({@code :status} and friends, which a source
      * reached over HTTP/2 reports among its response headers): both describe the source's
@@ -227,8 +271,25 @@ public class AssetResponseEnvelope {
         return CONTENT_TYPE.equalsIgnoreCase(headerName)
                 || CONTENT_TYPE_OPTIONS.equalsIgnoreCase(headerName)
                 || SET_COOKIE.equalsIgnoreCase(headerName)
-                || (authenticated && CACHE_CONTROL.equalsIgnoreCase(headerName))
+                || speaksForTheGatewayHost(headerName)
+                || headerName.regionMatches(true, 0, ACCESS_CONTROL_PREFIX, 0, ACCESS_CONTROL_PREFIX.length())
+                || (authenticated && isStorageDirective(headerName))
                 || ConnectionHeaders.isConnectionSpecific(headerName)
                 || (!keepIdentityHeaders && UpstreamIdentityHeaders.isIdentityHeader(headerName));
+    }
+
+    /**
+     * @return whether the header would redirect the user, challenge for credentials or set the
+     *         transport policy of the gateway's host — statements a source never makes for it
+     */
+    private static boolean speaksForTheGatewayHost(String headerName) {
+        return LOCATION.equalsIgnoreCase(headerName)
+                || REFRESH.equalsIgnoreCase(headerName)
+                || WWW_AUTHENTICATE.equalsIgnoreCase(headerName)
+                || STRICT_TRANSPORT_SECURITY.equalsIgnoreCase(headerName);
+    }
+
+    private static boolean isStorageDirective(String headerName) {
+        return CACHE_CONTROL.equalsIgnoreCase(headerName) || StorageDirectiveHeaders.defeatsNoStore(headerName);
     }
 }

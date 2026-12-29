@@ -108,6 +108,10 @@ class DocumentedHeaderSetsContractTest {
     /** Closes the provenance and URL-override class enumeration. */
     private static final String PROVENANCE_CLASS_END = "-- names a backend";
 
+    /** Opens the enumeration of the identity and method-override class the re-admission bullet names. */
+    private static final String IDENTITY_CLASS_START = "method-override class*:";
+    /** Closes the identity and method-override class enumeration. */
+    private static final String IDENTITY_CLASS_END = "may read as the authenticated user";
     /** A provenance-class member the third negative control removes from the class span. */
     private static final String REMOVED_PROVENANCE_MEMBER = "`X-Host`, ";
 
@@ -287,6 +291,7 @@ class DocumentedHeaderSetsContractTest {
     private static Set<String> documentedReadmittable(String document) {
         Set<String> documented = new TreeSet<>(lowerCased(headersBetween(document, READMISSION_START, READMISSION_END)));
         documented.addAll(lowerCased(headersBetween(document, PROVENANCE_CLASS_START, PROVENANCE_CLASS_END)));
+        documented.addAll(lowerCased(headersBetween(document, IDENTITY_CLASS_START, IDENTITY_CLASS_END)));
         return documented;
     }
 

@@ -508,6 +508,8 @@ public final class WebSocketRelayStage {
             // HTTP (ResponseStage.relay) and gRPC (GrpcStatusMapper.renderRejection) rejection paths.
             securityHeaders.forEach(response::putHeader);
             response.setStatusCode(status);
+            // A refusal is never a storable answer (see ErrorResponseWriter's problem document).
+            response.putHeader("Cache-Control", "no-store");
         }
         // No upgrade has happened, so this is an ordinary response end and passes the one end rule.
         ResponseEnds.endResponse(ctx, response::end);

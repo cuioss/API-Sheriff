@@ -68,6 +68,12 @@ import org.jspecify.annotations.Nullable;
  * root-level fallback file. Both substitute targets are re-confined and served through exactly the
  * same chain as a directly addressed file; see {@link #serve} for the precise rules.
  * <p>
+ * <strong>Hidden names are not served.</strong> A request whose path has a segment beginning with
+ * {@code .} — {@code .env}, {@code .git/config}, {@code .htpasswd} — is a {@code 404}, whether or
+ * not such a file exists under the root: a directory published as assets routinely holds such
+ * files beside the ones meant for clients, and none of them is an asset. The one exception is the
+ * segment {@code .well-known} (RFC 8615), whose content is published by definition.
+ * <p>
  * <strong>How the bytes are materialized, and what that does and does not close.</strong>
  * Proving a path in-root and then re-walking it to open it is a check-then-act window: the
  * same volume-write capability {@link #realPathWithinRoot} already reasons about can
@@ -101,6 +107,8 @@ public final class DirectoryAssetSource implements AssetSource {
     private static final int OK = 200;
     private static final int NOT_FOUND = 404;
     private static final int METHOD_NOT_ALLOWED = 405;
+    /** The one segment beginning with {@code .} that is served: the RFC 8615 well-known location. */
+    private static final String WELL_KNOWN_SEGMENT = ".well-known";
     private static final int PAYLOAD_TOO_LARGE = 413;
     private static final int SERVER_ERROR = 500;
     private static final byte[] EMPTY_BODY = new byte[0];
@@ -134,22 +142,22 @@ public final class DirectoryAssetSource implements AssetSource {
 
     /**
      * Creates a source rooted at {@code root} for a route of the given access level,
-     * using the default {@link PathConfinement} and the shared
-     * {@link AssetSource#DEFAULT_MAX_BYTES} size cap.
+     * using the shared {@link AssetSource#DEFAULT_MAX_BYTES} size cap.
      *
      * @param root                 the configured directory root (mandatory)
      * @param access               the serving route's effective access level (mandatory)
      * @param index                the directory index file name, or {@code null} when unconfigured
      * @param fallback             the root-level fallback file name, or {@code null} when unconfigured
+     * @param confinement          the path confinement (mandatory); the gateway hands every source
+     *                             the one instance that counts on its shared security event counter
      * @param operatorContentTypes the boot-resolved add-only content-type additions
      *                             (mandatory; empty when unconfigured)
      * @throws IllegalArgumentException when {@code index} or {@code fallback} is not a single
      *                                  file-name segment
      */
     public DirectoryAssetSource(Path root, AccessLevel access, @Nullable String index, @Nullable String fallback,
-            Map<String, String> operatorContentTypes) {
-        this(root, access, index, fallback, new PathConfinement(), AssetSource.DEFAULT_MAX_BYTES,
-                operatorContentTypes);
+            PathConfinement confinement, Map<String, String> operatorContentTypes) {
+        this(root, access, index, fallback, confinement, AssetSource.DEFAULT_MAX_BYTES, operatorContentTypes);
     }
 
     /**
@@ -238,7 +246,9 @@ public final class DirectoryAssetSource implements AssetSource {
      *       carry an extension — {@code /app.js} — stays a {@code 404}, so a missing script or
      *       stylesheet is never answered with a document.</li>
      * </ul>
-     * A sub-path the confinement rejects is a {@code 404} before either substitution is considered.
+     * A sub-path the confinement rejects is a {@code 404} before either substitution is considered,
+     * and so is a sub-path with a hidden segment ({@link #addressesHiddenName}). The configured
+     * {@code index} and {@code fallback} names are the operator's and are not held to that rule.
      *
      * @param method  the request verb; only {@code GET} and {@code HEAD} are served
      * @param subPath the untrusted request sub-path relative to the root
@@ -251,10 +261,10 @@ public final class DirectoryAssetSource implements AssetSource {
     public Served serve(HttpMethod method, String subPath) {
         Objects.requireNonNull(method, "method");
         if (!AssetResponseEnvelope.isAllowedMethod(method)) {
-            return new Served(METHOD_NOT_ALLOWED, Map.of(), EMPTY_BODY);
+            return new Served(METHOD_NOT_ALLOWED, AssetResponseEnvelope.methodNotAllowedHeaders(), EMPTY_BODY);
         }
         Optional<Path> confined = confinement.confine(root, subPath);
-        if (confined.isEmpty()) {
+        if (confined.isEmpty() || addressesHiddenName(confined.get())) {
             return new Served(NOT_FOUND, Map.of(), EMPTY_BODY);
         }
         Path target = confined.get();
@@ -291,6 +301,25 @@ public final class DirectoryAssetSource implements AssetSource {
      * @param target the confined, non-existent request target
      * @return {@code true} when the target's last path segment carries no {@code .} at all
      */
+    /**
+     * Whether a confined target lies behind a hidden name: a path segment below the root that begins
+     * with {@code .} and is not {@value #WELL_KNOWN_SEGMENT}. Judged on the confined path, so every
+     * encoding of the request has already been resolved to the name the filesystem would be asked
+     * for.
+     *
+     * @param target the confined target, inside the root
+     * @return {@code true} when a segment of the target below the root is hidden
+     */
+    private boolean addressesHiddenName(Path target) {
+        for (Path segment : root.relativize(target)) {
+            String name = segment.toString();
+            if (name.startsWith(".") && !WELL_KNOWN_SEGMENT.equals(name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static boolean hasNoExtension(Path target) {
         Path name = target.getFileName();
         return name != null && name.toString().indexOf('.') < 0;

@@ -63,8 +63,10 @@ public final class PathConfinement {
      * application's shared security event counter.
      *
      * @param configuration the {@code cui-http} inbound validation policy
-     * @param eventCounter  the shared security event counter (never a local instance
-     *                      in production wiring)
+     * @param eventCounter  the security event counter every rejection of the canonicalization
+     *                      pipeline is counted on. The gateway passes its one shared counter — the
+     *                      one bound to the metrics registry — so a rejected asset path is counted
+     *                      where an operator reads it
      */
     public PathConfinement(SecurityConfiguration configuration, SecurityEventCounter eventCounter) {
         this.pathValidator = PipelineFactory.createUrlPathPipeline(
@@ -73,8 +75,10 @@ public final class PathConfinement {
     }
 
     /**
-     * Creates a confinement with the {@code strict} inbound-validation policy and a
-     * fresh event counter — the convenience wiring for tests and single-root use.
+     * Creates a confinement with the {@code strict} inbound-validation policy and an event counter of
+     * its own, which nothing else reads — for a test or another caller that does not report its
+     * rejections. The gateway's asset routes do not use it: they share the confinement built on the
+     * gateway's counter ({@link #PathConfinement(SecurityConfiguration, SecurityEventCounter)}).
      */
     public PathConfinement() {
         this(SecurityConfiguration.strict(), new SecurityEventCounter());

@@ -52,7 +52,11 @@ public final class ResponseEnds {
     private static final String RESPONSE_ALREADY_ENDED = "The response was ended by another writer while its end waited";
     /** The HTTP/2 error code {@code NO_ERROR}: the stream is ended without signalling a fault. */
     private static final long HTTP2_NO_ERROR = 0L;
+    /** The HTTP/2 error code {@code INTERNAL_ERROR}: the stream ends on a fault of the answering side. */
+    private static final long HTTP2_INTERNAL_ERROR = 2L;
     private static final String SET_COOKIE_HEADER = "Set-Cookie";
+    private static final String CACHE_CONTROL_HEADER = "Cache-Control";
+    private static final String NO_STORE = "no-store";
 
     private ResponseEnds() {
         // static helpers only
@@ -167,6 +171,57 @@ public final class ResponseEnds {
     }
 
     /**
+     * Gives up a response whose head — and perhaps a part of its body — is written and whose body
+     * cannot be completed: the response of a relay whose upstream failed mid-body. Such a response is
+     * never ended, because every end presents what was written as the whole answer.
+     * <ul>
+     *   <li><strong>HTTP/1.x</strong> — the connection is closed ({@link #abortResponse}), without the
+     *       terminating chunk of a chunked body and short of a declared {@code Content-Length}; both
+     *       tell the client the body is incomplete. A body framed by the close of the connection — an
+     *       HTTP/1.0 client — cannot carry that signal; nothing the gateway could send would.</li>
+     *   <li><strong>HTTP/2, request body ended</strong> — the stream is reset with
+     *       {@code INTERNAL_ERROR} at once; the connection's other streams are untouched.</li>
+     *   <li><strong>HTTP/2, request body still open</strong> — the gateway stops receiving the body at
+     *       once, as {@link #endResponse} does, and resets the stream with {@code INTERNAL_ERROR} once
+     *       request data stops arriving or the time cap passes, for the reason that rule gives: a
+     *       reset written while request data is still on the way draws one transport reset per frame
+     *       that arrives after it.</li>
+     * </ul>
+     * A response that has already ended is left as it is.
+     *
+     * @param ctx the request whose head-written response cannot be completed
+     */
+    public static void abortTruncatedResponse(RoutingContext ctx) {
+        HttpServerRequest request = ctx.request();
+        HttpServerResponse response = ctx.response();
+        if (response.ended()) {
+            return;
+        }
+        if (isHttp1(request.version())) {
+            abortResponse(request);
+            return;
+        }
+        if (request.isEnded()) {
+            response.reset(HTTP2_INTERNAL_ERROR);
+            return;
+        }
+        DispatchStage.InboundBody armed = ctx.get(INBOUND_BODY_KEY);
+        if (armed != null) {
+            armed.resetByGateway();
+        } else {
+            request.pause();
+        }
+        EarlyResponseEnd.endWhenQuiet(request, () -> {
+            if (!response.ended()) {
+                response.reset(HTTP2_INTERNAL_ERROR);
+            }
+            return Future.succeededFuture();
+        }, () -> {
+            // The stream was reset in place of an end; nothing is left to reset behind it.
+        });
+    }
+
+    /**
      * @param version the negotiated HTTP version of a request
      * @return {@code true} for HTTP/1.0 and HTTP/1.1
      */
@@ -193,6 +248,8 @@ public final class ResponseEnds {
         HttpServerResponse response = ctx.response();
         if (!response.ended()) {
             response.setStatusCode(status);
+            // A refusal is never a storable answer (see ErrorResponseWriter's problem document).
+            response.putHeader(CACHE_CONTROL_HEADER, NO_STORE);
             endResponse(ctx, response::end);
         }
     }

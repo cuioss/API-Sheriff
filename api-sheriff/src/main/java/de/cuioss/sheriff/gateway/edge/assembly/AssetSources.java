@@ -21,6 +21,7 @@ import java.util.Map;
 
 import de.cuioss.sheriff.gateway.asset.AssetSource;
 import de.cuioss.sheriff.gateway.asset.DirectoryAssetSource;
+import de.cuioss.sheriff.gateway.asset.PathConfinement;
 import de.cuioss.sheriff.gateway.asset.UpstreamAssetSource;
 import de.cuioss.sheriff.gateway.config.model.AssetDefaultsConfig;
 import de.cuioss.sheriff.gateway.config.model.GatewayConfig;
@@ -51,6 +52,9 @@ public final class AssetSources {
      * upstream source rides its own SSRF-guarded fetch seam (ADR-0014), not the proxy data plane.
      *
      * @param asset             the route's resolved asset terminal action
+     * @param confinement         the one path confinement every asset source shares, built on the
+     *                            gateway's security event counter so a rejected asset path is counted
+     *                            with every other rejected path
      * @param assetContentTypes   the gateway-wide add-only content-type additions (see
      *                            {@link #assetContentTypesOf})
      * @param keepIdentityHeaders the route's {@code keep_identity_headers} opt-out, handed to an
@@ -61,8 +65,8 @@ public final class AssetSources {
      * @throws IllegalStateException when the resolved asset lacks the directory root or the upstream
      *                               its source kind requires
      */
-    public static AssetSource assetSourceFor(ResolvedAsset asset, Map<String, String> assetContentTypes,
-            boolean keepIdentityHeaders) {
+    public static AssetSource assetSourceFor(ResolvedAsset asset, PathConfinement confinement,
+            Map<String, String> assetContentTypes, boolean keepIdentityHeaders) {
         return switch (asset.source()) {
             case DIRECTORY -> {
                 String directory = asset.directory();
@@ -70,14 +74,15 @@ public final class AssetSources {
                     throw new IllegalStateException("directory asset source requires a directory root");
                 }
                 yield new DirectoryAssetSource(Path.of(directory), asset.access(), asset.index(), asset.fallback(),
-                        assetContentTypes);
+                        confinement, assetContentTypes);
             }
             case UPSTREAM -> {
                 ResolvedUpstream upstream = asset.upstream();
                 if (upstream == null) {
                     throw new IllegalStateException("upstream asset source requires a resolved upstream");
                 }
-                yield new UpstreamAssetSource(upstream, asset.access(), assetContentTypes, keepIdentityHeaders);
+                yield new UpstreamAssetSource(upstream, asset.access(), confinement, assetContentTypes,
+                        keepIdentityHeaders);
             }
         };
     }

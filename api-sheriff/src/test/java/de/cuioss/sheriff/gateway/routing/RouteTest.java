@@ -29,6 +29,7 @@ import java.util.Set;
 import de.cuioss.http.security.config.SecurityConfiguration;
 import de.cuioss.sheriff.gateway.asset.AssetSource;
 import de.cuioss.sheriff.gateway.asset.DirectoryAssetSource;
+import de.cuioss.sheriff.gateway.asset.PathConfinement;
 import de.cuioss.sheriff.gateway.bff.csrf.CsrfDefence;
 import de.cuioss.sheriff.gateway.config.model.AccessLevel;
 import de.cuioss.sheriff.gateway.config.model.CookieAllow;
@@ -610,7 +611,7 @@ class RouteTest {
             ProtocolProcessor processor = new ProtocolProcessorRegistry().require(Protocol.HTTP, preBoot.id());
             SecurityConfiguration configuration = SecurityConfiguration.builder().build();
             AssetSource source = new DirectoryAssetSource(Path.of("/srv/assets"), AccessLevel.PUBLIC,
-                    "index.html", "index.html", Map.of());
+                    "index.html", "index.html", new PathConfinement(), Map.of());
 
             Route assembled = preBoot.toBuilder()
                     .protocolProcessor(processor)

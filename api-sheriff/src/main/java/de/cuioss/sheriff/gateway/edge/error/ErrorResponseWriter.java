@@ -618,6 +618,11 @@ public final class ErrorResponseWriter {
      * {@code 404} waits for its release time ({@link UniformNotFound#delaysAnswer}) in either shape; an
      * answer the per-source feed held ({@code heldUntilNanos}) waits for that time too, and when both
      * apply for the later of the two.
+     * <p>
+     * <strong>The problem document is never storable.</strong> It carries {@code Cache-Control: no-store}:
+     * a {@code 404} is heuristically cacheable (RFC 9110 section 15.1), so without it an anonymous
+     * request to a protected path could leave the uniform {@code 404} in a shared cache, which would
+     * then answer the authorised caller of the same URL with it.
      */
     private void renderProblem(RoutingContext ctx, @Nullable PipelineRequest request, @Nullable EventType eventType,
             Map<String, Object> problemExtensions, OptionalLong heldUntilNanos) {
@@ -655,6 +660,8 @@ public final class ErrorResponseWriter {
             responseHeaders.forEach(response::putHeader);
             ResponseEnds.applyStageSetCookies(response, setCookies);
             response.putHeader("Content-Type", PROBLEM_JSON);
+            // Written last, so no stage header replaces it: a rejection is never a storable answer.
+            response.putHeader(CACHE_CONTROL_HEADER, NO_STORE);
             ConnectionRetirement.retireMarkedConnection(ctx);
             ResponseEnds.endResponse(ctx, () -> response.end(body));
         }));

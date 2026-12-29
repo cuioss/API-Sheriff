@@ -16,12 +16,14 @@
 package de.cuioss.sheriff.gateway.edge.terminal;
 
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -32,6 +34,7 @@ import java.util.function.Supplier;
 
 import de.cuioss.http.security.config.SecurityConfiguration;
 import de.cuioss.sheriff.gateway.ApiSheriffLogMessages;
+import de.cuioss.sheriff.gateway.asset.AssetResponseEnvelope;
 import de.cuioss.sheriff.gateway.asset.AssetSource;
 import de.cuioss.sheriff.gateway.asset.DirectoryAssetSource;
 import de.cuioss.sheriff.gateway.bff.challenge.UpstreamDecision;
@@ -56,6 +59,7 @@ import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.events.GatewayEventCounter;
 import de.cuioss.sheriff.gateway.events.GatewayException;
 import de.cuioss.sheriff.gateway.forward.ForwardPolicyStage;
+import de.cuioss.sheriff.gateway.http.StorageDirectiveHeaders;
 import de.cuioss.sheriff.gateway.pipeline.OriginValidationStage;
 import de.cuioss.sheriff.gateway.pipeline.PipelineRequest;
 import de.cuioss.sheriff.gateway.pipeline.SecurityHeadersStage;
@@ -143,7 +147,7 @@ public final class TerminalDispatch {
     static final List<String> UNSTORABLE_ANSWER_REMOVES = List.of("Expires", "Age", "X-Accel-Expires", "ETag",
             "Last-Modified", "Surrogate-Control", "Edge-Control");
     /** The name suffix of every RFC 9213 targeted cache-control field, matched case-insensitively. */
-    static final String TARGETED_CACHE_CONTROL_SUFFIX = "-Cache-Control";
+    static final String TARGETED_CACHE_CONTROL_SUFFIX = StorageDirectiveHeaders.TARGETED_CACHE_CONTROL_SUFFIX;
     /** The {@code Vary} response header a redirect answer carries for its route's header matchers. */
     private static final String VARY_HEADER = "Vary";
     private static final String CONTENT_LENGTH_HEADER = "Content-Length";
@@ -157,6 +161,8 @@ public final class TerminalDispatch {
     private static final int SERVICE_UNAVAILABLE = 503;
     private static final int NOT_FOUND = 404;
     private static final int BAD_GATEWAY = 502;
+    /** The lowest status that is an error answer; an asset answer at or above it is never storable. */
+    private static final int LOWEST_ERROR_STATUS = 400;
     private static final int NO_CONTENT = 204;
 
     /** The shared upstream clients and guards every proxy dispatch resolves its route's pair from. */
@@ -976,13 +982,72 @@ public final class TerminalDispatch {
             }
             response.setStatusCode(served.status());
             ResponseEnds.applyStageSetCookies(response, stageSetCookies);
-            // The stage-0 security headers (HSTS, frame options, …) apply to every response; the
-            // envelope's governed headers (fixed Content-Type, nosniff, no-store) are written last
-            // so they win any name collision.
-            stageHeaders.forEach(response::putHeader);
-            served.headers().forEach(response::putHeader);
+            assetResponseHeaders(stageHeaders, served.headers()).forEach(response::putHeader);
+            if (served.status() >= LOWEST_ERROR_STATUS) {
+                // An asset answer that is an error is never storable, whoever made it: the source's
+                // refusal (404, 405, 413, 502, 504) and a status a secondary origin sent alike.
+                response.putHeader(CACHE_CONTROL_HEADER, NO_STORE);
+            }
             ResponseEnds.endResponse(ctx, () -> response.end(Buffer.buffer(served.body())));
         });
+    }
+
+    /**
+     * The header set of a buffered asset response: what the asset source proposed and the envelope
+     * governed, with the gateway's own response headers laid over it.
+     * <p>
+     * <strong>A gateway-authored header beats the source's header of the same name.</strong> The
+     * stage headers — the configured {@code security_headers} in {@code set} and in {@code default}
+     * mode alike, the CORS answer, a {@code Cache-Control: no-store} a stage forced — are the
+     * gateway's statement about its own origin, and an asset response is gateway-authored: a
+     * {@code source: upstream} origin that sends its own {@code Strict-Transport-Security},
+     * {@code Content-Security-Policy} or {@code X-Frame-Options} never replaces the configured value.
+     * Names are compared case-insensitively, as header names are.
+     * <p>
+     * Three exceptions, each the envelope's own decision rather than the source's:
+     * <ul>
+     *   <li>{@code Content-Type} and {@code X-Content-Type-Options} are always the envelope's — the
+     *       type of the served file and {@code nosniff}.</li>
+     *   <li>A {@code Cache-Control: no-store} of the envelope — the authenticated asset — stays,
+     *       whatever {@code Cache-Control} a stage wrote.</li>
+     *   <li>{@code Vary} is merged, never replaced ({@link SecurityHeadersStage#mergedVary}): the
+     *       source's field names and the gateway's both describe what the answer varies on, and
+     *       dropping either would let a shared cache serve the wrong variant.</li>
+     * </ul>
+     *
+     * @param stageHeaders the gateway-authored response headers of the request
+     * @param governed     the asset source's governed headers ({@link AssetSource.Served#headers()})
+     * @return the headers to write, keyed case-insensitively
+     */
+    static Map<String, String> assetResponseHeaders(Map<String, String> stageHeaders, Map<String, String> governed) {
+        Map<String, String> merged = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        merged.putAll(governed);
+        stageHeaders.forEach((name, value) -> {
+            if (VARY_HEADER.equalsIgnoreCase(name)) {
+                merged.put(name, SecurityHeadersStage.mergedVary(merged.get(name),
+                        Arrays.stream(value.split(",")).map(String::trim).filter(field -> !field.isEmpty()).toList()));
+            } else if (!isEnvelopeDecided(name, merged.get(name))) {
+                merged.put(name, value);
+            }
+        });
+        return merged;
+    }
+
+    /**
+     * @param name     a gateway-authored header name
+     * @param governed the value the asset envelope carries under that name, or {@code null}
+     * @return whether the envelope's value stands against the gateway-authored one: its
+     *         {@code Content-Type}, its {@code X-Content-Type-Options}, and its
+     *         {@code Cache-Control: no-store}
+     */
+    private static boolean isEnvelopeDecided(String name, @Nullable String governed) {
+        if (governed == null) {
+            return false;
+        }
+        return AssetResponseEnvelope.CONTENT_TYPE.equalsIgnoreCase(name)
+                || AssetResponseEnvelope.CONTENT_TYPE_OPTIONS.equalsIgnoreCase(name)
+                || AssetResponseEnvelope.CACHE_CONTROL.equalsIgnoreCase(name)
+                        && AssetResponseEnvelope.NO_STORE.equalsIgnoreCase(governed.trim());
     }
 
     /**
@@ -1228,8 +1293,18 @@ public final class TerminalDispatch {
     }
 
     /**
-     * Answers a relay that failed, so the client is never left waiting: the end of the truncated response
-     * when its head was already written; otherwise a {@code 502}, except after a late request-body
+     * Answers a relay that failed, so the client is never left waiting.
+     * <p>
+     * <strong>A response whose head was already written is given up, never ended.</strong> Its head
+     * announced a body the relay can no longer deliver: ending it would write the terminating chunk
+     * behind a part of that body, so the client — and a shared cache in front of it — would take the
+     * cut-off answer for the whole one, and a response framed by {@code Content-Length} would leave the
+     * client waiting for bytes that never come. The response is aborted instead
+     * ({@link ResponseEnds#abortTruncatedResponse}): an HTTP/1.x connection is closed without the
+     * terminating chunk, an HTTP/2 stream is reset with {@code INTERNAL_ERROR}, and either tells the
+     * client that the answer is incomplete.
+     * <p>
+     * A response whose head is still unwritten is answered {@code 502}, except after a late request-body
      * timeout ({@link #lateBodyRefusal}), where the response ends with the status the upstream sent and no
      * body (see {@link #prepareFailedRelayHead}). That end passes the one end rule
      * ({@link ResponseEnds#endResponse}) like every other response end: an HTTP/2 stream whose request
@@ -1252,6 +1327,10 @@ public final class TerminalDispatch {
             // A response a late body refusal reset is never ended: an end would present the truncated
             // answer as complete.
             if (response.ended() || lateRefusal == EventType.SECURITY_FILTER_VIOLATION) {
+                return;
+            }
+            if (response.headWritten()) {
+                ResponseEnds.abortTruncatedResponse(ctx);
                 return;
             }
             prepareFailedRelayHead(response, lateRefusal == EventType.REQUEST_BODY_TIMEOUT, upstreamStatus);
@@ -1286,8 +1365,8 @@ public final class TerminalDispatch {
 
     /**
      * Sets the head of a failed relay's response that has not been written yet; a written head is left
-     * as it is — Vert.x refuses a status change once {@code headWritten()} is true, and the end that
-     * follows ends the truncated response.
+     * as it is — Vert.x refuses a status change once {@code headWritten()} is true — and
+     * {@link #failRelay} gives such a response up instead of ending it.
      * <p>
      * No body byte follows an unwritten head, so the {@code Content-Length} the relay copied from the
      * upstream is removed: left in place, it would frame the answer as carrying the upstream body, and
@@ -1327,8 +1406,6 @@ public final class TerminalDispatch {
      * @return whether the name is an RFC 9213 targeted cache-control field, in any letter case
      */
     private static boolean isTargetedCacheControl(String name) {
-        int suffixStart = name.length() - TARGETED_CACHE_CONTROL_SUFFIX.length();
-        return suffixStart > 0 && name.regionMatches(true, suffixStart, TARGETED_CACHE_CONTROL_SUFFIX, 0,
-                TARGETED_CACHE_CONTROL_SUFFIX.length());
+        return StorageDirectiveHeaders.isTargetedCacheControl(name);
     }
 }
