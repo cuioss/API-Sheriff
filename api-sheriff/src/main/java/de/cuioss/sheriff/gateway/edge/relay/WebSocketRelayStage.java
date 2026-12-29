@@ -647,6 +647,9 @@ public final class WebSocketRelayStage {
         private boolean closed;
         /** Whether both legs are paused because a write queue is full. */
         private boolean heldBack;
+        /** Per leg, whether the relay paused its connection because its channel took no more bytes. */
+        private boolean clientReadsPaused;
+        private boolean upstreamReadsPaused;
         /**
          * The channel of each leg, {@code null} for a leg whose channel cannot be reached — a test
          * double. The client leg's is the channel of the request's connection: the WebSocket the upgrade
@@ -832,7 +835,12 @@ public final class WebSocketRelayStage {
          * a peer that reads none. A leg whose channel takes no more bytes therefore stops reading that channel as well
          * ({@link #stopReadingBackedUpChannels}), which leaves the flood in the peer's own send buffer.
          * The channel of a leg that is merely paused for the other's sake is still read, so that leg
-         * still sees its peer close and its listener or dialer shut down.
+         * still sees its peer close and its listener or dialer shut down; how much of it Vert.x reads
+         * while the leg is paused is Vert.x's own inbound flow control to bound.
+         * <p>
+         * The reading is stopped by pausing the leg's connection ({@link ConnectionReads}) and never
+         * through the channel's auto-read setting, which belongs to that flow control: see there for
+         * what a second writer of the setting did.
          */
         private void applyBackpressure() {
             if (heldBack || closed || !eitherQueueFull()) {
@@ -861,11 +869,11 @@ public final class WebSocketRelayStage {
          * channel that still took bytes when the relay was held can fill afterwards.
          */
         private void stopReadingBackedUpChannels() {
-            if (clientChannel != null && !clientChannel.isWritable()) {
-                reading(clientChannel, false);
+            if (!clientReadsPaused && clientChannel != null && !clientChannel.isWritable()) {
+                clientReadsPaused = ConnectionReads.pause(clientChannel);
             }
-            if (upstreamChannel != null && !upstreamChannel.isWritable()) {
-                reading(upstreamChannel, false);
+            if (!upstreamReadsPaused && upstreamChannel != null && !upstreamChannel.isWritable()) {
+                upstreamReadsPaused = ConnectionReads.pause(upstreamChannel);
             }
         }
 
@@ -879,20 +887,78 @@ public final class WebSocketRelayStage {
             }
             heldBack = false;
             cancelBackpressurePoll();
-            reading(clientChannel, true);
-            reading(upstreamChannel, true);
             clientWs.resume();
             upstreamWs.resume();
+            resumeConnectionsOnceDelivered();
         }
 
         /**
-         * Stops or restarts the reading of a leg's channel. Vert.x offers this on no public type of a
-         * WebSocket. A leg without a reachable channel is paused only.
+         * Lets a relay that ends while it is held back finish its close. Both legs deliver again: the
+         * frames Vert.x holds for a paused leg stand in front of the peer's answer to the close frame,
+         * and a leg left paused never reaches that answer and waits out the closing timeout instead.
+         * What is delivered meets the {@code closed} latch and is dropped.
          */
-        private static void reading(@Nullable Channel channel, boolean on) {
-            if (channel != null && channel.isActive()) {
-                channel.config().setAutoRead(on);
+        private void releaseHeldLegs() {
+            if (!heldBack) {
+                return;
             }
+            heldBack = false;
+            resumeUnlessClosed(clientWs);
+            resumeUnlessClosed(upstreamWs);
+            resumeConnectionsOnceDelivered();
+        }
+
+        private static void resumeUnlessClosed(WebSocketBase leg) {
+            if (!leg.isClosed()) {
+                leg.resume();
+            }
+        }
+
+        /**
+         * Resumes the connections {@link #stopReadingBackedUpChannels} paused, in a task behind the
+         * delivery the resumed legs have just scheduled, and only when the relay has not been held
+         * back again by then. A relay held back again in the middle of that delivery has left frames
+         * in a leg's queue, and a connection resumed over such a queue feeds it without bound
+         * ({@link ConnectionReads}); it stays paused until the relay next resumes.
+         * <p>
+         * Of a relay that has ended, only a connection whose channel takes bytes again is resumed. One
+         * that still takes none has a peer that reads nothing, the close frame included; handling its
+         * pings again would answer each one into a buffer nobody empties. It is looked at again until
+         * its channel takes bytes — a peer that reads again then has its answer to the close frame
+         * read — or until the channel is gone, which Vert.x's closing timeout sees to.
+         */
+        private void resumeConnectionsOnceDelivered() {
+            if (!clientReadsPaused && !upstreamReadsPaused) {
+                return;
+            }
+            clientContext.runOnContext(_ -> {
+                if (heldBack) {
+                    return;
+                }
+                clientReadsPaused = clientReadsPaused && staysPaused(clientChannel);
+                upstreamReadsPaused = upstreamReadsPaused && staysPaused(upstreamChannel);
+                if (clientReadsPaused || upstreamReadsPaused) {
+                    vertx.setTimer(BACKPRESSURE_POLL_MILLIS, _ -> resumeConnectionsOnceDelivered());
+                }
+            });
+        }
+
+        /**
+         * Resumes a paused connection unless it has to stay paused.
+         *
+         * @param channel the channel of a leg whose connection the relay paused
+         * @return whether the connection stays paused: only that of an ended relay whose channel is
+         *         still there and still takes no bytes
+         */
+        private boolean staysPaused(@Nullable Channel channel) {
+            if (channel == null || !channel.isActive()) {
+                return false;
+            }
+            if (closed && !channel.isWritable()) {
+                return true;
+            }
+            ConnectionReads.resume(channel);
+            return false;
         }
 
         private void cancelBackpressurePoll() {
@@ -962,10 +1028,7 @@ public final class WebSocketRelayStage {
                 sessionExpiryTimerId = -1L;
             }
             cancelBackpressurePoll();
-            // A relay that ends while it is held back reads its channels again: a leg's close is
-            // complete only when the peer's close frame has been read.
-            reading(clientChannel, true);
-            reading(upstreamChannel, true);
+            releaseHeldLegs();
             closeLeg(clientWs, code, reason);
             closeLeg(upstreamWs, code, reason);
         }
