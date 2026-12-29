@@ -28,7 +28,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
-
 import de.cuioss.sheriff.gateway.ApiSheriffLogMessages;
 import de.cuioss.sheriff.gateway.config.model.AuthConfig;
 import de.cuioss.sheriff.gateway.config.model.EnumerationDetectionConfig;
@@ -155,7 +154,10 @@ class GatewayEdgeSourceDetectionTest {
         start(EnumerationDetectionConfig.builder().threshold(THRESHOLD)
                 .action(EnumerationDetectionConfig.Action.BLOCK).build(), List.of());
         for (int index = 0; index < SCAN_LENGTH; index++) {
-            assertEquals(404, send(PROBE, Map.of()).status(), "a probe up to the trip is answered as before");
+            Response probe = send(PROBE, Map.of());
+            assertAll("a probe up to the trip is answered as before",
+                    () -> assertEquals(404, probe.status()),
+                    () -> assertNull(probe.headers().get("Connection"), "and keeps its connection"));
         }
         Awaitility.await().atMost(METRIC_WAIT).until(() -> admittedRequests() == SCAN_LENGTH);
 
@@ -164,6 +166,8 @@ class GatewayEdgeSourceDetectionTest {
         Counter blockedErrors = errorsFor(EventType.SOURCE_BLOCKED);
         assertAll("refused before admission",
                 () -> assertEquals(429, blocked.status()),
+                () -> assertEquals("close", blocked.headers().get("Connection"),
+                        "answered before the framing gate judged the request, so the connection ends with it"),
                 () -> assertNotNull(blocked.headers().get(ErrorResponseWriter.RETRY_AFTER_HEADER),
                         "the 429 names when to retry"),
                 () -> assertTrue(blocked.body().contains("urn:api-sheriff:problem:rate-limiting"), blocked.body()),

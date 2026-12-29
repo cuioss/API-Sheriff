@@ -142,8 +142,10 @@ authentication rejections, which keep their `302` / `401`) is rendered to the ca
 | `UPSTREAM`
 
 | `503`
-| Circuit breaker open (`UPSTREAM_CIRCUIT_OPEN`, carrying `Retry-After: 5`; see
-  link:../adr/0064-The_upstream_guard_is_fixed_in_the_gateway_and_a_route_declares_no_circuit_breaker_settings.adoc[ADR-0064]).
+| Circuit breaker open (`UPSTREAM_CIRCUIT_OPEN`, carrying `Retry-After: 5`). The event counts the
+  requests refused while the breaker is open, one per refusal; the breaker's opening itself is not
+  counted on it and is reported by WARN `ApiSheriff-103`. See
+  link:../adr/0064-The_upstream_guard_is_fixed_in_the_gateway_and_a_route_declares_no_circuit_breaker_settings.adoc[ADR-0064].
   An upstream attempt that obtained no pooled connection because the gateway itself is saturated -- the
   upstream client's bounded wait queue was full (`UPSTREAM_POOL_SATURATED`; the request was never sent,
   and the circuit breaker records it as neutral, neither a failure nor a success; see

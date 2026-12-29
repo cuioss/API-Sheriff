@@ -21,7 +21,6 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
 
-
 import de.cuioss.sheriff.gateway.config.model.HttpMethod;
 import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.events.GatewayException;
@@ -64,7 +63,11 @@ import de.cuioss.sheriff.gateway.events.GatewayException;
  *   <li><strong>framing/trust-header strip via {@code Connection}</strong>: a {@code Connection}
  *       token naming a framing header ({@code Content-Length} / {@code Transfer-Encoding} /
  *       {@code Host}) or a trust header ({@code Authorization} / {@code Forwarded} /
- *       {@code X-Forwarded-*}), which would drop that header hop-by-hop and reopen the desync.</li>
+ *       {@code X-Forwarded-*}), which would drop that header hop-by-hop and reopen the desync;</li>
+ *   <li><strong>repeated Host</strong>: more than one {@code Host} field, whether or not the values
+ *       match. The gateway selects the route by the first one; an upstream or another proxy that reads
+ *       the last one would see a different host, so a request that names two is not served
+ *       (RFC 9112 section 3.2).</li>
  * </ul>
  * The gate inspects the inbound request headers, which are immutable for the lifetime of the
  * request. The forwarding headers stage 5 regenerates are a separate set built for the upstream
@@ -88,6 +91,7 @@ public final class FramingGate {
 
     /** The only transfer coding the gate admits; any other value, or a repeated field, is rejected. */
     private static final String CHUNKED = "chunked";
+    private static final String HOST = "Host";
 
     private final boolean allowGetWithContentLengthBody;
 
@@ -118,6 +122,13 @@ public final class FramingGate {
         rejectBodyOnBodylessMethod(request);
         rejectAmbiguousTransferEncoding(request);
         rejectFramingHeaderStrip(request);
+        rejectRepeatedHost(request);
+    }
+
+    private static void rejectRepeatedHost(PipelineRequest request) {
+        if (request.headerValues(HOST).size() > 1) {
+            throw violation("Multiple Host headers present");
+        }
     }
 
     /**
@@ -240,8 +251,11 @@ public final class FramingGate {
     private static void rejectFramingHeaderStrip(PipelineRequest request) {
         for (String connectionValue : request.headerValues("Connection")) {
             for (String token : connectionValue.split(",")) {
-                if (PROTECTED_HEADERS.contains(token.strip().toLowerCase(Locale.ROOT))) {
-                    throw violation("Connection header attempts to strip protected header " + token.strip());
+                // Named in its lower-case form, which is one of the fixed names above: the gate runs
+                // before the basic checks, so the token as the client spelled it is not echoed.
+                String named = token.strip().toLowerCase(Locale.ROOT);
+                if (PROTECTED_HEADERS.contains(named)) {
+                    throw violation("Connection header attempts to strip protected header " + named);
                 }
             }
         }

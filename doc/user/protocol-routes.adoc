@@ -170,6 +170,31 @@ the client's handshake itself -- with `400`, `405`, `413` or `426` on HTTP/1.1 -
 instead; each of those is a refusal the gateway's own check above answers first, so it is not expected
 for a request that check let through.
 
+=== What the relay does with frames
+
+Once both sides are upgraded the gateway relays frames without reading them. A few rules follow from
+the gateway being a hop of its own:
+
+* *Subprotocols pass, extensions do not.* The subprotocols the client offers in
+  `Sec-WebSocket-Protocol` are offered to the upstream, and the client is told the one the upstream
+  selected. An upstream that selects none of the offered ones fails the upgrade with `502`. No other
+  `Sec-WebSocket-*` header is forwarded, so `permessage-deflate` is never negotiated with the
+  upstream.
+* *The upstream has 10 seconds to answer the handshake.* An upstream that accepts the connection and
+  does not answer in that time is answered for with `504`.
+* *A close frame keeps its code.* The code and the reason one side closes with reach the other side.
+* *A ping is answered by the gateway.* The gateway answers a ping on the connection it arrives on and
+  forwards the ping, and it drops the pong the other side sends for it, so the sender receives one
+  pong. The gateway remembers the last 16 pings it forwarded in each direction; a pong for an older
+  ping is forwarded, and its sender then receives a second pong for it. That pong says the gateway is reachable; use an application message to test the other side.
+* *A side that does not read is not read from.* When either side stops taking frames, the gateway
+  relays no further frame in either direction until it does, and it stops reading from the side that
+  takes nothing, so memory stays bounded. This holds for a client that sends pings without reading
+  the answers as well. The gateway does not see such a side leave while it is held back; the relay's
+  idle timeout below ends the relay.
+* *A frame carries at most 65,536 bytes of payload in each direction.* A larger frame ends the relay.
+  A frame the client compressed can be larger once inflated.
+
 === Tuning `websocket.idle_timeout_seconds`
 
 The `websocket` block's second key tunes an *established* relay. `idle_timeout_seconds` bounds how long a relay may sit with *no frame in either direction*

@@ -43,10 +43,11 @@
  * </ul>
  * <p>
  * <strong>Dependency rule.</strong> The sub-packages form an acyclic graph, and none of them depends
- * on this package: {@code assembly}, {@code request} and {@code admission} depend on no edge package;
+ * on this package: {@code assembly} and {@code request} depend on no edge package;
  * {@code upstream} on {@code assembly}; {@code end} on {@code upstream}; {@code relay} on {@code end}
  * and {@code upstream}; {@code error} on {@code end}, {@code upstream}, {@code relay} and
  * {@code request}; {@code reserved} on {@code error}, {@code end} and {@code request};
+ * {@code admission} on {@code error}, {@code end} and {@code request};
  * {@code terminal} on {@code relay}, {@code upstream}, {@code error}, {@code end}, {@code admission},
  * {@code request} and {@code assembly}. This package depends on all nine.
  * <p>

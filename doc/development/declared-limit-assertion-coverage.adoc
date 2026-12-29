@@ -621,7 +621,7 @@ declaration's *existence* is proven while its *boundary* is not.
 
 | `security_defaults.allow_get_with_content_length_body: true`
   `sheriff-config/gateway.yaml:53`
-| The framing gate in `BasicChecksStage`
+| The framing gate (`FramingGate`)
 | COVERED
 | `GetWithBodyIT` + `GetWithBodyActivationWiringTest`
 

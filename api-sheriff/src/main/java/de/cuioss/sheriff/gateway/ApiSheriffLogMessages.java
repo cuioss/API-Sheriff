@@ -195,12 +195,13 @@ public final class ApiSheriffLogMessages {
          * has already entered the state, and the call that caused the transition keeps its own outcome — a
          * failed report never replaces an answer or a failure, and never strands a half-open trial permit —
          * so what is lost is the report itself: the transition's own record ({@code ApiSheriff-103} /
-         * {@code ApiSheriff-104}) and, on an open, its metric. Records the breaker name and the state entered.
+         * {@code ApiSheriff-104}). No count is lost: the refusals of an open circuit are counted where
+         * they are refused. Records the breaker name and the state entered.
          */
         public static final LogRecord CIRCUIT_BREAKER_REPORT_FAILED = LogRecordModel.builder()
                 .prefix(PREFIX)
                 .identifier(151)
-                .template("Reporting circuit breaker for upstream '%s' entering %s failed — the breaker state changed, its transition record or metric may be missing")
+                .template("Reporting circuit breaker for upstream '%s' entering %s failed — the breaker state changed, its transition record may be missing")
                 .build();
 
         /**

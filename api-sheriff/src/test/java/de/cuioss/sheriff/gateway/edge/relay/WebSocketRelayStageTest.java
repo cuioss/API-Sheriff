@@ -51,7 +51,6 @@ import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import javax.crypto.spec.SecretKeySpec;
 
-
 import de.cuioss.sheriff.gateway.ApiSheriffLogMessages;
 import de.cuioss.sheriff.gateway.bff.cookie.CookieSessionBinding;
 import de.cuioss.sheriff.gateway.bff.cookie.SealedSessionCookieCodec;
@@ -664,8 +663,8 @@ class WebSocketRelayStageTest {
         }
 
         @Test
-        @DisplayName("never fires on an upstream-dial failure, which the edge's own end handler already covers")
-        void doesNotReleaseOnUpstreamDialFailure() throws Exception {
+        @DisplayName("fires once on an upstream-dial failure, whose answer may meet a response that has ended already")
+        void releasesOnUpstreamDialFailure() throws Exception {
             // Arrange — the route points at a closed port, so the dial fails before any upgrade
             AtomicInteger releases = new AtomicInteger();
             HttpServer relayServer = startRelayOnlyServer(deadPort, releases::incrementAndGet);
@@ -674,12 +673,13 @@ class WebSocketRelayStageTest {
                 ExecutionException failure = assertThrows(ExecutionException.class,
                         () -> connectTo(relayServer.actualPort()));
 
-                // Assert — the dial-failure path ends the HTTP response, so the edge's end handler
-                // releases the permit through the same CAS guard; firing the callback too would be a
-                // double-release attempt rather than a fix.
+                // Assert — the dial-failure path ends the HTTP response, and the edge's end handler then
+                // releases the permit. A client that left during the dial ended the response before, so
+                // that end handler ran before the relay permit was recorded and no further end follows:
+                // the relay therefore releases as well, through the same idempotent guard.
                 assertInstanceOf(UpgradeRejectedException.class, failure.getCause());
-                assertEquals(0, releases.get(),
-                        "the dial-failure path leaves the release to the edge's end handler");
+                // The answer is written before the release runs, so the count is awaited, not read.
+                awaitReleases(releases, "the dial-failure path releases the admission itself, once");
             } finally {
                 Awaits.teardown(relayServer.close(), "the relay-only server to close");
             }

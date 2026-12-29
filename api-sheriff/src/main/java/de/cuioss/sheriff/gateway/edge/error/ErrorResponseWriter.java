@@ -21,7 +21,6 @@ import java.util.Objects;
 import java.util.OptionalLong;
 import java.util.function.Consumer;
 
-
 import de.cuioss.sheriff.gateway.bff.pending.PendingAuthorizationStore;
 import de.cuioss.sheriff.gateway.bff.runtime.GatewayJson;
 import de.cuioss.sheriff.gateway.config.model.Protocol;
@@ -111,9 +110,8 @@ import org.jspecify.annotations.Nullable;
  * {@code ThreatWeights}). The threat feed observes only: it returns nothing,
  * so it can neither hold nor change an answer. An unexpected internal failure
  * ({@link #renderUnexpected}) is never handed to it: an operator-side failure is not caller behaviour.
- * Nor is a rejection answered without {@link #handleGatewayRejection}: a reserved-path rejection, the
- * late refusal of a streaming body ({@code TerminalDispatch.lateBodyRefusal}) and the {@code 405} of a
- * request method the gateway cannot parse.
+ * Nor is a rejection answered without {@link #handleGatewayRejection}: a reserved-path rejection and
+ * the late refusal of a streaming body ({@code TerminalDispatch.lateBodyRefusal}).
  * <p>
  * Every writer mutates the response on the request's event loop; the methods may be called from the
  * virtual thread. Thread-safe.

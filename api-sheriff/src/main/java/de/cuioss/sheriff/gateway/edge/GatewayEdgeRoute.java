@@ -23,9 +23,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
-
 
 import de.cuioss.http.forwarded.ForwardedHeaderResolver;
 import de.cuioss.http.forwarded.ForwardedResolverConfig;
@@ -165,8 +163,12 @@ import org.jspecify.annotations.Nullable;
  * <ol>
  *   <li>stage 0 — global response security headers + global CORS (short-circuits a preflight here,
  *       before route selection and authentication);</li>
- *   <li>stage 1 — baseline security filter (records the single canonical path), the canonical-path
- *       guard, and the framing gate;</li>
+ *   <li>stage 1 — the framing gate, then the baseline security filter (records the single canonical
+ *       path) and the canonical-path guard. The gate is first, so that no check of the pipeline
+ *       answers a request whose framing was not judged. Every answer written ahead of the gate
+ *       retires its HTTP/1.x connection as the gate's own rejection does: the {@code 429} of a
+ *       blocked source, the {@code 503} of a refused admission, the {@code 405} of a method the
+ *       gateway does not know, and a failure of stage 0;</li>
  *   <li>the gateway's own reserved paths ({@link ReservedPathHandler}), ahead of the route table and
  *       after the passthrough host guard: first the OIDC reserved paths (exact; on the OIDC host,
  *       except for the two kinds the identity provider dials server-to-server — back-channel logout
@@ -461,7 +463,7 @@ public class GatewayEdgeRoute {
         // and bound to every governed egress client: the per-tuple clients the assembler builds below
         // and the edge-wide WebSocket client further down.
         EgressClients egressClients = new EgressClients(vertx, gatewayConfig, egressTrustProfileResolver,
-                hardening.admissionCap());
+                hardening.admissionCap(), hardening.webSocketRelayCap());
         UpstreamGuards upstreamGuards = new UpstreamGuards(upstreamFailureMapper);
 
         RouteAssembler assembler = new RouteAssembler(new ProtocolProcessorRegistry());
@@ -609,10 +611,17 @@ public class GatewayEdgeRoute {
         if (sourceKeys != null) {
             sourceKeys.resolveAndStash(ctx);
         }
+        // The three answers written here and in dispatchProcessing come before the framing gate judged
+        // the request, so each ends its HTTP/1.x connection: what is queued behind a request whose
+        // framing nobody judged is not processed.
         if (sourceGate != null && sourceGate.answersBlocked(ctx)) {
+            // Recorded after the answer was written, in the same turn of the event loop: the answer
+            // itself closes the connection, and no further request of it is handled in between.
+            connectionRetirement.recordRetirement(ctx);
             return;
         }
         if (!edgeAdmission.tryAdmit()) {
+            connectionRetirement.retireUnjudged(ctx);
             ResponseEnds.reject(ctx, SERVICE_UNAVAILABLE);
             return;
         }
@@ -629,7 +638,7 @@ public class GatewayEdgeRoute {
         // callback (see TerminalDispatch.dispatchWebSocket / WebSocketRelayStage); the guard is stashed
         // on the context under ADMISSION_GUARD_KEY because the virtual-thread hop carries only the
         // RoutingContext.
-        AtomicBoolean admissionReleased = edgeAdmission.armReleaseGuards(ctx);
+        EdgeAdmission.Admitted admissionReleased = edgeAdmission.armReleaseGuards(ctx);
         // An answer held back on a timer — the uniform 404's floor, the delay action — leaves the general
         // pool for the held-answer sub-budget through this hold; the writers that hold answers are built
         // without the admission, so the hold rides on the context to them.
@@ -652,7 +661,7 @@ public class GatewayEdgeRoute {
                     }
                 }
             } finally {
-                edgeAdmission.releaseAdmission(ctx, admissionReleased);
+                edgeAdmission.releaseAdmission(admissionReleased);
                 rejectionReporter.recordRequestMetrics(ctx, startNanos);
             }
         });
@@ -676,7 +685,7 @@ public class GatewayEdgeRoute {
      * Hands the request to the virtual-thread pipeline, rolling admission back and failing {@code 503}
      * if the executor refuses the dispatch (a shutdown race) so the response always ends.
      */
-    private void dispatchProcessing(RoutingContext ctx, AtomicBoolean admissionReleased) {
+    private void dispatchProcessing(RoutingContext ctx, EdgeAdmission.Admitted admissionReleased) {
         try {
             virtualThreadExecutor.execute(() -> process(ctx));
         } catch (RejectedExecutionException rejected) {
@@ -688,38 +697,59 @@ public class GatewayEdgeRoute {
             // NullPointerException arm is unreachable), and process(ctx) runs on the virtual thread
             // rather than inline, so no pipeline exception can surface here.
             LOGGER.debug(rejected, "Virtual-thread dispatch rejected: %s", rejected.getMessage());
-            edgeAdmission.releaseAdmission(ctx, admissionReleased);
+            edgeAdmission.releaseAdmission(admissionReleased);
+            connectionRetirement.retireUnjudged(ctx);
             ResponseEnds.reject(ctx, SERVICE_UNAVAILABLE);
         }
     }
 
     private void process(RoutingContext ctx) {
         PipelineRequest request = null;
+        // Whether the framing gate passed this request. A rejection or a failure raised before it did
+        // is answered behind a request nobody framed, and retires the HTTP/1.x connection as the
+        // gate's own rejection does.
+        boolean framingJudged = false;
         // The trailing RuntimeException catch below is a deliberate last-resort safety net for one
         // request, NOT an oversight: the pipeline runs a dozen independent stages, so the
         // unexpected-failure type is genuinely unknowable and no narrower catch is correct. Letting a
         // RuntimeException escape would abandon the response without ending it (the client hangs until
-        // timeout) and strand the admission permit, since the end handler never fires. Every escape is
-        // therefore handed to ErrorResponseWriter.renderUnexpected: one raised after route selection and
-        // before the trust boundary is answered as the floored unrouted 404 and counted under
+        // timeout) and strand the admission permit until then. Every RuntimeException a stage raises
+        // is therefore handed to ErrorResponseWriter.renderUnexpected: one raised after route selection
+        // and before the trust boundary is answered as the floored unrouted 404 and counted under
         // PRE_TRUST_INTERNAL_FAILURE, so a crafted input that makes a stage fail cannot tell a routed
-        // address from an absent one; every other escape is an opaque 500. Either way the stack trace
+        // address from an absent one; every other one is an opaque 500. Either way the stack trace
         // goes to the debug log and never to the client.
+        // Two kinds of failure are not answered here, and nothing else answers them: an Error
+        // (OutOfMemoryError, StackOverflowError, a LinkageError) is not caught, since the process may
+        // be in no state to render anything, and a failure raised inside the two handlers below
+        // escapes this method. Such a request stays unanswered until its connection closes, at the
+        // idle timeout at the latest; the end handler runs then and releases its admission.
         // cui-rewrite:disable InvalidExceptionUsageRecipe
         try {
             HttpServerRequest raw = ctx.request();
             Optional<HttpMethod> parsedMethod = EdgeRequests.parseMethod(raw.method().name());
             if (parsedMethod.isEmpty()) {
-                errorResponseWriter.renderProblem(ctx, null, EventType.METHOD_NOT_ALLOWED);
+                // A method the gateway does not know is refused before a pipeline request exists, so
+                // the framing gate cannot judge this request. Its HTTP/1.x connection is retired with
+                // the answer: whatever is queued behind a request nobody framed is not processed.
+                connectionRetirement.markFramingRejection(ctx);
+                // Reported like every other rejection: counted, metered as an error and admitted to the
+                // per-source detection — a caller trying methods is probing.
+                errorResponseWriter.handleGatewayRejection(ctx, null, new GatewayException(
+                        EventType.METHOD_NOT_ALLOWED, "The request method is not one the gateway knows"));
                 return;
             }
             HttpMethod method = parsedMethod.get();
             request = EdgeRequests.buildPipelineRequest(raw, method, relayedPeers);
 
             securityHeadersStage.process(request);
+            // The framing gate runs before every check that can refuse the request. A check that
+            // answered ahead of it would leave the connection open behind a request whose framing
+            // nobody judged, and what is queued behind such a request would be processed.
+            connectionRetirement.rejectFramingAndRetire(ctx, request);
+            framingJudged = true;
             basicChecksStage.process(request);
             canonicalPathGuard.process(request);
-            connectionRetirement.rejectFramingAndRetire(ctx, request);
             if (request.shortCircuitStatus().isPresent()) {
                 terminalDispatch.writeShortCircuit(ctx, request);
                 return;
@@ -817,9 +847,17 @@ public class GatewayEdgeRoute {
             };
             dispatch.run();
         } catch (GatewayException rejected) {
+            markUnjudged(ctx, framingJudged);
             errorResponseWriter.handleGatewayRejection(ctx, request, rejected);
         } catch (RuntimeException unexpected) {
+            markUnjudged(ctx, framingJudged);
             errorResponseWriter.renderUnexpected(ctx, request, unexpected);
+        }
+    }
+
+    private void markUnjudged(RoutingContext ctx, boolean framingJudged) {
+        if (!framingJudged) {
+            connectionRetirement.markFramingRejection(ctx);
         }
     }
 

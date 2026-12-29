@@ -20,7 +20,6 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.WeakHashMap;
 
-
 import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.events.GatewayException;
 import de.cuioss.sheriff.gateway.pipeline.FramingGate;
@@ -128,9 +127,11 @@ public final class ConnectionRetirement {
      * version, exactly as {@link #rejectFramingAndRetire} describes: an HTTP/1.x connection is
      * recorded as retired at once and the answer retires it; an HTTP/2 request needs no mark, its
      * stream being ended by the one end rule (see {@link ResponseEnds#endResponse}). Shared by the
-     * framing gate and by the dispatch, which leaves behind a body it could not finish reading — one it
+     * framing gate, by the dispatch, which leaves behind a body it could not finish reading — one it
      * refused on its framing, or one that stopped arriving or was still arriving at the request-body
-     * deadline before the hand-over (see {@code TerminalDispatch.dispatchMarkingUnreadBody}).
+     * deadline before the hand-over (see {@code TerminalDispatch.dispatchMarkingUnreadBody}) — and by
+     * the edge route, for a request it answers before the gate judged its framing: a method the
+     * gateway does not know, and a rejection or a failure raised ahead of the gate.
      *
      * @param ctx the rejected request
      */
@@ -160,12 +161,39 @@ public final class ConnectionRetirement {
     }
 
     /**
+     * Retires the HTTP/1.x connection of a request that is answered on the event loop before the
+     * framing gate judged it — the {@code 503} of a refused admission or a refused dispatch: the
+     * connection is recorded as retired and the answer about to be written closes it. What is queued
+     * behind a request whose framing nobody judged is not processed. A no-op for an HTTP/2 request,
+     * whose stream the one end rule ends.
+     *
+     * @param ctx the request about to be answered
+     */
+    public void retireUnjudged(RoutingContext ctx) {
+        recordRetirement(ctx);
+        retireUnjudgedConnection(ctx);
+    }
+
+    /**
+     * Lets the answer about to be written close the HTTP/1.x connection of a request whose framing was
+     * not judged; a no-op for an HTTP/2 request. For a writer that holds no {@link ConnectionRetirement}:
+     * its caller records the retirement ({@link #recordRetirement}).
+     *
+     * @param ctx the request about to be answered
+     */
+    public static void retireUnjudgedConnection(RoutingContext ctx) {
+        if (ResponseEnds.isHttp1(ctx.request().version())) {
+            retireConnectionAfterResponse(ctx);
+        }
+    }
+
+    /**
      * Retires the connection the response under construction is written on: the response advertises
      * {@code Connection: close} (HTTP/1.x only — the header is forbidden in HTTP/2), and the
      * connection is closed once the response has been written. Must be called on the event loop,
      * before the response is ended.
      * <p>
-     * It has four callers, all for an HTTP/1.x request only — an HTTP/2 rejection ends just its
+     * It is called for an HTTP/1.x request only — an HTTP/2 rejection ends just its
      * stream instead (see {@link ResponseEnds#endResponse}) — and all retire the connection because
      * the bytes behind the rejected request cannot be trusted to frame the next one:
      * <ul>
@@ -186,7 +214,10 @@ public final class ConnectionRetirement {
      *       could not finish reading (see {@link #markFramingRejection});</li>
      *   <li>the end of a relay that failed after a request body outlived the request-body deadline
      *       following the hand-over, told by the late refusal's event (see {@link #recordRetirement}
-     *       and {@code TerminalDispatch.retireFailedRelayConnection}).</li>
+     *       and {@code TerminalDispatch.retireFailedRelayConnection});</li>
+     *   <li>an answer written before the framing gate judged the request — the {@code 429} of a
+     *       blocked source and the {@code 503} of a refused admission or dispatch (see
+     *       {@link #retireUnjudgedConnection}).</li>
      * </ul>
      *
      * @param ctx the request whose connection is retired
@@ -205,8 +236,8 @@ public final class ConnectionRetirement {
      * Applies the connection mark {@link #rejectFramingAndRetire} left on the request: retires the
      * HTTP/1.x connection; a no-op for every other request. Called by the gateway-originated error
      * writers on the event loop, immediately before they end the response. The end of a failed relay
-     * never reads it: both callers of {@link #markFramingRejection} rethrow the rejection, so a marked
-     * request never starts a relay. A request body that outlived the request-body deadline after the
+     * never reads it: every caller of {@link #markFramingRejection} ends its request with a rejection, so
+     * a marked request never starts a relay. A request body that outlived the request-body deadline after the
      * hand-over carries no such mark either: it is recorded by {@link #recordRetirement} and the failed
      * relay's end retires its connection on the late refusal's event instead (see
      * {@code TerminalDispatch.retireFailedRelayConnection}).

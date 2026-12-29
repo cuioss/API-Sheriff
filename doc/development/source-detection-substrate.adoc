@@ -37,8 +37,7 @@ block (<<_second_consumer>>).
 |===
 
 The package imports no Vert.x, CDI, Micrometer or other framework type. The clock is an injected
-
-`LongSupplier` reading monotonic nanoseconds (`System::nanoTime` in production) and a trip is handed
+`LongSupplier` reading monotonic nanoseconds (`System.nanoTime()` in production) and a trip is handed
 to a plain `Consumer<SourceTrip>`. Metering, logging and the wire are the consumer's.
 
 == Keying
@@ -71,7 +70,12 @@ consumer, so both consumers key a request's events on the same source. The chose
   given a whole `/64`, so keying on the full address would let one host rotate through unbounded
   keys. A site holding a `/48` still controls 65,536 `/64` prefixes; below the ledger's high-water
   mark it can spread across that many keys, and from the mark on a new key is aggregated to its `/48`
-  (<<_aggregation>>). An IPv4-mapped IPv6 address is an IPv4 address and is kept whole;
+  (<<_aggregation>>). An IPv4-mapped IPv6 address is an IPv4 address and is kept whole. An
+  IPv4-embedded address of a NAT64 prefix (RFC 6052, `64:ff9b::/96` or a network-specific prefix) is
+  not: it is an IPv6 address like any other. Under the well-known prefix, or any `/96` or `/64`
+  prefix, the IPv4 bits lie below the `/64`, so every IPv4 client behind one such NAT64 gateway
+  shares one key. Behind the SNI front of `tls.passthrough_sni`, the TCP peer of every TLS-terminated
+  request is the loopback relay, so all those clients share one key as well;
 
 * an absent, blank or unparseable address folds to the one fixed source `unknown`. The text is parsed
   as an address literal only, so a host name is never resolved.
@@ -150,8 +154,18 @@ The threat consumer's weights are `ThreatWeights.weightOf` (<<_second_consumer>>
 
 Every admitted weight is added to the key's level. The level drains linearly at
 `threshold / window` per second: a source that keeps exactly a threshold's worth of weight per window
-holds a steady level just under the threshold, and a full bucket empties in one window. The drain is
-computed lazily from the clock whenever the bucket is touched -- no timer and no thread run.
+holds a steady level just under the threshold, and a bucket filled to the threshold empties in one
+window. The drain is computed lazily from the clock whenever the bucket is touched -- no timer and
+no thread run.
+
+The level never rises above `LEVEL_CAP_THRESHOLDS` = 2 thresholds. Weight admitted beyond that is
+added to the per-tag contributions and not to the level. The level of a source that stopped is therefore
+drained at most two windows after its last admission, however much it sent before; without the limit a
+flood of a thousand thresholds would keep its level up for a thousand windows. The limit bounds the
+level only: a blocked source stays blocked for its block duration. The limit is two thresholds and
+not one, so that a source that sends faster than the threshold rate after its trip keeps a level above
+zero and stays tripped; one that sends exactly at the threshold rate can drain to zero between two
+admissions and trip again.
 
 A leaky bucket *approximates* a sliding window. It is not one: a burst of the full threshold trips at
 once, while the same count spread evenly over slightly more than a window never does. The exact

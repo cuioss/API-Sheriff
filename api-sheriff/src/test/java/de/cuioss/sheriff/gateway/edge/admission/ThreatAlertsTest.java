@@ -21,11 +21,13 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.logging.LogRecord;
 
-
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import de.cuioss.sheriff.gateway.ApiSheriffLogMessages;
@@ -35,6 +37,8 @@ import de.cuioss.sheriff.gateway.detection.SourceLedger;
 import de.cuioss.sheriff.gateway.detection.SourceTrip;
 import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.quarkus.SheriffMetrics;
+import de.cuioss.test.generator.junit.parameterized.GeneratorType;
+import de.cuioss.test.generator.junit.parameterized.GeneratorsSource;
 import de.cuioss.test.juli.LogAsserts;
 import de.cuioss.test.juli.TestLogLevel;
 import de.cuioss.test.juli.TestLoggerFactory;
@@ -43,6 +47,7 @@ import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
 
 /**
  * Tests for {@link ThreatAlerts}, the ALERT tier of threat classification: each threat-ledger trip is
@@ -95,8 +100,7 @@ class ThreatAlertsTest {
 
         // Assert
         String message = alertRecords().getFirst().getMessage();
-        String marker = "ECS alert: ";
-        JsonNode document = new ObjectMapper().readTree(message.substring(message.indexOf(marker) + marker.length()));
+        JsonNode document = documentOf(message);
         assertAll(
                 () -> assertTrue(message.contains("Source '" + SOURCE + "' on host '" + DECLARED_HOST + "'"),
                         () -> "the ALERT names the source and host: " + message),
@@ -107,22 +111,53 @@ class ThreatAlertsTest {
     }
 
     @Test
-    @DisplayName("the ALERT carries neither a request path nor a raw Host")
-    void alertCarriesNoRequestDerivedText() {
-        // Arrange — the key a request with a raw Host of a foreign, mixed-case authority folds to
-        SourceTrip trip = trip(new SourceKey(SOURCE, SourceKey.UNDECLARED_HOST));
+    @DisplayName("the ALERT of an undeclared host is built from the ledger key alone: the fold sentinel, and no url member")
+    void alertOfAnUndeclaredHostIsBuiltFromTheLedgerKeyAlone() throws Exception {
+        // Arrange — the ledger key a raw Host of a foreign authority folds to, while the request's own
+        // key still differs from it: nothing of the request's key may reach the record
+        SourceKey ledgerKey = new SourceKey(SOURCE, SourceKey.UNDECLARED_HOST);
+        SourceKey requestKey = new SourceKey("203.0.113.77", "evil.example.com");
+        SourceTrip trip = new SourceTrip(ledgerKey, requestKey, 100.0d, 100, Duration.ofSeconds(300),
+                Map.of(EventType.SECURITY_FILTER_VIOLATION, 100L), SourceLedger.Action.OBSERVE, 0L);
 
         // Act
         alerts.onTrip(trip);
 
         // Assert
         String message = alertRecords().getFirst().getMessage();
+        JsonNode document = documentOf(message);
+        List<String> members = new ArrayList<>();
+        document.fieldNames().forEachRemaining(members::add);
         assertAll(
-                () -> assertTrue(message.contains("on host '" + SourceKey.UNDECLARED_HOST + "'"),
-                        "an undeclared host is logged as the fold sentinel"),
-                () -> assertFalse(message.contains("Evil.Example.COM"), "no raw Host reaches the record"),
-                () -> assertFalse(message.contains("/admin/.env"), "no request path reaches the record"),
-                () -> assertFalse(message.contains("\"url\""), "the undeclared host writes no url.domain"));
+                () -> assertTrue(message.contains("Source '" + SOURCE + "' on host '" + SourceKey.UNDECLARED_HOST
+                                + "' reached the threat classification threshold"),
+                        () -> "an undeclared host is logged as the fold sentinel: " + message),
+                () -> assertEquals(List.of("@timestamp", "ecs", "log", "message", "event", "source", "threat",
+                        "api_sheriff"), members, "the document has these members and no url"),
+                () -> assertEquals(SOURCE, document.path("source").path("address").asText()),
+                () -> assertFalse(message.contains(requestKey.source()),
+                        () -> "the request's own source is not the alert's: " + message),
+                () -> assertFalse(message.contains(requestKey.host()),
+                        () -> "the request's own host is not the alert's: " + message));
+    }
+
+    @ParameterizedTest(name = "declared host {0}")
+    @GeneratorsSource(generator = GeneratorType.LETTER_STRINGS, minSize = 3, maxSize = 24, count = 5)
+    @DisplayName("a declared host is named in the record and is the document's url.domain")
+    void declaredHostIsNamedAndIsTheUrlDomain(String label) throws Exception {
+        // Arrange
+        String host = label.toLowerCase(Locale.ROOT) + ".example.com";
+
+        // Act
+        alerts.onTrip(trip(new SourceKey(SOURCE, host)));
+
+        // Assert
+        String message = alertRecords().getFirst().getMessage();
+        JsonNode document = documentOf(message);
+        assertAll(
+                () -> assertTrue(message.contains("on host '" + host + "'"), () -> "the host is named: " + message),
+                () -> assertEquals(host, document.path("url").path("domain").asText()),
+                () -> assertEquals(host, document.path("api_sheriff").path("threat").path("host").asText()));
     }
 
     @Test
@@ -173,6 +208,11 @@ class ThreatAlertsTest {
         Map<Enum<?>, Long> contributions = Map.of(EventType.SECURITY_FILTER_VIOLATION, 100L);
         return new SourceTrip(key, key, 100.0d, 100, Duration.ofSeconds(300), contributions,
                 SourceLedger.Action.OBSERVE, 0L);
+    }
+
+    private static JsonNode documentOf(String message) throws JsonProcessingException {
+        String marker = "ECS alert: ";
+        return new ObjectMapper().readTree(message.substring(message.indexOf(marker) + marker.length()));
     }
 
     private static String alertIdentifier() {

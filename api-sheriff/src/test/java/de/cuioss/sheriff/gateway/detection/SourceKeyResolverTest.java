@@ -20,7 +20,6 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.util.List;
 import java.util.Locale;
 
-
 import de.cuioss.test.generator.Generators;
 import de.cuioss.test.generator.junit.EnableGeneratorController;
 import org.junit.jupiter.api.DisplayName;
@@ -96,6 +95,23 @@ class SourceKeyResolverTest {
                     () -> assertEquals("203.0.113.9", resolver.resolve("203.0.113.9", null, null).source()),
                     () -> assertEquals("203.0.113.9", resolver.resolve("::ffff:203.0.113.9", null, null).source()),
                     () -> assertEquals("203.0.113.9", resolver.resolve(" 203.0.113.9 ", null, null).source()));
+        }
+
+        @Test
+        @DisplayName("two IPv4 clients behind one NAT64 gateway share one source: the /96 lies inside one /64")
+        void nat64ClientsShareOneSource() {
+            // Arrange — 192.0.2.33 and 198.51.100.7 as the well-known NAT64 prefix embeds them (RFC 6052)
+            String first = "64:ff9b::c000:221";
+            String second = "64:ff9b::c633:6407";
+
+            // Act
+            String firstSource = resolver.resolve(first, null, null).source();
+            String secondSource = resolver.resolve(second, null, null).source();
+
+            // Assert
+            assertAll("NAT64 is keyed as IPv6",
+                    () -> assertEquals("64:ff9b:0:0::/64", firstSource),
+                    () -> assertEquals(firstSource, secondSource));
         }
 
         @ParameterizedTest(name = "[{0}]")

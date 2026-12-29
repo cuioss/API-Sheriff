@@ -18,7 +18,6 @@ package de.cuioss.sheriff.gateway.edge;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -30,7 +29,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
-
 
 import de.cuioss.sheriff.gateway.config.model.EdgeHardeningConfig;
 import de.cuioss.sheriff.gateway.config.model.HttpMethod;
@@ -61,7 +59,6 @@ import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerOptions;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.HttpVersion;
-import io.vertx.core.http.PoolOptions;
 import io.vertx.core.http.StreamResetException;
 import io.vertx.core.net.NetClient;
 import io.vertx.core.net.NetSocket;
@@ -78,9 +75,10 @@ import org.junit.jupiter.api.extension.RegisterExtension;
  * {@code 408} with the input-validation problem document, and a body that never arrived sent no head,
  * so the reset leaves the upstream connection it held reusable at once; an upload whose body keeps
  * arriving too slowly to end within the request-body
- * deadline is ended there, whatever the upstream does with it; and the time an upload waits for a pooled
- * upstream connection is not counted against its idle timeout, but is counted against its deadline, so an
- * upload that obtains its connection only after its deadline passed is ended as soon as its body is read.
+ * deadline is ended there, whatever the upstream does with it. How the time an upload waits for its
+ * upstream connection counts against the two bounds is pinned at the dispatch
+ * ({@code DispatchStageTest.BodyDeadlineBehindASlowConnection}): the edge cannot stage that wait, since
+ * an upstream's pool holds as many connections as the gateway admits requests.
  * <p>
  * <strong>Why it matters.</strong> A proxied upload holds one of the upstream client's pooled HTTP/1.1
  * connections while the gateway forwards its body. A body that stops arriving would otherwise keep that
@@ -109,9 +107,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
  * <strong>What the stub upstream does.</strong> It is HTTP/1.1 only, as the gateway's default upstream
  * client is, so it reports a connection when it is accepted rather than with its first bytes. A request
  * under {@value #SLOW} is answered {@code ok} only {@link #SLOW_ANSWER_MILLIS} after its head arrived,
- * longer than the idle timeout and shorter than the request-body deadline; one under {@value #HELD} is
- * answered {@code ok} only {@link #HELD_ANSWER_MILLIS} after its head arrived, longer than the request-body
- * deadline; one under {@value #STREAMING} is answered at once with the head and a
+ * longer than the idle timeout and shorter than the request-body deadline; one under {@value #STREAMING} is answered at once with the head and a
  * first chunk {@code ok}, and its answer ends when its body has ended; one under {@value #HEAD_ONLY} is
  * answered at once with the head alone, and its answer ends when its body has ended; every other request is answered
  * {@code ok} once its body has ended. It records every request head it saw, every body it read to its
@@ -154,10 +150,6 @@ class GatewayEdgeRequestBodyIdleTimeoutTest {
     private static final long SLOW_ANSWER_MILLIS = 3 * IDLE_TIMEOUT_MILLIS;
     /** The upstream path prefix the stub answers only after {@link #SLOW_ANSWER_MILLIS}. */
     private static final String SLOW = "/slow";
-    /** How long after its head the stub upstream answers a held request: twice the request-body deadline. */
-    private static final long HELD_ANSWER_MILLIS = 2 * BODY_DEADLINE_MILLIS;
-    /** The upstream path prefix the stub answers only after {@link #HELD_ANSWER_MILLIS}. */
-    private static final String HELD = "/held";
     /** The upstream path prefix the stub answers at once, ending the answer only when the body has ended. */
     private static final String STREAMING = "/streaming";
     /**
@@ -167,8 +159,6 @@ class GatewayEdgeRequestBodyIdleTimeoutTest {
     private static final String HEAD_ONLY = "/head-only";
     /** The upstream path the stub reads whole before it answers. */
     private static final String WHOLE_BODY = "/whole-body";
-    /** The upstream path of the upload queued behind every pooled upstream connection. */
-    private static final String QUEUED = "/queued";
     /** The route every proxied request of this fixture takes; the prefix is stripped upstream. */
     private static final String ROUTE = "up";
     /** The route the trickling uploads take: it enables retry, so a retried dispatch would show upstream. */
@@ -240,10 +230,6 @@ class GatewayEdgeRequestBodyIdleTimeoutTest {
                 .ifPresent(tracked -> tracked.requests().add(label));
         if (request.path().startsWith(SLOW)) {
             vertx.setTimer(SLOW_ANSWER_MILLIS, fired -> request.response().end(ANSWER));
-            return;
-        }
-        if (request.path().startsWith(HELD)) {
-            vertx.setTimer(HELD_ANSWER_MILLIS, fired -> request.response().end(ANSWER));
             return;
         }
         boolean headOnly = request.path().startsWith(HEAD_ONLY);
@@ -708,108 +694,6 @@ class GatewayEdgeRequestBodyIdleTimeoutTest {
                         "a request-body timeout, which the breaker records as neutral"),
                 () -> assertEquals(0.0, errorCount(TRICKLE_ROUTE, UPSTREAM_TIMEOUT),
                         "never the upstream timeout the breaker counts"),
-                () -> LogAsserts.assertSingleLogMessagePresentContaining(TestLogLevel.INFO,
-                        REQUEST_BODY_DEADLINE_RECORD));
-    }
-
-    /**
-     * The wait for a pooled upstream connection is not counted against the body. Every connection the
-     * upstream client pools — the Vert.x default HTTP/1.1 pool size of a fresh {@link PoolOptions} — is held
-     * by a GET the stub upstream answers only {@link #SLOW_ANSWER_MILLIS} after its head, longer than the idle
-     * timeout and shorter than the request-body deadline, so an upload sent behind them waits that long for a
-     * connection with its whole body already sent. The idle clock starts only once the upload has obtained a
-     * connection; its body then crosses at once, within its deadline, and the upload is served on one of the
-     * connections the GETs held.
-     */
-    @Test
-    @DisplayName("HTTP/2 — an upload queued for a pooled upstream connection longer than the idle timeout is served 200, not 408")
-    void uploadQueuedForAPooledConnectionIsServed() throws Exception {
-        HttpClient http2Client = client(HttpVersion.HTTP_2);
-        int pooled = new PoolOptions().getHttp1MaxSize();
-        List<Future<Answer>> holding = new ArrayList<>();
-        for (int i = 0; i < pooled; i++) {
-            HttpClientRequest get = open(http2Client, "GET", "/" + ROUTE + SLOW + "-" + i);
-            holding.add(get.end().compose(sent -> answerOf(get)));
-        }
-        Awaits.until(() -> upstreamStarted.size() == pooled, "every pooled upstream connection to be held",
-                Awaits.CONNECT_CEILING_SECONDS);
-        String body = Generators.letterStrings(8, 16).next();
-        HttpClientRequest upload = open(http2Client, "POST", "/" + ROUTE + QUEUED);
-
-        long sentNanos = System.nanoTime();
-        Answer answer = Awaits.connect(upload.send(body).compose(response -> response.body()
-                        .map(read -> new Answer(response, read.toString(), upload.connection()))),
-                "the queued upload to be answered");
-        long answeredMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - sentNanos);
-        List<Integer> heldStatuses = new ArrayList<>();
-        for (Future<Answer> held : holding) {
-            heldStatuses.add(Awaits.connect(held, "a GET holding a pooled connection to be answered").response()
-                    .statusCode());
-        }
-
-        assertAll("an upload queued behind every pooled upstream connection",
-                () -> assertEquals(200, answer.response().statusCode(), "the queued upload is served, not 408"),
-                () -> assertEquals(ANSWER, answer.body()),
-                () -> assertTrue(answeredMillis >= IDLE_TIMEOUT_MILLIS,
-                        () -> "the upload waited longer than the idle timeout for its connection: " + answeredMillis
-                                + " ms"),
-                () -> assertEquals(List.of("POST " + QUEUED), upstreamCompleted, "its body reached the upstream whole"),
-                () -> assertEquals(pooled, upstreamConnections.size(),
-                        "the upload obtained one of the held connections, not a new one"),
-                () -> assertEquals(1, upstreamRequestsByConnection().stream()
-                                .filter(requests -> requests.size() == 2 && requests.get(1).equals("POST " + QUEUED)).count(),
-                        () -> "exactly one held connection carried the upload after its GET: "
-                                + upstreamRequestsByConnection()),
-                () -> assertEquals(Collections.nCopies(pooled, 200), heldStatuses, "every holding GET is served"),
-                () -> assertEquals(0.0, errorCount(REQUEST_BODY_TIMEOUT), "no request-body timeout is metered"));
-    }
-
-    /**
-     * The wait for a pooled upstream connection counts against the request-body deadline, which runs from
-     * the start of the attempt. Every pooled connection is held by a GET the stub upstream answers only
-     * {@link #HELD_ANSWER_MILLIS} after its head — twice the deadline — so an upload sent behind them, its
-     * whole body already sent, obtains a connection only after its deadline passed. It is ended the moment
-     * its body starts to be read, on the same path as a body still arriving at its deadline: answered
-     * {@code 408} as {@value #REQUEST_BODY_TIMEOUT}, never the {@value #UPSTREAM_TIMEOUT}, and its body never
-     * reaches the upstream.
-     */
-    @Test
-    @DisplayName("HTTP/2 — an upload that obtains a pooled upstream connection only after its deadline: 408 once its body is read")
-    void uploadQueuedPastItsDeadlineIsAnswered408() throws Exception {
-        HttpClient http2Client = client(HttpVersion.HTTP_2);
-        int pooled = new PoolOptions().getHttp1MaxSize();
-        List<Future<Answer>> holding = new ArrayList<>();
-        for (int i = 0; i < pooled; i++) {
-            HttpClientRequest get = open(http2Client, "GET", "/" + ROUTE + HELD + "-" + i);
-            holding.add(get.end().compose(sent -> answerOf(get)));
-        }
-        Awaits.until(() -> upstreamStarted.size() == pooled, "every pooled upstream connection to be held",
-                Awaits.CONNECT_CEILING_SECONDS);
-        String body = Generators.letterStrings(8, 16).next();
-        HttpClientRequest upload = open(http2Client, "POST", "/" + ROUTE + QUEUED);
-
-        long sentNanos = System.nanoTime();
-        Answer answer = Awaits.connect(upload.send(body).compose(response -> response.body()
-                        .map(read -> new Answer(response, read.toString(), upload.connection()))),
-                "the queued upload to be answered");
-        long answeredMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - sentNanos);
-        List<Integer> heldStatuses = new ArrayList<>();
-        for (Future<Answer> held : holding) {
-            heldStatuses.add(Awaits.connect(held, "a GET holding a pooled connection to be answered").response()
-                    .statusCode());
-        }
-
-        assertAll("an upload that obtains its upstream connection only after its deadline",
-                () -> assertEquals(408, answer.response().statusCode(), "ended as the request's once its body is read"),
-                () -> assertEquals(PROBLEM_JSON, answer.response().getHeader("Content-Type")),
-                () -> assertEquals(INPUT_VALIDATION_408, answer.body()),
-                () -> assertTrue(answeredMillis >= BODY_DEADLINE_MILLIS,
-                        () -> "the upload waited past its deadline for its connection: " + answeredMillis + " ms"),
-                () -> assertFalse(upstreamCompleted.contains("POST " + QUEUED), "its body never reached the upstream"),
-                () -> assertEquals(Collections.nCopies(pooled, 200), heldStatuses, "every holding GET is served"),
-                () -> assertEquals(1.0, errorCount(REQUEST_BODY_TIMEOUT),
-                        "a request-body timeout, which the breaker records as neutral"),
-                () -> assertEquals(0.0, errorCount(UPSTREAM_TIMEOUT), "never the upstream timeout the breaker counts"),
                 () -> LogAsserts.assertSingleLogMessagePresentContaining(TestLogLevel.INFO,
                         REQUEST_BODY_DEADLINE_RECORD));
     }

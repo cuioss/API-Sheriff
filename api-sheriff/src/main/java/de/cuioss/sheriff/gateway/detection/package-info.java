@@ -25,8 +25,9 @@
  *   <li>{@link de.cuioss.sheriff.gateway.detection.SourceKeyResolver} — derives a key from the peer
  *       address, a trusted forwarded client address and the authority host;</li>
  *   <li>{@link de.cuioss.sheriff.gateway.detection.SourceLedger} — the substrate itself: weighted-event
- *       admission, linear drain, the {@code CLEAR -> TRIPPED -> BLOCKED} state machine, the query API
- *       and the cardinality bound;</li>
+ *       admission, linear drain below a level limit of two thresholds, the
+ *       {@code CLEAR -> TRIPPED -> BLOCKED} state machine, the query API, the cardinality bound and the
+ *       {@code /48} aggregation of new IPv6 keys from its high-water mark on;</li>
  *   <li>{@link de.cuioss.sheriff.gateway.detection.SourceState} — the snapshot the query API
  *       answers;</li>
  *   <li>{@link de.cuioss.sheriff.gateway.detection.SourceTrip} — the raw record a trip emits to its

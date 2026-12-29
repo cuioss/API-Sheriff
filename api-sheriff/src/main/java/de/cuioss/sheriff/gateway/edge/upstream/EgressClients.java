@@ -17,7 +17,6 @@ package de.cuioss.sheriff.gateway.edge.upstream;
 
 import java.util.concurrent.TimeUnit;
 
-
 import de.cuioss.sheriff.gateway.config.ConfigLogMessages;
 import de.cuioss.sheriff.gateway.config.model.EgressTlsConfig;
 import de.cuioss.sheriff.gateway.config.model.GatewayConfig;
@@ -26,6 +25,7 @@ import de.cuioss.sheriff.gateway.edge.assembly.UpstreamTarget;
 import de.cuioss.sheriff.gateway.tls.EgressTrustProfileResolver;
 import de.cuioss.tools.logging.CuiLogger;
 import io.vertx.core.Vertx;
+import io.vertx.core.http.Http2Settings;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpClientOptions;
 import io.vertx.core.http.HttpVersion;
@@ -49,6 +49,16 @@ import org.jspecify.annotations.Nullable;
  * asset-origin leg: {@code UpstreamAssetSource.httpFetcher} builds a JDK
  * {@code java.net.http.HttpClient}, which carries neither of these settings, so an https asset origin
  * keeps full hostname verification and the JVM default trust store whatever this block says.
+ * <p>
+ * <strong>Every upstream client is sized from the admission cap.</strong> Vert.x would otherwise give each
+ * client five HTTP/1.1 connections, one HTTP/2 connection and — the WebSocket dialer — fifty connections per
+ * upstream, whatever the gateway is configured to admit; five slow exchanges would then take an upstream
+ * away from every other caller. {@link #poolOptionsFor(int)} gives an HTTP/1.1 upstream as many connections as
+ * the gateway admits requests, and an HTTP/2 upstream as many connections as carry that many streams at
+ * {@link #HTTP2_STREAMS_PER_CONNECTION} each, so admission, and never the pool, is what bounds the exchanges
+ * with one upstream. The forced-HTTP/2 client flow-controls each connection so that its streams cannot
+ * starve each other (see {@link #clientOptionsFor}), and the WebSocket dialer opens as many connections as
+ * the relay sub-budget allows relays (see {@link #webSocketClient()}).
  * <p>
  * <strong>Every upstream client bounds how it waits for a connection.</strong> Each client queues at most
  * {@linkplain #poolOptionsFor(int) a wait-queue bound} of attempts waiting for a pooled connection; an attempt
@@ -97,10 +107,42 @@ public final class EgressClients {
      */
     static final int UPSTREAM_TLS_HANDSHAKE_TIMEOUT_MILLIS = 4_000;
 
+    /**
+     * The largest WebSocket frame the dialer accepts from an upstream, in bytes: {@value}, the size the
+     * listener accepts from a client by the default of {@code quarkus.http.websocket-server.max-frame-size},
+     * which is not overridden. A larger frame ends the relay.
+     */
+    public static final int WEBSOCKET_MAX_FRAME_BYTES = 65_536;
+
+    /**
+     * How many streams the forced-HTTP/2 client opens on one upstream connection before it opens the next
+     * connection: the bound the listener applies to its own connections. An upstream that allows fewer
+     * streams is held to its own limit.
+     */
+    static final int HTTP2_STREAMS_PER_CONNECTION = 100;
+
+    /**
+     * The flow-control window the forced-HTTP/2 client grants one upstream stream, in bytes: the HTTP/2
+     * default, and the most of an upstream's answer the gateway holds for one caller that stopped reading.
+     */
+    static final int HTTP2_STREAM_WINDOW_BYTES = 65_535;
+
+    /**
+     * The flow-control window the forced-HTTP/2 client grants one upstream connection: twice
+     * {@link #HTTP2_STREAMS_PER_CONNECTION} times {@link #HTTP2_STREAM_WINDOW_BYTES}. The product alone lets
+     * every stream of the connection fill its own window at once and still leaves the others theirs, so the
+     * connection window is never what holds a stream. It is doubled because an upstream may count the bytes
+     * it has not sent yet against this window before it starts a further stream — a Vert.x server does — and
+     * at the bare product such an upstream starts none once most streams stand still. The doubling costs no
+     * memory: what the gateway holds for a connection stays bounded by its streams' own windows.
+     */
+    static final int HTTP2_CONNECTION_WINDOW_BYTES = 2 * HTTP2_STREAMS_PER_CONNECTION * HTTP2_STREAM_WINDOW_BYTES;
+
     private final Vertx vertx;
     private final boolean upstreamVerifyHostname;
     private final @Nullable TrustOptions upstreamTrustOptions;
     private final PoolOptions poolOptions;
+    private final int webSocketRelayCap;
 
     /**
      * Resolves the gateway-global egress-TLS settings once, warning about each relaxed posture.
@@ -113,11 +155,20 @@ public final class EgressClients {
      *                                   here, and only when the document names a profile
      * @param admissionCap               the resolved {@code edge_hardening.admission_cap}, which bounds
      *                                   each upstream client's queue of attempts waiting for a pooled
-     *                                   connection (see {@link #poolOptionsFor(int)})
+     *                                   connection and sizes its connection pool (see
+     *                                   {@link #poolOptionsFor(int)})
+     * @param webSocketRelayCap          the resolved {@code edge_hardening.websocket_relay_cap}, which is
+     *                                   how many upstream connections the WebSocket dialer may hold open
+     *                                   (see {@link #webSocketClient()})
+     * @throws IllegalArgumentException when either cap is not positive
      */
     public EgressClients(Vertx vertx, GatewayConfig gatewayConfig,
-            EgressTrustProfileResolver egressTrustProfileResolver, int admissionCap) {
+            EgressTrustProfileResolver egressTrustProfileResolver, int admissionCap, int webSocketRelayCap) {
+        if (webSocketRelayCap < 1) {
+            throw new IllegalArgumentException("webSocketRelayCap must be positive: " + webSocketRelayCap);
+        }
         this.vertx = vertx;
+        this.webSocketRelayCap = webSocketRelayCap;
         this.poolOptions = poolOptionsFor(admissionCap);
         EgressTlsConfig egressTls = egressTlsOf(gatewayConfig);
         this.upstreamVerifyHostname = egressTls.upstreamVerifyHostname();
@@ -157,10 +208,17 @@ public final class EgressClients {
     }
 
     /**
-     * The pool options every upstream client is created with: the Vert.x pool sizes, and a wait queue bounded
-     * by the admission cap, never below {@link #WAIT_QUEUE_FLOOR}.
+     * The pool options every upstream client is created with: a connection pool sized from the admission
+     * cap, and a wait queue bounded by the admission cap, never below {@link #WAIT_QUEUE_FLOOR}.
      * <p>
-     * <strong>Derivation.</strong> Admission bounds the requests in flight gateway-wide, so the admission cap
+     * <strong>Pool size.</strong> An HTTP/1.1 connection carries one exchange at a time, so an upstream gets
+     * as many of them as the gateway admits requests; an HTTP/2 connection carries
+     * {@link #HTTP2_STREAMS_PER_CONNECTION} streams, so an upstream gets as many of them as carry the
+     * admission cap in streams, rounded up. A request the gateway admitted therefore does not wait for
+     * another admitted request to give a connection back — unless an HTTP/2 upstream allows fewer
+     * streams on a connection than that bound — and requests the gateway did not admit open none.
+     * <p>
+     * <strong>Wait queue.</strong> Admission bounds the requests in flight gateway-wide, so the admission cap
      * is as many attempts as can be admitted to wait for one upstream's connections at once, even when every
      * admitted request targets that upstream. The bound keeps the queue at that size whatever else holds a
      * place in it: an attempt whose client left has already returned its admission permit, yet keeps its
@@ -169,9 +227,16 @@ public final class EgressClients {
      *
      * @param admissionCap the resolved {@code edge_hardening.admission_cap}
      * @return the pool options every upstream client is created with
+     * @throws IllegalArgumentException when {@code admissionCap} is not positive
      */
     static PoolOptions poolOptionsFor(int admissionCap) {
-        return new PoolOptions().setMaxWaitQueueSize(Math.max(admissionCap, WAIT_QUEUE_FLOOR));
+        if (admissionCap < 1) {
+            throw new IllegalArgumentException("admissionCap must be positive: " + admissionCap);
+        }
+        return new PoolOptions()
+                .setHttp1MaxSize(admissionCap)
+                .setHttp2MaxSize(Math.ceilDiv(admissionCap, HTTP2_STREAMS_PER_CONNECTION))
+                .setMaxWaitQueueSize(Math.max(admissionCap, WAIT_QUEUE_FLOOR));
     }
 
     /**
@@ -181,16 +246,36 @@ public final class EgressClients {
      * per-dial {@code WebSocketConnectOptions}. It does carry the gateway-global egress-TLS values,
      * because {@code WebSocketConnectOptions} declares neither a hostname-verification nor a trust
      * field: a {@code wss://} relay honours them only if they are bound here, at client construction.
+     * <p>
+     * <strong>The dialer may hold as many connections as the relay sub-budget allows relays.</strong> Vert.x
+     * limits a WebSocket client to fifty connections per upstream and queues every further dial without a
+     * bound, so a {@code websocket_relay_cap} above fifty would otherwise leave the relays past the
+     * fiftieth waiting for a connection that only a closing relay frees. The relay sub-budget admits no
+     * more upgrades than the cap, so with the limit at the cap an admitted dial waits only for a
+     * connection that is still closing: a relay returns its permit when it ends, and its dialer
+     * connection a moment later, once the upstream has answered the close or the closing timeout has
+     * passed. A dial admitted in between waits for that connection, for the handshake bound at most.
+     * <p>
+     * <strong>The largest frame is set, not inherited.</strong> The dialer accepts frames up to
+     * {@link #WEBSOCKET_MAX_FRAME_BYTES} from the upstream — the size the listener accepts from the
+     * client. The relay forwards frames and never assembles a message, so no message bound applies.
      *
      * @return a new WebSocket client bound to the egress-TLS settings
      */
     public WebSocketClient webSocketClient() {
-        WebSocketClientOptions webSocketClientOptions =
-                new WebSocketClientOptions().setVerifyHost(upstreamVerifyHostname);
+        return vertx.createWebSocketClient(webSocketClientOptions());
+    }
+
+    /** The options {@link #webSocketClient()} builds the dialer with. */
+    WebSocketClientOptions webSocketClientOptions() {
+        WebSocketClientOptions webSocketClientOptions = new WebSocketClientOptions()
+                .setVerifyHost(upstreamVerifyHostname)
+                .setMaxConnections(webSocketRelayCap)
+                .setMaxFrameSize(WEBSOCKET_MAX_FRAME_BYTES);
         if (upstreamTrustOptions != null) {
             webSocketClientOptions.setTrustOptions(upstreamTrustOptions);
         }
-        return vertx.createWebSocketClient(webSocketClientOptions);
+        return webSocketClientOptions;
     }
 
     /**
@@ -234,6 +319,19 @@ public final class EgressClients {
      * upstream sees a TCP reset instead of a FIN and, on TLS, no {@code close_notify}. The forced-HTTP/2
      * branch is left as it is: an HTTP/2 connection is shared by its streams, and the gateway resets a
      * single stream rather than closing the connection.
+     * <p>
+     * <strong>The forced-HTTP/2 branch flow-controls a connection so its streams cannot starve each other.</strong>
+     * A stream whose caller stopped reading returns no window. The client therefore opens at most
+     * {@link #HTTP2_STREAMS_PER_CONNECTION} streams on one connection, grants each
+     * {@link #HTTP2_STREAM_WINDOW_BYTES} and grants the connection twice the product of the two
+     * ({@link #HTTP2_CONNECTION_WINDOW_BYTES}): every stream of a connection can stand still with a full
+     * window, and a stream that is being read still has its own and room on the connection.
+     * Left at the Vert.x defaults — every stream of an upstream on one connection, a window of 1 MiB per
+     * stream and of 16 MiB for the connection — sixteen callers that stopped reading held the whole
+     * connection window, and no other call to that upstream received another byte. Further streams go to
+     * further connections ({@link #poolOptionsFor(int)}), so the resets of cancelled calls are spread over
+     * them as well: an upstream that ends a connection for the number of resets it carried ends the calls
+     * of that one connection and not every call to the upstream.
      */
     static HttpClientOptions clientOptionsFor(UpstreamTarget target, boolean verifyHostname,
             @Nullable TrustOptions trustOptions) {
@@ -241,7 +339,10 @@ public final class EgressClients {
             return egressTlsBound(establishmentBound(new HttpClientOptions().setSoLinger(0)), verifyHostname,
                     trustOptions);
         }
-        HttpClientOptions options = establishmentBound(new HttpClientOptions().setProtocolVersion(HttpVersion.HTTP_2));
+        HttpClientOptions options = establishmentBound(new HttpClientOptions().setProtocolVersion(HttpVersion.HTTP_2))
+                .setHttp2MultiplexingLimit(HTTP2_STREAMS_PER_CONNECTION)
+                .setHttp2ConnectionWindowSize(HTTP2_CONNECTION_WINDOW_BYTES)
+                .setInitialSettings(new Http2Settings().setInitialWindowSize(HTTP2_STREAM_WINDOW_BYTES));
         if ("https".equalsIgnoreCase(target.scheme())) {
             options.setSsl(true).setUseAlpn(true);
         } else {

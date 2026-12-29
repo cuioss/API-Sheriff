@@ -35,7 +35,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
-
 import de.cuioss.sheriff.gateway.config.model.AuthConfig;
 import de.cuioss.sheriff.gateway.config.model.HttpMethod;
 import de.cuioss.sheriff.gateway.config.model.MatchConfig;
@@ -51,7 +50,9 @@ import de.cuioss.sheriff.gateway.events.GatewayEventCounter;
 import de.cuioss.sheriff.gateway.events.GatewayException;
 import de.cuioss.sheriff.gateway.routing.Route;
 import de.cuioss.sheriff.gateway.testsupport.Awaits;
+import de.cuioss.sheriff.gateway.testsupport.BreakerLog;
 import de.cuioss.sheriff.gateway.testsupport.LoopbackHost;
+import de.cuioss.test.juli.junit5.EnableTestLogger;
 import io.smallrye.faulttolerance.api.CircuitBreakerState;
 import io.smallrye.faulttolerance.api.Guard;
 import io.vertx.core.Context;
@@ -100,6 +101,7 @@ import org.junit.jupiter.api.Test;
  * @since 1.0
  */
 @Tag("isolated-fork")
+@EnableTestLogger
 @DisplayName("Upstream pool saturation — a full wait queue is a 503 the breaker does not count; an expired wait is the upstream's 504 it counts")
 class UpstreamPoolSaturationTest {
 
@@ -591,7 +593,7 @@ class UpstreamPoolSaturationTest {
                         queued.add(dispatch(executor, stage, HELD_PATH));
                     }
 
-                    Awaits.until(() -> eventCounter.getCount(EventType.UPSTREAM_CIRCUIT_OPEN) > 0,
+                    Awaits.until(() -> BreakerLog.openings() > 0,
                             "the expired waits to open the breaker", Awaits.CONNECT_CEILING_SECONDS);
                     behind = Awaits.connect(dispatch(executor, stage, HELD_PATH),
                             "the dispatch behind the open breaker to end");
@@ -661,7 +663,7 @@ class UpstreamPoolSaturationTest {
                     () -> assertEquals(Collections.nCopies(DISPATCHES - 1, EventType.UPSTREAM_POOL_SATURATED),
                             queuedEnded.stream().map(ended -> ended == null ? null : ended.getEventType()).toList(),
                             "every queued dispatch ended as the gateway's own neutral pool saturation, never as the upstream's timeout"),
-                    () -> assertEquals(0L, eventCounter.getCount(EventType.UPSTREAM_CIRCUIT_OPEN),
+                    () -> assertEquals(0L, BreakerLog.openings(),
                             "the breaker never opened on an upstream that answers every request it was sent"),
                     () -> assertEquals(1, upstreamReceived.get(),
                             "nothing beyond the held POST reached the upstream: the waits expired unsent"));
@@ -702,7 +704,7 @@ class UpstreamPoolSaturationTest {
                     () -> assertEquals(DISPATCHES + 1, upstreamReceived.get(), "every dispatch reached the upstream"),
                     () -> assertEquals(0L, eventCounter.getCount(EventType.UPSTREAM_TIMEOUT),
                             "no wait expired"),
-                    () -> assertEquals(0L, eventCounter.getCount(EventType.UPSTREAM_CIRCUIT_OPEN),
+                    () -> assertEquals(0L, BreakerLog.openings(),
                             "the breaker never opened"));
         }
     }

@@ -43,11 +43,15 @@ short:
   equals a `match.host` some route declares; every other host folds to `*`.
 * *Counting.* `SourceLedger` keeps one leaky bucket per key. An admitted event adds its weight. The
   level drains linearly at `threshold / window` per second, computed from a monotonic clock whenever
-  the bucket is touched. No timer and no thread run.
+  the bucket is touched. No timer and no thread run. The level stops rising at two thresholds, so the
+  level of a source that stopped is drained at most two windows later, however much it sent; a block
+  lasts its own duration.
 * *States.* A key trips when its level reaches the threshold, at most once per `CLEAR` period. Under
   the `block` action a tripped key is blocked for a fixed time. A key returns to `CLEAR` when its
   level drained to zero and no block holds.
-* *Bounds.* A ledger tracks at most `MAX_TRACKED_SOURCES` = 65,536 keys. A sweep removes drained,
+* *Bounds.* A ledger tracks at most `MAX_TRACKED_SOURCES` = 65,536 keys. A key is a pair of a source
+  and a host, so the bound counts such pairs and not sources: a source rejected on three declared
+  hosts holds three keys. A sweep removes drained,
   unblocked keys. When the map is still full, a new key is not tracked and the overflow is counted.
   A tripped or blocked key is never evicted.
 * *Surface.* A consumer supplies the weight and an enum tag per event. It can query a key's state,
@@ -295,8 +299,11 @@ out of the ledger -- the denial becomes an evasion of detection, which is the ou
 to prevent -- and choosing the lowest entry costs a scan or an ordered index on every admission at the
 bound, the cost the rate-limited sweep exists to avoid. A reserved slice for new sources only delays
 the fill by the size of the slice. Keeping the ledger full takes a sustained stream of rejections from
-as many distinct sources as the bound, each holding its slot for at least `window / threshold`
-seconds per unit of weight it added -- the level drains at `threshold / window` per second; the
+as many distinct keys as the bound -- pairs of a source and a host, so fewer sources than that when
+they are rejected on several declared hosts -- each holding its slot until its level has drained: `window / threshold`
+seconds per unit of level, and at most two windows after its last admission, because the level stops
+rising at two thresholds and weight admitted beyond that does not extend the hold. A blocked key
+holds its slot until its block ends as well. The
 documented consequence and the operator's choice of `observe` stand in for a bound.
 
 [[amendment-no-reserve]]
