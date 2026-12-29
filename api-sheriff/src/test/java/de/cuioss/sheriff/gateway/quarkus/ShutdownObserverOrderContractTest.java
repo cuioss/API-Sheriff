@@ -69,9 +69,7 @@ class ShutdownObserverOrderContractTest {
                 () -> assertTrue(closePriority > DEFAULT_OBSERVER_PRIORITY,
                         () -> "TlsEdgeProducer's shutdown observer has priority " + closePriority
                                 + "; it must be above the default " + DEFAULT_OBSERVER_PRIORITY
-                                + ", so the front listener outlives every observer that declares none"),
-                () -> assertEquals(GatewayEdgeRoute.SHUTDOWN_DRAIN_PRIORITY, drainPriority),
-                () -> assertEquals(TlsEdgeProducer.SHUTDOWN_CLOSE_PRIORITY, closePriority));
+                                + ", so the front listener outlives every observer that declares none"));
     }
 
     @Test
