@@ -63,7 +63,8 @@ import org.junit.jupiter.params.provider.ValueSource;
  * 32 KiB, and keeps every other bound at its default. Quarkus applies no HTTP/2 setting to the
  * management listener at all.
  * <p>
- * Every bound but the chunk is shown by a request past it, which is refused, and a matched request
+ * Every bound but the chunk and the query-parameter count is shown by a request past it, which is
+ * refused, and a matched request
  * under or at it, which the liveness probe serves; for HTTP/2 the announced setting is read instead.
  * The header-block and body cases are the two the shipped keys change: under the 20 KiB header and
  * 10 MiB body Quarkus defaults each would serve the request that is refused here. Each listed default

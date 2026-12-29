@@ -44,7 +44,7 @@ The probe writes nothing to the socket and reads nothing from it, so the answer 
 
 === The port is a compiled-in constant
 
-The probe path reads no gateway configuration at all. This keeps it fast and free of side effects, and independent of whether configuration is resolvable. A deployment that moves the management port away from the compiled-in value makes the baked check fail closed, never healthy. The remedy is an image rebuilt against the new port. Overriding the `HEALTHCHECK` with the image's own probe does not reach it, because that binary probes the constant it was built with; only an exec-form override that runs a probe the deployment mounts itself checks another port.
+The probe path reads no gateway configuration at all. This keeps it fast and free of side effects, and independent of whether configuration is resolvable. A deployment that moves the management port away from the compiled-in value makes the baked check fail closed, never healthy. One remedy is an image rebuilt against the new port. Overriding the `HEALTHCHECK` with the image's own probe does not reach it, because that binary probes the constant it was built with; only an exec-form override that runs a probe the deployment mounts itself checks another port.
 
 === The probe logic is its own class
 

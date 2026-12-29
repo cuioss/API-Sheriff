@@ -47,7 +47,8 @@ import javax.net.ssl.TrustManagerFactory;
  * <strong>What the timing guarantees, and what it does not.</strong> Quarkus writes the line in the
  * response's body-end handler. Vert.x runs that handler on the thread that ends the response, right
  * <em>after</em> it has handed the response's last bytes to the connection
- * ({@code Http1ServerResponse.end} calls {@code writeToChannel} first and the body-end handler second).
+ * ({@code Http1ServerResponse.end} writes through {@code Http1ServerConnection.write} first and calls
+ * the body-end handler second).
  * The client runs on another thread and can therefore hold the complete response before the line is
  * captured. Holding the response is not evidence that the line was written. A test expecting a line
  * waits for it, bounded, before asserting on it. A test expecting no line can observe only that none
