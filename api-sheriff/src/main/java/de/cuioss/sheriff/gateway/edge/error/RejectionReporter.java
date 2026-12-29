@@ -204,16 +204,19 @@ public final class RejectionReporter {
 
     /**
      * Records the terminal {@link SheriffMetrics#REQUESTS_TOTAL request count} and
-     * {@link SheriffMetrics#REQUEST_DURATION_SECONDS request-duration timer} for one served request
-     * from the single end-of-response hook, so every terminal path (streamed success, short-circuit,
-     * and rendered failure) is metered exactly once. The bounded {@code route} label is the id
+     * {@link SheriffMetrics#REQUEST_DURATION_SECONDS request-duration timer} for one answered request.
+     * An admitted request is recorded from the single end-of-response hook, so every terminal path
+     * (streamed success, short-circuit, and rendered failure) is metered exactly once. A request refused
+     * before admission, by the source gate or by the admission cap or drain, never has that hook
+     * installed and is recorded by the edge right where it is answered. The bounded {@code route} label is the id
      * stashed at route selection, or {@link SheriffMetrics#NO_ROUTE} for an unmatched or
      * short-circuited request. The method is handed over parsed — an {@link HttpMethod}, or
      * {@code null} for a method the gateway does not parse — so the raw method token never reaches the
      * bounded {@code method} label.
      *
      * @param ctx        the served request
-     * @param startNanos the {@link System#nanoTime()} reading the request was admitted at
+     * @param startNanos the {@link System#nanoTime()} reading taken when the request was admitted, or
+     *                   when it arrived for one refused before admission
      */
     public void recordRequestMetrics(RoutingContext ctx, long startNanos) {
         Duration elapsed = Duration.ofNanos(System.nanoTime() - startNanos);

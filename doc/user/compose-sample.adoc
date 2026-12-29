@@ -190,8 +190,10 @@ sample against the image it has just built -- see <<_after_a_keycloak_update>>.
 `-Dcompose-sample.variant=auth-fronted` runs the profile as <<_the_auth_fronted_variant>>: the
 bring-up layers that variant's override file on top, and the login check signs in through the
 identity provider's pages under the gateway's `/auth` prefix. It combines with
-`-Dcompose-sample.image`. The property selects the variant by that exact value; no other value
-selects a variant.
+`-Dcompose-sample.image`. The property selects the variant by that exact value. Its only other
+accepted value is `base`, the default, which runs the base sample; any other value, a misspelling
+included, fails the build in the `validate` phase, before anything starts, instead of running the
+base sample under another name.
 
 Without `-Pcompose-sample` the `deployment` module is a no-op: the default build starts no container
 and costs no measurable time.

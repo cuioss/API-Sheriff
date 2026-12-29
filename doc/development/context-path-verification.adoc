@@ -110,7 +110,7 @@ they are the only run commands the default-path half of the runbook needs:
 ----
 # Plain HTTP -- main listener on 8080, management opted out of TLS by name
 docker run -d --name ctxpath-default \
-  -p 8080:8080 -p 9000:9000 \
+  -p 8080:8080 -p 127.0.0.1:9000:9000 \
   -v /tmp/ctxpath/config-default:/app/sheriff-config:ro \
   -v /tmp/ctxpath/certs:/app/certificates:ro \
   -e SHERIFF_CONFIG_DIR=/app/sheriff-config \
@@ -120,7 +120,7 @@ docker run -d --name ctxpath-default \
 
 # HTTPS/h2 -- the shipped posture, both listeners terminated
 docker run -d --name ctxpath-default-tls \
-  -p 8443:8443 -p 9443:9000 \
+  -p 8443:8443 -p 127.0.0.1:9443:9000 \
   -v /tmp/ctxpath/config-default:/app/sheriff-config:ro \
   -v /tmp/ctxpath/certs:/app/certificates:ro \
   -e SHERIFF_CONFIG_DIR=/app/sheriff-config \
@@ -277,7 +277,7 @@ Run the image built in case 3 and drive it:
 [source,bash]
 ----
 docker run -d --name ctxpath-gw \
-  -p 8081:8080 -p 9001:9000 \
+  -p 8081:8080 -p 127.0.0.1:9001:9000 \
   -v /tmp/ctxpath/config-default:/app/sheriff-config:ro \
   -v /tmp/ctxpath/certs:/app/certificates:ro \
   -e SHERIFF_CONFIG_DIR=/app/sheriff-config \
@@ -333,7 +333,7 @@ directory it mounts:
 [source,bash]
 ----
 docker run -d --name ctxpath-gw-prefixed \
-  -p 8082:8080 -p 9002:9000 \
+  -p 8082:8080 -p 127.0.0.1:9002:9000 \
   -v /tmp/ctxpath/config-prefixed:/app/sheriff-config:ro \
   -v /tmp/ctxpath/certs:/app/certificates:ro \
   -e SHERIFF_CONFIG_DIR=/app/sheriff-config \

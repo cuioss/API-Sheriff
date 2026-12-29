@@ -301,10 +301,19 @@ link:../configuration/tls-and-egress.adoc#_management[Configuration -- `manageme
 
 | `sheriff_requests_total{route,method,status_family}`
 | Counter of requests per route (`"<no-route>"` when unmatched), bounded method (`GET`..`OPTIONS`,
-  or `OTHER` for unparseable tokens), and bounded status family (`1xx`..`5xx`, or `other`).
+  or `OTHER` for unparseable tokens), and bounded status family (`1xx`..`5xx`, or `other`). It
+  holds every request the edge answered, the two refused before admission included, both under
+  `"<no-route>"`: a request the admission cap or the shutdown drain refuses `503` (`5xx`; logged as
+  `WARN ApiSheriff-156`, at most once per 60 s per reason), and a request of a blocked source answered
+  `429` (`4xx`; also on `sheriff_errors_total` as `SOURCE_BLOCKED`). A connection that a framing
+  rejection retired is closed without an answer and is not a request on this series. Neither is an
+  established WebSocket relay: the upgrade takes the connection over, so no HTTP response ends and
+  nothing is counted or timed for it; a refused upgrade is answered over HTTP and is counted.
 
 | `sheriff_request_duration_seconds{route}`
-| Request latency timer and histogram per route.
+| Request latency timer and histogram per route. The two refusals before admission are timed too,
+  under `"<no-route>"`, and take almost no time: during a flood they pull that route's latency down,
+  so read `"<no-route>"` latency together with its `4xx` and `5xx` counts.
 
 | `sheriff_errors_total{route,category,event}`
 | Counter of rejected/failed requests sourced from the event system (`category` is the
@@ -388,7 +397,10 @@ the management port. Readiness reflects the validated configuration and -- where
 block is configured -- whether *every configured issuer has a loaded key set*
 (link:../adr/0027-The_token-validation_extensions_unqualified_beans_are_excluded_not_accommodated.adoc#_live_key_set_readiness[ADR-0027]):
 `DOWN` with `jwks: loading` or `jwks: unavailable` until every issuer has loaded keys, then `UP`
-with `jwks: ready` (retaining `UP` across subsequent refresh failures; see
+with `jwks: ready`. A refresh that fails later leaves readiness `UP` unless the issuer declares
+`jwks.max_staleness_seconds`: with that key, an issuer whose refreshes have failed for longer than the
+bound no longer counts as loaded, and readiness is `DOWN` with `jwks: unavailable` until a refresh
+succeeds (see
 link:../configuration/authentication-and-oidc.adoc#_jwks_readiness[Key-set loading and readiness]).
 
 A deployment with an active BFF runtime -- `mode: server` or `mode: cookie` -- adds two data, whether
@@ -402,6 +414,32 @@ token). The probe reads the datum from a *non-fetching* view, and `oidc_discover
 (link:../adr/0079-The_oidc_discovery_readiness_datum_reports_provider-metadata_resolution_and_never_changes_the_verdict.adoc[ADR-0079]).
 Health payloads report *state tokens only, never cause* (never exposing issuer URLs, internal
 hostnames, TLS paths, or exception messages).
+
+[[_management_port_disclosure]]
+*What the management port discloses.* The management interface carries no authentication, with or
+without TLS on it, so everything it serves is readable by whoever reaches the port:
+
+* the readiness payload: whether bearer validation is configured, the number of configured issuers
+  and how many have keys (`issuers`, `issuers_loaded`, `jwks`), the BFF session mode and the state
+  of its provider-metadata resolution (`oidc`, `oidc_discovery`), and the operator's `config_version`;
+* the metrics: the route ids of the configuration as `route` label values, the rejection counts per
+  event type, and the Micrometer JVM and process meters, which name the exact Java runtime
+  (`jvm_info`) and describe memory, threads and file descriptors.
+
+None of it is a secret, and none of it is derived from a request (see below). Together it describes
+the gateway's security posture and its runtime to a reader, which is what an attacker maps before
+choosing a target. The port is therefore for the operator's network only: publish it on loopback or
+on an internal address, as the link:../user/container-image.adoc[image recipes] and the compose
+sample do, and never on the address that serves the public port
+(link:../security-threat-model.adoc#gw-10[GW-10]).
+
+*What the metrics never carry.* No label value of an always-on meter is taken from a request: not
+the path, the query string, a header, a token or the source address. Quarkus' built-in HTTP server
+meters are switched off for that reason (`quarkus.micrometer.binder.http-server.enabled=false` in the
+shipped `application.properties`): on the gateway's one catch-all route their `uri` label would be
+the raw path and query string of each request, which would publish any secret carried in a URL and
+let a caller add a series per distinct URI. `sheriff_requests_total` and
+`sheriff_request_duration_seconds` count the same requests under the bounded labels above.
 
 [[_access_log]]
 == Access Log

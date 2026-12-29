@@ -282,7 +282,7 @@ link:container-image.adoc[Container Image].
 ----
 docker run -d --name my-gateway \
   --cap-drop=ALL --security-opt=no-new-privileges \
-  -p 8080:8080 -p 9000:9000 \
+  -p 8080:8080 -p 127.0.0.1:9000:9000 \
   -v "$PWD/config:/app/sheriff-config:ro" \
   -v "$PWD/certs:/app/certificates:ro" \
   -e SHERIFF_CONFIG_DIR=/app/sheriff-config \

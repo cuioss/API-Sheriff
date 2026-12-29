@@ -80,7 +80,11 @@ import org.jspecify.annotations.Nullable;
  * </ul>
  * A request refused because its source is blocked is recorded on {@value #ERRORS_TOTAL} under
  * {@link EventType#SOURCE_BLOCKED}, like every other categorized rejection, with the
- * {@value #NO_ROUTE} route label — it is refused before route selection.
+ * {@value #NO_ROUTE} route label — it is refused before route selection. It is counted on
+ * {@value #REQUESTS_TOTAL} as well, and so is a request refused at admission, both under the
+ * {@value #NO_ROUTE} route: {@value #REQUESTS_TOTAL} holds every request the edge answered with an
+ * HTTP response. An established WebSocket relay is the one exception: the upgrade takes the connection
+ * over, the HTTP response never ends, and the relay is not counted on this series.
  * Route cardinality is bounded (route id is a config-fixed label; unmatched requests share the
  * fixed {@value #NO_ROUTE} value) and every other label draws from a fixed set — the
  * {@code method} label of {@value #REQUESTS_TOTAL} is an {@link HttpMethod} enum name or the single
@@ -313,11 +317,13 @@ public class SheriffMetrics {
      * <p>
      * The edge records at four sites: the pipeline's rendered {@code GatewayException} failure, the
      * pre-trust internal failure, the over-ceiling reserved-path body rejection and the source block.
-     * Three directly-rendered rejections are
+     * Four directly-rendered rejections are
      * <em>not</em> counted here: a request method the gateway cannot parse ({@code 405}), a reserved
-     * path carved out on a gateway without an active session runtime ({@code 404}), and the withheld
-     * client-JWKS path ({@code 404}). They surface only through the {@code 4xx} bucket of
-     * {@link #REQUESTS_TOTAL}.
+     * path carved out on a gateway without an active session runtime ({@code 404}), the withheld
+     * client-JWKS path ({@code 404}), and a request refused at admission ({@code 503}), by the full
+     * admission cap or by the shutdown drain. The first three surface only through the {@code 4xx}
+     * bucket of {@link #REQUESTS_TOTAL}; the admission refusal through its {@code 5xx} bucket under the
+     * {@value #NO_ROUTE} route, and through {@code WARN ApiSheriff-156}.
      *
      * @param route     the config-fixed route id, or {@link #NO_ROUTE} when unmatched
      * @param eventType the failure event; must carry a category

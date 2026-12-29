@@ -26,11 +26,17 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 
+import de.cuioss.sheriff.gateway.ApiSheriffLogMessages;
 import de.cuioss.sheriff.gateway.bff.session.SessionRelayRegistry;
 import de.cuioss.sheriff.gateway.config.model.EdgeHardeningConfig;
+import de.cuioss.test.juli.LogAsserts;
+import de.cuioss.test.juli.TestLogLevel;
+import de.cuioss.test.juli.TestLoggerFactory;
+import de.cuioss.test.juli.junit5.EnableTestLogger;
 import io.vertx.ext.web.RoutingContext;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -140,6 +146,107 @@ class EdgeAdmissionTest {
                         "the refusal hands its permit back"),
                 () -> assertTimeoutPreemptively(PROMPT, () -> drained.get().drain(),
                         "the refusal left no in-flight count to wait for"));
+    }
+
+    /**
+     * The record of a refusal: {@code WARN ApiSheriff-156} for the first refusal of a reason in a
+     * {@link EdgeAdmission#REFUSAL_WARN_INTERVAL} window, nothing at {@code WARN} for the further ones,
+     * and each reason with a window of its own. The clock is the test's, so no case waits for a window.
+     */
+    @Nested
+    @EnableTestLogger
+    @DisplayName("the record of a refused admission")
+    class RefusalRecord {
+
+        private final AtomicLong nanos = new AtomicLong(1_000L);
+        private final EdgeAdmission small = new EdgeAdmission(SMALL, new Semaphore(SMALL_CAP), nanos::get);
+
+        @Test
+        @DisplayName("an exhausted cap is logged as ApiSheriff-156 with the cap reason, once per window")
+        void exhaustedCapIsLoggedOncePerWindow() {
+            IntStream.range(0, SMALL_CAP).forEach(_ -> assertTrue(small.tryAdmit(), "precondition: the cap admits"));
+
+            boolean firstRefused = !small.tryAdmit();
+            boolean secondRefused = !small.tryAdmit();
+
+            assertAll("two refusals inside one window",
+                    () -> assertTrue(firstRefused, "the request beyond the cap is refused"),
+                    () -> assertTrue(secondRefused, "and so is the next"));
+            LogAsserts.assertSingleLogMessagePresent(TestLogLevel.WARN, refusedRecord(EdgeAdmission.Refusal.CAP));
+        }
+
+        @Test
+        @DisplayName("a refusal after the window has passed is logged again")
+        void refusalAfterTheWindowIsLoggedAgain() {
+            IntStream.range(0, SMALL_CAP).forEach(_ -> assertTrue(small.tryAdmit(), "precondition: the cap admits"));
+            small.tryAdmit();
+            nanos.addAndGet(EdgeAdmission.REFUSAL_WARN_INTERVAL.toNanos() - 1);
+            small.tryAdmit();
+            long inFirstWindow = warnCount(EdgeAdmission.Refusal.CAP);
+
+            nanos.addAndGet(1);
+            small.tryAdmit();
+
+            assertAll("refusals on both sides of the window's end",
+                    () -> assertEquals(1L, inFirstWindow, "one nanosecond before the window ends nothing more is logged"),
+                    () -> assertEquals(2L, warnCount(EdgeAdmission.Refusal.CAP),
+                            "the first refusal at the window's end is logged at WARN again"));
+        }
+
+        @Test
+        @DisplayName("a refusal while draining is logged with the draining reason, in a window of its own")
+        void drainingRefusalHasAWindowOfItsOwn() {
+            IntStream.range(0, SMALL_CAP).forEach(_ -> assertTrue(small.tryAdmit(), "precondition: the cap admits"));
+            boolean refusedAtTheCap = !small.tryAdmit();
+            IntStream.range(0, SMALL_CAP)
+                    .forEach(_ -> small.releaseAdmission(small.armReleaseGuards(routingContext())));
+            assertTimeoutPreemptively(PROMPT, small::drain, "a drain with nothing in flight returns at once");
+
+            boolean refusedWhileDraining = !small.tryAdmit();
+            boolean refusedAgain = !small.tryAdmit();
+
+            assertAll("one edge refusing for both reasons inside one window",
+                    () -> assertTrue(refusedAtTheCap, "the request beyond the cap is refused"),
+                    () -> assertTrue(refusedWhileDraining, "a request after the drain is refused"),
+                    () -> assertTrue(refusedAgain, "and so is the next"),
+                    () -> assertEquals(1L, warnCount(EdgeAdmission.Refusal.CAP), "the cap refusal is logged once"),
+                    () -> assertEquals(1L, warnCount(EdgeAdmission.Refusal.DRAINING),
+                            "the first draining refusal is logged although the cap's window is still open, "
+                                    + "and the second one is not"));
+        }
+
+        @Test
+        @DisplayName("a clock reading equal to the never-warned marker still opens one window only")
+        void clockAtTheMarkerValueOpensOneWindow() {
+            nanos.set(Long.MIN_VALUE);
+            IntStream.range(0, SMALL_CAP).forEach(_ -> assertTrue(small.tryAdmit(), "precondition: the cap admits"));
+            small.tryAdmit();
+
+            nanos.incrementAndGet();
+            small.tryAdmit();
+
+            assertEquals(1L, warnCount(EdgeAdmission.Refusal.CAP),
+                    "the refusal one nanosecond after a warning written at Long.MIN_VALUE is inside its window");
+        }
+
+        @Test
+        @DisplayName("an admitted request writes no refusal record")
+        void admittedRequestWritesNoRefusalRecord() {
+            boolean admitted = small.tryAdmit();
+
+            assertTrue(admitted, "a request within the cap is admitted");
+            LogAsserts.assertNoLogMessagePresent(TestLogLevel.WARN, "ApiSheriff-156");
+        }
+
+        private static String refusedRecord(EdgeAdmission.Refusal refusal) {
+            return ApiSheriffLogMessages.WARN.ADMISSION_REFUSED.format(refusal.token(), refusal.description(),
+                    Long.toString(EdgeAdmission.REFUSAL_WARN_INTERVAL.toSeconds()));
+        }
+
+        private static long warnCount(EdgeAdmission.Refusal refusal) {
+            return TestLoggerFactory.getTestHandler()
+                    .resolveLogMessagesContaining(TestLogLevel.WARN, refusedRecord(refusal)).size();
+        }
     }
 
     /**

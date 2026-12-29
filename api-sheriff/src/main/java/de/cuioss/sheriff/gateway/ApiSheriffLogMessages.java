@@ -368,5 +368,21 @@ public final class ApiSheriffLogMessages {
                 .identifier(146)
                 .template("Front connection refused (%s) %s: a bound of %s connections is full — further refusals for this reason within %s seconds stay at DEBUG and are counted on sheriff_front_connections_refused_total")
                 .build();
+
+        /**
+         * The edge refused a request {@code 503} at admission, before any pipeline stage ran: every
+         * permit of the admission cap was in use, or the gateway drains for shutdown. One template for
+         * both reasons — the reason token and its fixed description are parameters. Rate-limited:
+         * emitted at most once per fixed window per reason; every further refusal for that reason inside
+         * the window is a {@code DEBUG} diagnostic, and every refusal is counted on
+         * {@code sheriff_requests_total} under the {@code <no-route>} route and the {@code 5xx} status
+         * family. Records the reason token, its description and the window in seconds only — never a
+         * path, a header, a source address or any other byte of the refused request.
+         */
+        public static final LogRecord ADMISSION_REFUSED = LogRecordModel.builder()
+                .prefix(PREFIX)
+                .identifier(156)
+                .template("Request refused with 503 at admission (%s): %s — further refusals for this reason within %s seconds stay at DEBUG, and every refusal is counted on sheriff_requests_total under the <no-route> route")
+                .build();
     }
 }

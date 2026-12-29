@@ -15,6 +15,9 @@
  */
 package de.cuioss.sheriff.gateway.edge.admission;
 
+import java.time.Duration;
+import java.util.EnumMap;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -22,8 +25,11 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongSupplier;
 
+import de.cuioss.sheriff.gateway.ApiSheriffLogMessages;
 import de.cuioss.sheriff.gateway.bff.session.SessionRelayRegistry;
 import de.cuioss.tools.logging.CuiLogger;
 import io.vertx.ext.web.RoutingContext;
@@ -88,6 +94,53 @@ public final class EdgeAdmission {
     public static final String HELD_SOURCE_KEY = "sheriff.heldsource";
     private static final long DRAIN_POLL_INTERVAL_MILLIS = 50L;
 
+    /**
+     * The window within which {@link ApiSheriffLogMessages.WARN#ADMISSION_REFUSED} is logged at most
+     * once per {@link Refusal reason}; every further refusal for that reason inside the window is a
+     * {@code DEBUG} diagnostic.
+     */
+    public static final Duration REFUSAL_WARN_INTERVAL = Duration.ofSeconds(60);
+
+    private static final long NEVER_WARNED = Long.MIN_VALUE;
+
+    /**
+     * Why {@link #tryAdmit()} refused a request. Each reason carries the fixed token and the fixed
+     * description {@link ApiSheriffLogMessages.WARN#ADMISSION_REFUSED} logs; neither describes anything
+     * the client sent.
+     *
+     * @since 1.0
+     */
+    public enum Refusal {
+
+        /** Every permit of the general pool was in use. */
+        CAP("cap", "every permit of edge_hardening.admission_cap is in use"),
+
+        /** The edge drains for shutdown and admits nothing any more. */
+        DRAINING("draining", "the gateway is shutting down and admits no further request");
+
+        private final String token;
+        private final String description;
+
+        Refusal(String token, String description) {
+            this.token = token;
+            this.description = description;
+        }
+
+        /**
+         * @return the fixed, lower-case token of this reason
+         */
+        public String token() {
+            return token;
+        }
+
+        /**
+         * @return the fixed description of this reason
+         */
+        public String description() {
+            return description;
+        }
+    }
+
     private final EdgeHardeningOptions hardening;
     private final Semaphore admission;
     /**
@@ -110,6 +163,9 @@ public final class EdgeAdmission {
     /** The held answers waiting per source; a source is present only while its count is positive. */
     private final ConcurrentMap<Object, Integer> heldPerSource = new ConcurrentHashMap<>();
     private final AtomicInteger inFlight = new AtomicInteger();
+    private final LongSupplier nanoClock;
+    /** When each refusal reason was last logged at {@code WARN}, on {@link #nanoClock}. */
+    private final Map<Refusal, AtomicLong> lastWarnNanos = new EnumMap<>(Refusal.class);
     private volatile boolean draining;
 
     /**
@@ -128,8 +184,23 @@ public final class EdgeAdmission {
      * @param admission the general permit pool, holding {@link EdgeHardeningOptions#admissionCap()} permits
      */
     EdgeAdmission(EdgeHardeningOptions hardening, Semaphore admission) {
+        this(hardening, admission, System::nanoTime);
+    }
+
+    /**
+     * Takes the clock of the refusal warn window from the caller as well, so that a test can move it.
+     *
+     * @param hardening the bounds, as for the public constructor
+     * @param admission the general permit pool, holding {@link EdgeHardeningOptions#admissionCap()} permits
+     * @param nanoClock the monotonic clock the {@link #REFUSAL_WARN_INTERVAL} window is measured on
+     */
+    EdgeAdmission(EdgeHardeningOptions hardening, Semaphore admission, LongSupplier nanoClock) {
         this.hardening = Objects.requireNonNull(hardening, "hardening");
         this.admission = Objects.requireNonNull(admission, "admission");
+        this.nanoClock = Objects.requireNonNull(nanoClock, "nanoClock");
+        for (Refusal refusal : Refusal.values()) {
+            lastWarnNanos.put(refusal, new AtomicLong(NEVER_WARNED));
+        }
         this.webSocketRelayAdmission = new Semaphore(hardening.webSocketRelayCap());
         this.heldAnswerAdmission = new Semaphore(hardening.heldAnswerCap());
         this.heldAnswerSourceShare = hardening.heldAnswerSourceShare();
@@ -152,20 +223,47 @@ public final class EdgeAdmission {
      * A request refused this way holds a permit and an in-flight count for the moment between the
      * increment and the undo, so a concurrent drain may wait one poll interval longer; nothing is left
      * behind.
+     * <p>
+     * Every refusal is logged: {@link ApiSheriffLogMessages.WARN#ADMISSION_REFUSED} for the first refusal
+     * of its {@link Refusal reason} in a {@link #REFUSAL_WARN_INTERVAL} window, a {@code DEBUG} line for
+     * every further one. The caller answers the refused request {@code 503} and counts it; this class
+     * holds no meter.
      *
      * @return {@code true} when the request was admitted
      */
     public boolean tryAdmit() {
         if (!admission.tryAcquire()) {
+            logRefusal(Refusal.CAP);
             return false;
         }
         inFlight.incrementAndGet();
         if (draining) {
             inFlight.decrementAndGet();
             admission.release();
+            logRefusal(Refusal.DRAINING);
             return false;
         }
         return true;
+    }
+
+    /**
+     * Logs one refusal: at {@code WARN} when its reason's warn window is open, at {@code DEBUG}
+     * otherwise. The last-warn time is advanced with a compare-and-set, so of two concurrent refusals
+     * at most one wins the window. Neither line carries anything of the request.
+     */
+    private void logRefusal(Refusal refusal) {
+        AtomicLong lastWarn = lastWarnNanos.get(refusal);
+        long now = nanoClock.getAsLong();
+        long last = lastWarn.get();
+        boolean windowOpen = last == NEVER_WARNED || now - last >= REFUSAL_WARN_INTERVAL.toNanos();
+        // A clock reading equal to the marker is stored one nanosecond later, so the marker never
+        // stands for a warning that was written.
+        if (windowOpen && lastWarn.compareAndSet(last, now == NEVER_WARNED ? now + 1 : now)) {
+            LOGGER.warn(ApiSheriffLogMessages.WARN.ADMISSION_REFUSED, refusal.token(), refusal.description(),
+                    Long.toString(REFUSAL_WARN_INTERVAL.toSeconds()));
+        } else {
+            LOGGER.debug("Request refused at admission (%s)", refusal.token());
+        }
     }
 
     /**

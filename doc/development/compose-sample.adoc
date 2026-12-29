@@ -81,7 +81,7 @@ a tmpfs would mask the shipped libraries with an empty directory and break the a
 different way. `/opt/keycloak/data` gets its own named volume for the realm import.
 
 `api-sheriff`:: Needs only a tmpfs at `/tmp`. It declares no `user:` key because its image already
-declares `USER nonroot` (uid 65532); restating the uid here would only risk drifting from it.
+declares `USER 65532:65532` (the base image's `nonroot`); restating the uid here would only risk drifting from it.
 
 [[_the_certificate_permission_trap]]
 === The certificate permission trap
@@ -402,6 +402,14 @@ value-activated rather than presence-activated because the IdP prefix belongs to
 a presence-activated profile would hand `/auth` to any later variant whose identity provider sits
 behind no prefix. It composes with `compose-sample-image`, which sets the environment of the same
 `start-sample` execution rather than its arguments.
+
+A value-activated profile stays inactive for every other value, so a misspelled variant would run the
+base sample and report success. The `compose-sample` profile therefore refuses one: an enforcer
+`requireProperty` rule in the `validate` phase accepts `base`, the property's default in the POM, and
+`auth-fronted`, and nothing else. `ComposeSampleVariantGuardWiringTest` binds that list to the default
+and to the activation value, so a variant added to one of the three and not to the others fails the
+build. The `plain-http` variant is offered by `start-sample.sh` alone and is not a value of the
+property.
 
 CI runs the profile twice. The `integration-tests` workflow appends
 `verify -Pcompose-sample -pl deployment -Dcompose-sample.image=api-sheriff:distroless` to its Maven

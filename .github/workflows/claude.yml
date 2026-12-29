@@ -16,16 +16,40 @@ permissions:
 
 jobs:
   claude:
+    # Two conditions, both required. The mention, and the author: the job starts only for an author
+    # GitHub reports as owner, member or collaborator of this repository. This repository is public,
+    # so anyone can write a comment, an issue or a review that contains the mention; without the
+    # second condition each of them would start a job that holds the OAuth secret and an OIDC token.
+    # The action checks the actor's write access again by itself; this gate keeps the job from
+    # starting at all.
     if: |
-      (github.event_name == 'issue_comment' && contains(github.event.comment.body, '@claude')) ||
-      (github.event_name == 'pull_request_review_comment' && contains(github.event.comment.body, '@claude')) ||
-      (github.event_name == 'pull_request_review' && contains(github.event.review.body, '@claude')) ||
-      (github.event_name == 'issues' && (contains(github.event.issue.body, '@claude') || contains(github.event.issue.title, '@claude')))
+      (
+        (github.event_name == 'issue_comment' && contains(github.event.comment.body, '@claude') &&
+          contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)) ||
+        (github.event_name == 'pull_request_review_comment' && contains(github.event.comment.body, '@claude') &&
+          contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)) ||
+        (github.event_name == 'pull_request_review' && contains(github.event.review.body, '@claude') &&
+          contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association)) ||
+        (github.event_name == 'issues' && (contains(github.event.issue.body, '@claude') || contains(github.event.issue.title, '@claude')) &&
+          contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.issue.author_association))
+      )
+    # One run per issue or pull request at a time: a second mention on the same thread waits for
+    # the first instead of running beside it, and is not cancelled, because a run may be half way
+    # through a reply. The group is declared on the job and not on the workflow on purpose. A
+    # workflow-level group is entered by every comment on the thread before the condition above is
+    # read, and GitHub keeps only one waiting run per group: any later comment, a review bot's
+    # included, would then replace a waiting mention with a run that is skipped.
+    concurrency:
+      group: claude-${{ github.event.issue.number || github.event.pull_request.number }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       contents: read
       pull-requests: read
       issues: read
+      # Kept on purpose: the action exchanges this OIDC token for the token of its GitHub App, with
+      # which it reads the thread and writes its reply. Without it the action cannot authenticate.
+      # It is the one write-scoped permission of the job, which is why the author gate above exists.
       id-token: write
       actions: read # Required for Claude to read CI results on PRs
     steps:

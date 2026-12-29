@@ -71,6 +71,14 @@ on:
       - 'integration-tests/src/test/java/de/cuioss/sheriff/gateway/integration/OneOffGatewayContainers.java'
       - 'integration-tests/src/test/java/de/cuioss/sheriff/gateway/integration/BffUpstreamStepUpIT.java'
       - 'integration-tests/src/test/java/de/cuioss/sheriff/gateway/integration/UpstreamStepUpConfigurationTest.java'
+      # The env: blocks of the steps below are copied by hand from these compose files. A change to
+      # one of them therefore starts this check, which validates each set against the copy as it
+      # stands; no step compares a copy with its source, so the pull request that changes a compose
+      # file is where a reviewer has to carry the change over.
+      - 'integration-tests/docker-compose.yml'
+      - 'deployment/compose-sample/docker-compose.yml'
+      - 'deployment/compose-sample/docker-compose.auth-fronted.yml'
+      - 'deployment/compose-sample/.env'
       - '.github/workflows/config-validation.yml'
   push:
     branches: [main]
@@ -82,6 +90,10 @@ on:
       - 'integration-tests/src/test/java/de/cuioss/sheriff/gateway/integration/OneOffGatewayContainers.java'
       - 'integration-tests/src/test/java/de/cuioss/sheriff/gateway/integration/BffUpstreamStepUpIT.java'
       - 'integration-tests/src/test/java/de/cuioss/sheriff/gateway/integration/UpstreamStepUpConfigurationTest.java'
+      - 'integration-tests/docker-compose.yml'
+      - 'deployment/compose-sample/docker-compose.yml'
+      - 'deployment/compose-sample/docker-compose.auth-fronted.yml'
+      - 'deployment/compose-sample/.env'
       - '.github/workflows/config-validation.yml'
 
 permissions:

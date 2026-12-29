@@ -19,6 +19,7 @@ import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.codeUnits;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noFields;
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.util.List;
 import java.util.Optional;
 
 
@@ -30,6 +31,7 @@ import com.tngtech.archunit.core.domain.JavaField;
 import com.tngtech.archunit.core.domain.JavaMethod;
 import com.tngtech.archunit.core.domain.JavaModifier;
 import com.tngtech.archunit.core.domain.JavaParameter;
+import com.tngtech.archunit.core.domain.PackageMatcher;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.core.importer.ImportOption;
 import com.tngtech.archunit.lang.ArchCondition;
@@ -68,6 +70,13 @@ import org.junit.jupiter.api.Test;
  * the injection point and is not ours to change. {@code @ConfigProperty} has {@code RUNTIME}
  * retention, so unlike Lombok it is readable directly from the parameter and needs no proxy.
  * <p>
+ * <strong>What the rule does not see.</strong> It compares the raw type with {@link Optional}. The
+ * primitive variants {@code OptionalInt}, {@code OptionalLong} and {@code OptionalDouble} are other
+ * types and are not reported; production code stores them today ({@code SourceGate} and
+ * {@code ConnectionCapAudit} each hold one in a field). An {@code Optional} nested in another type, such
+ * as {@code List<Optional<T>>} or an {@code Optional[]}, has another raw type and is not reported either.
+ * A local variable is not a field or a parameter and is out of the rule's reach by design.
+ * <p>
  * This is a plain JUnit 5 test (no ArchUnit {@code @AnalyzeClasses} runner) so it runs in both
  * {@code test} and {@code verify -Ppre-commit}, wiring the guard into the quality gate — the same
  * arrangement {@link PreBootFrameworkFreeArchTest} uses.
@@ -82,20 +91,20 @@ class NoStoredOptionalArchTest {
     private static final String SPECIMEN_PACKAGE = "de.cuioss.sheriff.gateway.arch.specimen";
     private static final String CONFIG_PROPERTY = "org.eclipse.microprofile.config.inject.ConfigProperty";
 
-    /** The production packages this guard protects. */
-    private static final String[] PROTECTED_PACKAGES = {
-            "de.cuioss.sheriff.gateway.asset..",
-            "de.cuioss.sheriff.gateway.auth..",
-            "de.cuioss.sheriff.gateway.bff..",
-            "de.cuioss.sheriff.gateway.config..",
-            "de.cuioss.sheriff.gateway.edge..",
-            "de.cuioss.sheriff.gateway.events..",
-            "de.cuioss.sheriff.gateway.forward..",
-            "de.cuioss.sheriff.gateway.pipeline..",
-            "de.cuioss.sheriff.gateway.quarkus..",
-            "de.cuioss.sheriff.gateway.routing..",
-            "de.cuioss.sheriff.gateway.tls.."
-    };
+    /**
+     * The production packages this guard protects: the root package and everything beneath it. It is
+     * the whole tree rather than a list of sub-packages, because a list goes stale without a sign: a
+     * package added after the list was written is then simply not checked.
+     */
+    private static final String PROTECTED_PACKAGES = BASE_PACKAGE + "..";
+
+    /**
+     * Packages the rules must reach, as a floor for the non-vacuity guard: the root package and the
+     * three sub-packages an earlier, enumerated form of this guard left out ({@code detection},
+     * {@code http}, {@code portal}), and two it did name ({@code edge}, {@code config}).
+     */
+    private static final List<String> MUST_BE_REACHED = List.of(BASE_PACKAGE, BASE_PACKAGE + ".detection",
+            BASE_PACKAGE + ".http", BASE_PACKAGE + ".portal", BASE_PACKAGE + ".edge", BASE_PACKAGE + ".config");
 
     private static final JavaClasses PRODUCTION_CLASSES = new ClassFileImporter()
             .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
@@ -171,7 +180,7 @@ class NoStoredOptionalArchTest {
     @DisplayName("Production code must not store an Optional in a field or record component")
     void productionMustNotStoreOptionalInFields() {
         ArchRule rule = noFields()
-                .that().areDeclaredInClassesThat().resideInAnyPackage(PROTECTED_PACKAGES)
+                .that().areDeclaredInClassesThat().resideInAPackage(PROTECTED_PACKAGES)
                 .and(NOT_EXEMPT_FROM_GETTER_PROXY)
                 .should().haveRawType(Optional.class)
                 .because("a stored Optional is retired in favour of a JSpecify @Nullable type; a field is "
@@ -186,7 +195,7 @@ class NoStoredOptionalArchTest {
     @DisplayName("Production code must not declare an Optional parameter outside @ConfigProperty injection")
     void productionMustNotDeclareOptionalParameters() {
         ArchRule rule = codeUnits()
-                .that().areDeclaredInClassesThat().resideInAnyPackage(PROTECTED_PACKAGES)
+                .that().areDeclaredInClassesThat().resideInAPackage(PROTECTED_PACKAGES)
                 .should(notDeclareAnOptionalParameter())
                 .because("a declared Optional parameter is retired in favour of a JSpecify @Nullable type, "
                         + "except where MicroProfile Config imposes Optional<T> at a @ConfigProperty "
@@ -196,40 +205,51 @@ class NoStoredOptionalArchTest {
     }
 
     /**
-     * Guards the guard: every entry in {@link #PROTECTED_PACKAGES} must actually resolve to at least
-     * one production class.
+     * Guards the guard: the protected selection must reach every production class, and must reach the
+     * packages named in {@link #MUST_BE_REACHED}.
      * <p>
-     * Without this, a renamed or misspelled package silently reduces both rules above to a no-op —
-     * they would match zero classes, find zero violations, and stay green while protecting nothing.
-     * The controls below cannot catch that: they exercise their own hardcoded specimen package, so
-     * they prove the mechanism works while saying nothing about whether the real package list still
-     * resolves.
+     * Without this, a renamed base package silently reduces both rules above to a no-op: they would
+     * match zero classes, find zero violations, and stay green while protecting nothing. The controls
+     * below cannot catch that: they exercise their own specimen package, so they prove the mechanism
+     * works while saying nothing about whether the production selection still resolves.
      * <p>
      * Deliberately a direct count rather than an {@link ArchRule} with an always-true condition: any
-     * such condition risks failing for its own reason instead of for emptiness, which would make this
-     * guard red for a reason unrelated to the gap it exists to detect.
+     * such condition risks failing for its own reason instead of for emptiness.
      */
     @Test
-    @DisplayName("Stored-Optional guard is non-vacuous: every protected package resolves to at least one class")
-    void everyProtectedPackageResolvesToClasses() {
-        for (String protectedPackage : PROTECTED_PACKAGES) {
-            long matched = countClassesIn(protectedPackage);
+    @DisplayName("Stored-Optional guard is non-vacuous: it reaches every production class and each named package")
+    void protectedSelectionReachesEveryProductionClass() {
+        long selected = PRODUCTION_CLASSES.stream()
+                .filter(javaClass -> PackageMatcher.of(PROTECTED_PACKAGES).matches(javaClass.getPackageName()))
+                .count();
 
-            assertTrue(matched > 0,
-                    () -> "Protected package '" + protectedPackage + "' resolved to NO production classes "
-                            + "— the stored-Optional rules above are silently protecting nothing. Fix the "
-                            + "entry in PROTECTED_PACKAGES, or remove it deliberately if the package was "
-                            + "retired.");
-        }
+        assertAll("the selection of the stored-Optional rules",
+                () -> assertTrue(selected > 0, "the protected selection resolved to NO production class"),
+                () -> assertEquals(PRODUCTION_CLASSES.size(), selected,
+                        "every imported production class must lie in the protected selection"),
+                () -> assertEquals(List.of(),
+                        MUST_BE_REACHED.stream().filter(name -> countClassesIn(name) == 0).toList(),
+                        "each of these packages must hold a production class the rules reach; fix the "
+                                + "entry in MUST_BE_REACHED if the package was renamed or retired"));
     }
 
-    private static long countClassesIn(String packagePattern) {
-        String base = packagePattern.endsWith("..")
-                ? packagePattern.substring(0, packagePattern.length() - 2)
-                : packagePattern;
+    @Test
+    @DisplayName("The selection matches the root package and its sub-packages, and nothing beside them")
+    void protectedSelectionControl() {
+        PackageMatcher selection = PackageMatcher.of(PROTECTED_PACKAGES);
+
+        assertAll(
+                () -> assertTrue(selection.matches(BASE_PACKAGE), "the root package itself"),
+                () -> assertTrue(selection.matches(BASE_PACKAGE + ".detection")),
+                () -> assertTrue(selection.matches(BASE_PACKAGE + ".edge.admission")),
+                () -> assertFalse(selection.matches("de.cuioss.sheriff.token")),
+                () -> assertFalse(selection.matches(BASE_PACKAGE + "x")));
+    }
+
+    private static long countClassesIn(String packageName) {
         return PRODUCTION_CLASSES.stream()
                 .map(JavaClass::getPackageName)
-                .filter(name -> name.equals(base) || name.startsWith(base + "."))
+                .filter(packageName::equals)
                 .count();
     }
 
