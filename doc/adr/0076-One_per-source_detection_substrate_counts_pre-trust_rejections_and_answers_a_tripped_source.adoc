@@ -172,8 +172,9 @@ another key and takes the ordinary answer. Under `delay` the answer for an undec
 held instead, and a `429` is written only once the source's share of the held answers is used up.
 With `action: block` or `delay` and routes that declare `match.host`, the presence of the `429`
 under `block`, or of the hold under `delay`, therefore shows such a source which host names are
-declared. The `429` of a source the full ledger has no room to count does not depend on the `Host`
-and shows nothing. Under the default `observe` no answer changes, so nothing is shown.
+declared. The `429` of a full ledger follows the same key: it refuses a key it has no room to count,
+so it can refuse a source on undeclared hosts while its key for a declared host is counted. Under
+the default `observe` no answer changes, so nothing is shown.
 
 [[hand-rolled]]
 === Why the substrate is hand-rolled
