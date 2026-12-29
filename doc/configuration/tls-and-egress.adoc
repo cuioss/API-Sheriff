@@ -154,7 +154,8 @@ no configuration key. It is a protocol-blind TCP accept -- a *liveness* signal, 
 endpoint served on the management port beneath its context path
 (link:../user/context-path.adoc[The Context Path]). It targets port `9000` as a compiled-in constant
 and ignores `QUARKUS_MANAGEMENT_PORT`: moving the management port makes the baked check fail closed,
-and only an image rebuilt against the new port fixes it; overriding `HEALTHCHECK` does not
+and an image rebuilt against the new port fixes it; overriding `HEALTHCHECK` with the image's own
+probe does not, while an exec-form override that runs a probe the deployment mounts does
 (link:../adr/0039-The_distroless_images_health_check_is_answered_by_the_application_binary_before_boot.adoc[ADR-0039]).
 See link:../user/compose-sample.adoc#_reading_the_container_health_signal[Reading the container health signal].
 
@@ -350,6 +351,15 @@ The image's `ENTRYPOINT` is exec-form with no `CMD`, so a Compose `command:` lis
 runtime arguments. *`JAVA_TOOL_OPTIONS` is ignored* by a native executable: a store supplied there has
 no effect.
 
+CAUTION: A command-line argument is readable in the host's process list and in the container inspect
+output, so the trust-store password given this way is not a secret. Use a password that protects
+nothing else; the store holds certificates and no private key, and its password guards only the
+store's integrity. The JDK triple has no other route for the password. A leg that can name a trust
+profile (`egress_tls.upstream_tls_profile`, `egress_tls.oidc_tls_profile`, an issuer's
+`jwks.tls_profile`) keeps it off the command line: the profile's
+`quarkus.tls.<profile>.trust-store.p12.password` is read from a mounted properties file loaded through
+`QUARKUS_CONFIG_LOCATIONS`.
+
 ==== Keeping the public roots while adding a private CA
 
 No configuration composes stores. To trust both a private CA and the public roots, build one store
@@ -382,7 +392,7 @@ naming the tier left behind when the two disagree. Read both after any trust cha
 These records do not cover the per-leg `egress_tls` postures, which have their own:
 link:#_egress_tls_hostname_scope[`upstream_verify_hostname`] (`ApiSheriff-118`) and
 `upstream_tls_profile` (`ApiSheriff-119`),
-link:#_jwks_verify_hostname_reads_nothing_today[`jwks_verify_hostname`] (`ApiSheriff-120`), and
+link:#_jwks_verify_hostname_scope[`jwks_verify_hostname`] (`ApiSheriff-120`), and
 link:#_oidc_back_channel_posture[`oidc_verify_hostname` and `oidc_tls_profile`] (`ApiSheriff-125` /
 `ApiSheriff-126`). The BFF OIDC back-channel is on the raw-`TrustManager` tier only while
 `egress_tls.oidc_tls_profile` is omitted.
@@ -411,7 +421,7 @@ default.
 | Boolean, *default `true`*. Same check on the *JWKS back-channel* (leg 4), every issuer.
   `false` relaxes hostname matching only, on that leg alone; *refused at boot* when an `http`-sourced
   issuer names `jwks.tls_profile` -- see
-  link:#_jwks_verify_hostname_reads_nothing_today[What disabling JWKS hostname verification does and
+  link:#_jwks_verify_hostname_scope[What disabling JWKS hostname verification does and
   does not do]. Boot `WARN ApiSheriff-120`.
 
 | `upstream_tls_profile`
@@ -584,7 +594,7 @@ Booting with a named profile logs `WARN ApiSheriff-119` once, with the *logical*
   a bucket setting only a reload period is a resolvable, empty profile.)
 |===
 
-[[_jwks_verify_hostname_reads_nothing_today]]
+[[_jwks_verify_hostname_scope]]
 === What disabling JWKS hostname verification does and does not do
 
 `jwks_verify_hostname: false` relaxes hostname matching only, on the JWKS back-channel (leg 4), under
@@ -649,25 +659,23 @@ opens no connection to the identity provider.
 [[_oidc_back_channel_address_policy]]
 ==== Which addresses the back-channel may dial
 
-Since token-sheriff 0.9.9 the engine applies a host-address SSRF guard to every call of this leg, on
-the host actually dialled (after the `oidc.back_channel_origin` re-targeting). It refuses a host that
-resolves to a loopback, link-local, site-local, unique-local, shared-address, any-local or multicast
-address. An identity provider on a private network -- the usual cluster-internal deployment -- is
-therefore reachable only when its host is listed in
-link:authentication-and-oidc.adoc#_oidc_allowed_egress_hosts[`oidc.allowed_egress_hosts`]. The
-gateway derives nothing for this leg: an omitted list leaves the secure default in force, and a
-deployment that relied on the earlier, unguarded behaviour must add the entry. The failure surfaces at
-the first discovery or login as `SSRF egress blocked`, and neither TLS posture key above changes it.
-TLS (`oidc_verify_hostname`, `oidc_tls_profile`) decides whether a certificate is trusted;
+The engine applies a host-address SSRF guard to every call of this leg, on the host actually dialled
+(after the `oidc.back_channel_origin` re-targeting). It refuses a host that resolves to a loopback,
+link-local, site-local, unique-local, shared-address, any-local or multicast address. An identity
+provider on a private network -- the usual cluster-internal deployment -- is therefore reachable only
+when its host is listed in
+link:authentication-and-oidc.adoc#_oidc_allowed_egress_hosts[`oidc.allowed_egress_hosts`]. The gateway
+derives nothing for this leg: an omitted list leaves the secure default in force. The failure surfaces
+at the first discovery or login as `SSRF egress blocked`, and neither TLS posture key above changes
+it. TLS (`oidc_verify_hostname`, `oidc_tls_profile`) decides whether a certificate is trusted;
 `allowed_egress_hosts` decides whether an address may be dialled. Neither widens the other.
 
 [[_oidc_idp_response_contract]]
 ==== What the engine requires of the identity provider's answers
 
-Since token-sheriff 0.9.9 the engine judges the answers of this leg before it parses them, and refuses
-what it used to tolerate. There is no key for any of it; an identity provider that does not meet the
-contract cannot serve the gateway, and the refusal surfaces as a protocol error of the call, not as a
-degraded login.
+The engine judges the answers of this leg before it parses them. There is no key for any of it; an
+identity provider that does not meet the contract cannot serve the gateway, and the refusal surfaces
+as a protocol error of the call, not as a degraded login.
 
 * *Every JSON answer must declare `application/json`.* Discovery, the pushed authorization request and
   the token endpoint are held to it. A missing `Content-Type`, any other media type -- a structured-syntax
@@ -685,7 +693,7 @@ degraded login.
 * *The issued access token must be bound to the proof key.* See
   link:authentication-and-oidc.adoc#_oidc_sender_constraint[The sender constraint and the token-binding check].
 
-Check an identity provider against the first two points before moving a deployment to this version:
+Check an identity provider against the first two points before pointing a deployment at it:
 `curl -sI <issuer>/.well-known/openid-configuration` must show exactly one `Content-Type` of
 `application/json`, and the advertised front-channel endpoints must start with `https://`.
 
@@ -694,7 +702,7 @@ Check an identity provider against the first two points before moving a deployme
 
 `oidc_verify_hostname: false` relaxes hostname matching only, on leg 6, under the rule in
 link:#_egress_tls_hostname_scope[What disabling hostname verification does and does not do]. It is the
-peer of link:#_jwks_verify_hostname_reads_nothing_today[`jwks_verify_hostname`] and
+peer of link:#_jwks_verify_hostname_scope[`jwks_verify_hostname`] and
 `upstream_verify_hostname`, not a sub-case. The JWKS and OIDC back-channels are separate clients that
 often reach the same IdP: a provider whose discovery/token endpoints *and* JWKS are reached through an
 unnamed address needs both keys set.

@@ -22,7 +22,7 @@ and a stand-in upstream (`demo-api`). The gateway serves that upstream twice: as
 link:../development/compose-sample.adoc[contributor guide] explains why it is a separate stack from
 the one `integration-tests` brings up.
 
-image::../resources/diagrams/compose-sample-topology.svg[Compose sample topology: one bridge network holding api-sheriff (TLS on 8443, management on 9000), keycloak (admin console on host port 1443) and demo-api (no host port); only the gateway is reachable for traffic, and it crosses the trust boundary for the JWKS fetch to Keycloak over HTTPS 8443 and the proxied request to demo-api over HTTP 8080,opts=inline]
+image::../resources/diagrams/compose-sample-topology.svg[Compose sample topology: one bridge network holding api-sheriff (TLS on 8443, management on 9000), keycloak (published on loopback host port 1443) and demo-api (no host port); the gateway crosses the trust boundary for the JWKS fetch to Keycloak over HTTPS 8443 and the proxied request to demo-api over HTTP 8080, and Keycloak fetches the gateway's client JWKS at /bff/jwks on 8443,opts=inline]
 
 Two optional override files change that shape:
 
@@ -253,8 +253,12 @@ link:anchors.adoc[Anchors -- Namespace-Scoped Policy]), and its one route,
 link:endpoint-routes.adoc[Endpoint Route Configuration]). A browser navigation without a session is
 redirected to the login page; an API request without one gets `401`.
 
-To sign out, open `https://localhost:8443/bff/logout`. The gateway ends its session, sends the
-browser to Keycloak to end the realm session too, and lands it on the public page
+To sign out, open `https://localhost:8443/bff/logout` and press *Sign out* on the page it answers
+with. A typed address does not sign out on its own: the logout path acts only on a navigation that
+comes from the gateway's own or another trusted origin, and answers every other request with that
+confirmation page, whose button sends the request that qualifies (see
+link:bff-session.adoc#logout[Server-Session BFF -- Logout]). The gateway then ends its session, sends
+the browser to Keycloak to end the realm session too, and lands it on the public page
 `/pages/signed-out.html` rather than back on `/app`, which would only start the next login.
 
 The same login, without a browser:
@@ -773,6 +777,19 @@ The sample is deliberately loud about being a sample. Every item below is a plac
 | *`start-dev`* -- Keycloak runs in development mode.
 | Runs Keycloak in production mode against a real database. The sample's realm lives in a volume and
   is discarded on teardown.
+
+| *The gateway is the outermost hop* -- the base sample and the /auth-fronted variant publish the
+  gateway's `8443` to the host with nothing in front of it, and the plain-HTTP variant's terminator
+  sets no `client_header_timeout` of its own.
+| Runs the gateway behind a front proxy or load balancer that enforces a timeout on the request
+  head. The gateway sets none, so without that hop one source can hold every connection slot -- see
+  link:edge-security.adoc#_request_head_deadline[A front proxy times out the request head].
+
+| *No file-descriptor limit* -- no compose file of the sample declares `ulimits.nofile` for the
+  gateway, so the container runs under whatever the container runtime grants.
+| Adds `ulimits: nofile` to the `api-sheriff` service, sized by the rule in
+  link:edge-security.adoc#_edge_hardening_defaults[Edge security -- edge hardening defaults]: 16384
+  or more at the default caps, 32768 or more under `tls.passthrough_sni`.
 |===
 
 The gateway's own configuration under `docker/sheriff-config/` needs less adaptation than the rest

@@ -311,10 +311,23 @@ file was not run. And the binding to the new proof key is shown through a `jkt` 
 gateway that refuses an unbound response -- the test cannot compute the thumbprint of a key that is
 never published.
 
-Not shown by any of the three: a token response being *refused* on the stack (Keycloak binds every
-access token of these clients, so the refusal is proven at unit level, in
-`BffRuntimeProducerTest`), and what Keycloak's FAPI 2.0 client profiles enforce (the realm sets its
-client attributes explicitly and does not apply those profiles).
+Not shown by any of the three: a token response being *refused*, because Keycloak binds every
+access token of these clients, and what Keycloak's FAPI 2.0 client profiles enforce (the realm sets
+its client attributes explicitly and does not apply those profiles).
+
+The refusal is observed by a fourth suite, `BffUnboundTokenResponseIT`, against the native image and
+a stub identity provider that answers the code exchange as the test scripts it:
+
+* A login whose code exchange returns an access token without `cnf`, and one whose `cnf.jkt` names
+  another key, each end at the callback with `400` and no session cookie.
+
+* The control: the same answer with a `cnf.jkt` naming the gateway's proof key completes the login,
+  so the two refusals follow from the binding alone.
+
+That observation has its own limits. The stub validates nothing the gateway sends, so it says
+nothing about a real identity provider. The suite drives the code exchange of a login only: a
+response of type `Bearer`, an unbound answer to a refresh grant and an unbound answer on a widening
+callback are proven at unit level, in `BffRuntimeProducerTest`.
 
 == Open Gaps and Next Steps
 

@@ -16,7 +16,9 @@
 
 Accepted
 
-== Context
+== Decision
+
+=== The question
 
 A session route relays a mediated access token to its upstream, and the upstream is the component
 that finally decides what that token may do. Two standards let it say why it refuses: RFC 6750 §3.1
@@ -45,7 +47,7 @@ The configuration carried two `oidc.step_up` switches -- an enablement flag and 
 upstream challenges -- that read as if they governed an RFC 9470 leg. No request path reached that
 leg; the switches acted on nothing.
 
-== Decision
+=== The decision
 
 *An upstream challenge on a session route is cured without the browser when one refresh and one
 replay of a bodyless request can cure it, and through a browser step-up that merges into the live
@@ -240,95 +242,7 @@ The gateway-declared leg (ADR-0057) runs before dispatch on the route's configur
 and is always on. The upstream-signalled leg runs after dispatch on what the upstream names and is
 opt-in per route. They share the step-up path and the scope-driven refresh leg and nothing else.
 
-== Consequences
-
-=== Positive
-
-* A browser application recovers from an upstream's scope or authentication demand without a full
-  re-login and without ever destroying its session: a bodyless call inside the grant is cured
-  transparently, everything else by one popup or hidden iframe and a retry.
-* The data plane stays streamed: no request body is buffered, so the replay adds neither memory
-  pressure nor a framing ambiguity, and the replayed dispatch frames exactly like the first.
-* Upstream-supplied text is bounded by a grammar and fixed limits before use, reaches the browser
-  only encoded inside a gateway-built URL, and is never logged.
-* No refusal can loop: the leg adds to each request at most one refresh, one replay and one step-up
-  answer, and a challenge nothing can cure is answered terminally and reported once.
-* A refused step-up, at any stage, leaves the session exactly as it was -- including a step-up whose
-  new ID token the engine's result check finds weaker or staler than the upstream demanded.
-* Several step-ups, or a step-up and a login, in flight in one browser keep their proofs apart. Each
-  start binds its own proof in one of four browser-binding slots the start request's cookies do not
-  hold, and a callback consumes only the pending record whose `state` it returns among the records its
-  binding cookies prove, so a callback of one flow neither consumes nor clears another's. Callbacks
-  that do not overlap complete in either order; in server mode overlapping ones do not, see Risks. The
-  binding stays as strong as before: the cookies prove every record a callback can reach, and a
-  `state` alone selects nothing.
-* The configuration no longer carries switches that read as controls and act on nothing.
-
-=== Negative
-
-* Only a `GET` or `HEAD` is cured without the browser. An `OPTIONS` or a `DELETE` without a body is
-  equally safe to send twice in principle, but the dispatch frames them as streamed, and widening the
-  replay set would mean changing the framing decision this record deliberately leaves alone.
-* An RFC 9470 step-up requests the static `oidc.scopes`, because the engine builds the step-up
-  request from the base configuration. A session widened beyond those scopes is narrowed back to them
-  by such a step-up and widened again by the next route that needs more.
-* A hidden iframe completes only what the identity provider grants silently. A scope that needs
-  consent or a fresh sign-in, and every RFC 9470 step-up, needs a popup, which a browser opens only
-  from a user gesture.
-
-=== Risks
-
-* *Replay safety rests on the upstream.* The documented contract is that the upstream answers the
-  challenge before any side effect. An upstream that changes state on a `GET` or `HEAD` first sees
-  that change twice.
-* *A refresh that loses a race to a widening abandons its rotated refresh token unrevoked*, as every
-  superseded refresh does (ADR-0046); the token is held by nobody but may stay valid at the identity
-  provider until its lifetime ends.
-* *A client that disconnects while the replay waits for the upstream* is noticed only when the
-  upstream guard times out: the replay is sent with an already-ended request body and holds its
-  attempt until the upstream answers or the guard ends it.
-* *The completion page is frameable by the gateway's own origin.* Any same-origin page can frame it
-  and receive its one-word outcome. That is the design; the outcome carries no data.
-* *Simultaneous starts share a binding slot.* The slot is chosen from the cookies the start request
-  carried, so two starts sent before either answer reached the browser are bound in the same slot and
-  the later answer replaces the earlier proof; that flow is refused `403` at its callback and consumes
-  nothing. A fifth flow started while four are in flight replaces the first slot's proof the same way.
-  Both are documented for application authors, and `CallbackEndpointTest` pins the first.
-* *Overlapping callbacks in server mode can refuse a step-up.* A completed step-up or widening issues a
-  new session cookie value and the value the browser presented stops working at once, and a callback
-  consumes its pending record before it looks up the live session. A callback whose request left the
-  browser before the other step-up's answer brought the new value carries the earlier one, finds no
-  session and is refused: the completion page posts `refused` for an upstream-signalled step-up, and a
-  widening started for a navigation gets a bare `403`. Its record is consumed, nothing is written, the
-  session keeps the other merge, and starting the step-up again completes. A login in another tab ends
-  the session a step-up was started for; that step-up's callback is refused the same way while it
-  carries the earlier cookie value, and merges into the new session only when it carries the new one
-  and the same user signed in. The login completes in either order. The cookie re-issue is the BFF-21
-  control and is kept; the limit is documented for application authors.
-* *The refresh-first replay is proven against a scripted identity provider, not against Keycloak.*
-  Its entry state needs a near-expiry refresh answered with fewer scopes than requested, and Keycloak
-  cannot be made to answer a refresh that way: against the integration realm `S = A` after a login
-  and after a widening, so a scope inside `S` is always inside `A` there. `BffUpstreamStepUpReplayIT`
-  therefore proves the leg end to end, through the native image, against the stub identity provider
-  of `StubIdentityProviderRig` and the challenging upstream of `ChallengingUpstreamRig`: a near-expiry
-  refresh is answered with a narrowed scope, a bodyless `GET` on a key-on route is then challenged for
-  the scope inside `S` but outside `A`, and the suite asserts exactly one refresh grant carrying `A`
-  plus that scope at the stub, exactly two upstream calls -- the challenged one and one replay whose
-  bearer carries the scope -- and the replayed `200` relayed to the client. The same call on a key-off
-  route relays the challenge, and a call after the replay relays the refreshed token without a
-  further grant, which shows the refresh was written to the session. What the stub cannot show is how
-  a real identity provider validates and rotates the refresh token it is sent; the stub checks the
-  DPoP proof's `htu` and `htm` and nothing else of the grant.
-  `UpstreamStepUpTest`, `GatewayEdgeRouteUpstreamStepUpTest` and `TokenRefreshCoordinatorTest` prove
-  the body rule, the refresh that obtains less and the refresh's `Set-Cookie` lines with a scripted
-  refresh seam. `BffUpstreamStepUpIT` proves, against the native image and
-  Keycloak, a scope outside the grant answered with `step_up_url` and completed by the `prompt=none`
-  step-up in a page whose header and script nonces agree, with a successful retry; a scope the realm
-  assigns to no client refused with the session unchanged, the retry still `403` and no further
-  upstream call; the RFC 9470 answer; the same upstream relayed unchanged on a route without the key;
-  the loop guard's terminal answer; and the boot refusals.
-
-== Alternatives Considered
+== Alternatives rejected
 
 === Replay every method by buffering the request body
 
@@ -390,7 +304,95 @@ how much work one request causes, or blur the line between what the gateway's co
 and what an upstream asks for. The decision cures what one bounded step can cure and hands
 everything else to the browser, inside the session it already has.
 
-== References
+== Consequences
+
+=== Positive
+
+* A browser application recovers from an upstream's scope or authentication demand without a full
+  re-login and without ever destroying its session: a bodyless call inside the grant is cured
+  transparently, everything else by one popup or hidden iframe and a retry.
+* The data plane stays streamed: no request body is buffered, so the replay adds neither memory
+  pressure nor a framing ambiguity, and the replayed dispatch frames exactly like the first.
+* Upstream-supplied text is bounded by a grammar and fixed limits before use, reaches the browser
+  only encoded inside a gateway-built URL, and is never logged.
+* No refusal can loop: the leg adds to each request at most one refresh, one replay and one step-up
+  answer, and a challenge nothing can cure is answered terminally and reported once.
+* A refused step-up, at any stage, leaves the session exactly as it was -- including a step-up whose
+  new ID token the engine's result check finds weaker or staler than the upstream demanded.
+* Several step-ups, or a step-up and a login, in flight in one browser keep their proofs apart. Each
+  start binds its own proof in one of four browser-binding slots the start request's cookies do not
+  hold, and a callback consumes only the pending record whose `state` it returns among the records its
+  binding cookies prove, so a callback of one flow neither consumes nor clears another's. Callbacks
+  that do not overlap complete in either order; in server mode overlapping ones do not, see Risks. The
+  binding stays as strong as before: the cookies prove every record a callback can reach, and a
+  `state` alone selects nothing.
+* The configuration no longer carries switches that read as controls and act on nothing.
+
+=== Negative
+
+* Only a `GET` or `HEAD` is cured without the browser. An `OPTIONS` or a `DELETE` without a body is
+  equally safe to send twice in principle, but the dispatch frames them as streamed, and widening the
+  replay set would mean changing the framing decision this record deliberately leaves alone.
+* An RFC 9470 step-up requests the static `oidc.scopes`, because the runtime names that set on
+  the step-up request (ADR-0083). A session widened beyond those scopes is narrowed back to them
+  by such a step-up and widened again by the next route that needs more.
+* A hidden iframe completes only what the identity provider grants silently. A scope that needs
+  consent or a fresh sign-in, and every RFC 9470 step-up, needs a popup, which a browser opens only
+  from a user gesture.
+
+=== Risks
+
+* *Replay safety rests on the upstream.* The documented contract is that the upstream answers the
+  challenge before any side effect. An upstream that changes state on a `GET` or `HEAD` first sees
+  that change twice.
+* *A refresh that loses a race to a widening abandons its rotated refresh token unrevoked*, as every
+  superseded refresh does (ADR-0046); the token is held by nobody but may stay valid at the identity
+  provider until its lifetime ends.
+* *A client that disconnects while the replay waits for the upstream* is noticed only when the
+  upstream guard times out: the replay is sent with an already-ended request body and holds its
+  attempt until the upstream answers or the guard ends it.
+* *The completion page is frameable by the gateway's own origin.* Any same-origin page can frame it
+  and receive its one-word outcome. That is the design; the outcome carries no data.
+* *Simultaneous starts share a binding slot.* The slot is chosen from the cookies the start request
+  carried, so two starts sent before either answer reached the browser are bound in the same slot and
+  the later answer replaces the earlier proof; that flow is refused `403` at its callback and consumes
+  nothing. A fifth flow started while four are in flight replaces the first slot's proof the same way.
+  Both are documented for application authors, and `CallbackEndpointTest` pins the first.
+* *Overlapping callbacks in server mode can refuse a step-up.* A completed step-up or widening issues a
+  new session cookie value and the value the browser presented stops working at once, and a callback
+  consumes its pending record before it looks up the live session. A callback whose request left the
+  browser before the other step-up's answer brought the new value carries the earlier one, finds no
+  session and is refused: the completion page posts `refused` for an upstream-signalled step-up, and a
+  widening started for a navigation gets a bare `403`. Its record is consumed, nothing is written, the
+  session keeps the other merge, and starting the step-up again completes. A login in another tab ends
+  the session a step-up was started for; that step-up's callback is refused the same way while it
+  carries the earlier cookie value, and merges into the new session only when it carries the new one
+  and the same user signed in. The login completes in either order. The cookie re-issue is the BFF-21
+  control and is kept; the limit is documented for application authors.
+* *The refresh-first replay is proven against a scripted identity provider, not against Keycloak.*
+  Its entry state needs a near-expiry refresh answered with fewer scopes than requested, and Keycloak
+  cannot be made to answer a refresh that way: against the integration realm `S = A` after a login
+  and after a widening, so a scope inside `S` is always inside `A` there. `BffUpstreamStepUpReplayIT`
+  therefore proves the leg end to end, through the native image, against the stub identity provider
+  of `StubIdentityProviderRig` and the challenging upstream of `ChallengingUpstreamRig`: a near-expiry
+  refresh is answered with a narrowed scope, a bodyless `GET` on a key-on route is then challenged for
+  the scope inside `S` but outside `A`, and the suite asserts exactly one refresh grant carrying `A`
+  plus that scope at the stub, exactly two upstream calls -- the challenged one and one replay whose
+  bearer carries the scope -- and the replayed `200` relayed to the client. The same call on a key-off
+  route relays the challenge, and a call after the replay relays the refreshed token without a
+  further grant, which shows the refresh was written to the session. What the stub cannot show is how
+  a real identity provider validates and rotates the refresh token it is sent; the stub checks the
+  DPoP proof's `htu` and `htm` and nothing else of the grant.
+  `UpstreamStepUpTest`, `GatewayEdgeRouteUpstreamStepUpTest` and `TokenRefreshCoordinatorTest` prove
+  the body rule, the refresh that obtains less and the refresh's `Set-Cookie` lines with a scripted
+  refresh seam. `BffUpstreamStepUpIT` proves, against the native image and
+  Keycloak, a scope outside the grant answered with `step_up_url` and completed by the `prompt=none`
+  step-up in a page whose header and script nonces agree, with a successful retry; a scope the realm
+  assigns to no client refused with the session unchanged, the retry still `403` and no further
+  upstream call; the RFC 9470 answer; the same upstream relayed unchanged on a route without the key;
+  the loop guard's terminal answer; and the boot refusals.
+
+== Links
 
 * link:0057-Session_routes_obtain_their_declared_scopes_by_refreshing_inside_the_grant_and_widening_the_live_session_outside_it.adoc[ADR-0057]: the gateway-declared leg, the scope-driven refresh leg and the widening this leg reuses
 * link:0018-BFF_session_mode_is_one_SessionBinding_seam_behind_a_fixed_reserved-path_and_CSRF_model.adoc[ADR-0018]: the reserved-path model, consulted and not amended

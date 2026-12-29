@@ -338,7 +338,7 @@ public class GatewayEdgeRoute {
      *                              stage-4 runtime is injected into the session-aware
      *                              {@link AuthenticationStage} and its reserved-endpoint handlers serve
      *                              the carved-out OIDC paths. The {@linkplain BffRuntime#inert() inert}
-     *                              runtime (a bearer-only or cookie-mode gateway) leaves the bearer
+     *                              runtime (a bearer-only gateway) leaves the bearer
      *                              path and the empty reserved registry unchanged.
      * @param egressTrustProfileResolver the seam binding {@code egress_tls.upstream_tls_profile}'s
      *                              logical name to the deployment's trust anchors. Consulted once at
@@ -522,9 +522,9 @@ public class GatewayEdgeRoute {
         this.verbGateStage = new VerbGateStage();
         this.thoroughChecksStage = new ThoroughChecksStage(defaultConfiguration, securityEventCounter,
                 cookieHeaderConfiguration, authorizationHeaderConfiguration);
-        // A server-mode BFF wires the session-aware AuthenticationStage so a require:session route is
-        // served through the SessionAuthenticationStage (D4) rather than failing at request time; a
-        // bearer-only gateway keeps the no-session constructor unchanged.
+        // An active BFF runtime, of either session mode, wires the session-aware AuthenticationStage
+        // so a require:session route is served through the SessionAuthenticationStage (D4) rather than
+        // failing at request time; a bearer-only gateway keeps the no-session constructor unchanged.
         this.authenticationStage = bffRuntime.isActive()
                 ? new AuthenticationStage(tokenValidator, bffRuntime.sessionStage())
                 : new AuthenticationStage(tokenValidator);

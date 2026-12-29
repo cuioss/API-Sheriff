@@ -196,7 +196,7 @@ set of things well, with zero mandatory external dependencies.
   For API Sheriff, "BFF" means OIDC token mediation, not fan-out aggregation.
 
 | *Load balancing / service discovery*
-| Explicitly out of scope per the manifest (handled by Kubernetes). Drags in health-checking
+| Explicitly out of scope (handled by Kubernetes). Drags in health-checking
   and discovery-provider integrations.
 
 | *Multi-language plugin runtimes (Go/Python/JS/Lua/WASM)*
@@ -221,7 +221,7 @@ set of things well, with zero mandatory external dependencies.
 
 Per the analysis above, *none* of the six evaluated gateways support the
 following. Each is a defensible differentiator, and API Sheriff's JVM + confidential-client
-architecture makes it uniquely able to close all three.
+architecture lets it close the first three; the fourth is deferred.
 
 [cols="1,3"]
 |===
@@ -309,9 +309,8 @@ link:architecture/terminal-actions-and-protocols.adoc#_protocol_support[Architec
 
 === Protocols
 
-* HTTP/1.1, HTTP/2, WebSocket, gRPC (gRPCS included) and GraphQL ship from the first release. The
-  original project manifest listed gRPC and HTTP/3 as optional. Product direction then made gRPC and
-  GraphQL required from day one.
+* HTTP/1.1, HTTP/2, WebSocket, gRPC (gRPCS included) and GraphQL ship from the first release; none
+  of them is optional.
 * gRPC rides on HTTP/2 and GraphQL on a standard HTTP `POST`, so the core HTTP transport covers most
   of both. Only the handshake and streaming specifics need protocol-aware handling: the WebSocket
   upgrade and gRPC streaming. No separate proxy engine exists.
@@ -325,14 +324,14 @@ link:architecture/terminal-actions-and-protocols.adoc#_protocol_support[Architec
 * The gateway ships Static mode only. Routes and rules are defined in local YAML, validated at
   startup and frozen immutable. There is no discovery client, no polling and no well-known endpoint
   to secure.
-* The manifest's Dynamic discovery mode (`/api/gateway-config.json`) is deferred. The
+* The Dynamic discovery mode (`/api/gateway-config.json`) is deferred. The
   `metadata.config_version` field is kept as an audit stamp, so the model need not change when
   discovery is added. It is logged at boot and exposed for traceability; no routing or security
   behaviour reads it. Discovery stays a <<_differentiators,differentiator>> to revisit.
 
 Deferring HTTP/3 and dynamic configuration keeps the initial security-review surface small, in line
 with the lightweight posture this analysis argues for. The scope statement does not change BFF
-behaviour: for every BFF concern `TokenSheriff/doc/client` is the authority over the manifest (see
+behaviour: for every BFF concern `TokenSheriff/doc/client` is the authority (see
 link:variants/README.adoc[Variants] and link:architecture/authentication-and-bff.adoc#_authentication_layer[Architecture]).
 
 == Summary Matrix

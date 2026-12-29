@@ -468,6 +468,18 @@ client behind a NAT or a load balancer, so stopping or slowing a source is left 
   requests.
 |===
 
+*A block or delay holds per source and host, and that tells a blocked source which hosts are
+declared.* The gateway counts and judges a source separately for each host a route declares in
+`match.host`, and once for every other `Host` value together (the `*` of the trip line). A source
+that tripped on undeclared hosts is therefore answered `429` under `block`, or held under `delay`
+(with a `429` only once its share of held answers is used up), only for requests whose
+`Host` no route declares; its requests to a declared host are judged under that host's own count and
+are served until it trips there too. Under `block` or `delay`, on a gateway whose routes declare
+`match.host`, a blocked source can read the declared host names from this difference: a `Host` value
+that still gets the ordinary answer is one a route declares. The paths behind that host stay hidden
+by the uniform `404`. Under `observe` nothing differs. If the host names must stay hidden from a
+scanner, keep `observe` and place the per-address limit in front of the gateway.
+
 *Before you switch to `block` or `delay`.* Make sure one source address is one client:
 
 . If the gateway sits behind a load balancer or reverse proxy, list it in `forwarded.trusted_proxies`

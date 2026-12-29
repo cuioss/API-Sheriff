@@ -31,8 +31,8 @@ import de.cuioss.tools.logging.CuiLogger;
 import org.jspecify.annotations.Nullable;
 
 /**
- * The login-initiation reserved endpoint ({@code oidc.login.path}) — the sixth reserved gateway
- * path (D12). It is registered exactly like the other reserved endpoints (exact match, on the OIDC
+ * The login-initiation reserved endpoint ({@code oidc.login.path}) — one of the gateway's reserved
+ * paths (D12). It is registered exactly like the other reserved endpoints (exact match, on the OIDC
  * host, resolved by the {@link ReservedPathRegistry} <em>before</em> the proxy route table), and
  * gives the browser an explicit, gateway-owned URL to <em>start</em> a login from — the mirror
  * entry point to the {@link CallbackEndpoint} that lands it.

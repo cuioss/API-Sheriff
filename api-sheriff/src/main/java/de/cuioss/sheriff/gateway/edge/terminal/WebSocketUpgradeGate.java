@@ -41,11 +41,11 @@ import org.jspecify.annotations.Nullable;
  * The rules are the gateway's own, read from the request's public method, version, request URI and
  * headers; no Vert.x internal API (such as {@code HttpUtils.canUpgradeToWebSocket} or
  * {@code HttpUtils.getWebSocketLocation}) is consulted. Together they cover every refusal the HTTP/1.1
- * upgrade path of vertx-core 4.5.34 itself answers ({@code Http1xServerRequest.webSocket()},
- * {@code Http1xServerConnection.createHandshaker}, and the Netty {@code WebSocketServerHandshaker13}
- * handshake whose failure {@code ServerWebSocketImpl.doHandshake} answers {@code 400}), so no request
- * the gate admits is refused by the HTTP stack after the edge has spent a relay permit and an upstream
- * dial on it. They are checked in this order, and the first one broken decides the answer:
+ * upgrade path of vertx-core itself answers ({@code Http1ServerRequest.webSocketHandshake},
+ * {@code Http1ServerConnection.createHandshaker}, and the Netty {@code WebSocketServerHandshaker13}
+ * handshake whose failure {@code ServerWebSocketHandshaker.acceptHandshake} answers {@code 400}), so
+ * no request the gate admits is refused by the HTTP stack after the edge has spent a relay permit and
+ * an upstream dial on it. They are checked in this order, and the first one broken decides the answer:
  * <ol>
  *   <li>the method is <strong>{@code GET}</strong> — an opening handshake is a {@code GET}
  *       (RFC 6455 §4.1, item 2), so any other method is refused {@code 405} with {@code Allow: GET}.
@@ -54,7 +54,7 @@ import org.jspecify.annotations.Nullable;
  *   <li>the request is <strong>HTTP/1.1</strong> — a WebSocket is opened by the HTTP/1.1 upgrade
  *       mechanism (RFC 9110 §7.8), so any other version is refused {@code 426};</li>
  *   <li>the <strong>first</strong> {@code Connection} header line carries the token {@code upgrade} —
- *       refused {@code 426} otherwise. {@code Http1xServerConnection.createHandshaker} reads
+ *       refused {@code 426} otherwise. {@code Http1ServerConnection.createHandshaker} reads
  *       {@code Connection} through {@code getHeader}, its first value, and answers {@code 400} when that
  *       lacks {@code upgrade}, so the token on a later line alone is not enough;</li>
  *   <li>an {@code Upgrade} header line has the <strong>whole value</strong> {@code websocket} — refused
@@ -121,8 +121,8 @@ final class WebSocketUpgradeGate {
     /** The status of a handshake request declaring a body above {@link #MAX_HANDSHAKE_BODY}. */
     static final int CONTENT_TOO_LARGE = 413;
     /**
-     * The largest handshake request body, in bytes, vertx-core 4.5.34 buffers before it answers
-     * {@code 413} ({@code Http1xServerRequest.webSocket()}).
+     * The largest handshake request body, in bytes, vertx-core buffers before it answers
+     * {@code 413} ({@code Http1ServerRequest.webSocketHandshake}).
      */
     static final long MAX_HANDSHAKE_BODY = 8192;
     static final String ALLOW_HEADER = "Allow";

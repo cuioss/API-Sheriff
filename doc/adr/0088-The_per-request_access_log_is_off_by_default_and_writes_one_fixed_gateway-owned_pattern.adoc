@@ -6,7 +6,7 @@
 :source-highlighter: highlight.js
 
 // adr-metadata
-// summary: The main listener's per-request access log is switched by one gateway.yaml key, access_log.enabled, off by default. NeutralPolicyConfigSource (renamed from NeutralTlsConfigSource, whose role this widens) projects it at ordinal 350, above the environment, onto quarkus.http.access-log.enabled together with a fixed pattern -- %m %R %H %s %b %D %{d,sheriff.auth-branch} -- and, while on, quarkus.http.record-request-start-time. Both keys are projected whenever gateway.yaml is readable, so the environment can neither switch the log on nor widen its line. The pattern carries method, path without query, protocol, status, body bytes, duration and the authentication branch the edge records on the routing context; it never carries a query string (%U and %r both carry it in Quarkus 3.40.1, so %R is used), a header, cookie or query-parameter value, or the client address. ConfigProducer refuses the boot when the running gateway resolved a different switch, or, while on, a different pattern or a request start time not recorded -- a -D system property, or a configuration directory the projection could not see. A ${VAR} placeholder in access_log.enabled is resolved by the projection through the loader's own substitution engine, so both read the same switch. A configurable pattern, an environment-variable switch and a ValidationRule for the key are rejected.
+// summary: The main listener's per-request access log is switched by one gateway.yaml key, access_log.enabled, off by default. NeutralPolicyConfigSource (renamed from NeutralTlsConfigSource, whose role this widens) projects it at ordinal 350, above the environment, onto quarkus.http.access-log.enabled together with a fixed pattern -- %m %R %H %s %b %D %{d,sheriff.auth-branch} -- and, while on, quarkus.http.record-request-start-time. Both keys are projected whenever gateway.yaml is readable, so the environment can neither switch the log on nor widen its line. The pattern carries method, path without query, protocol, status, body bytes, duration and the authentication branch the edge records on the routing context; it never carries a query string (%U and %r both carried it when measured on Quarkus 3.40.1, so %R is used), a header, cookie or query-parameter value, or the client address. ConfigProducer refuses the boot when the running gateway resolved a different switch, or, while on, a different pattern or a request start time not recorded -- a -D system property, or a configuration directory the projection could not see. A ${VAR} placeholder in access_log.enabled is resolved by the projection through the loader's own substitution engine, so both read the same switch. A configurable pattern, an environment-variable switch and a ValidationRule for the key are rejected.
 // tags: observability, access-log, logging, configuration, quarkus, config-source, redaction, secrets, gateway-yaml
 // affects: api-sheriff
 // supersedes:
@@ -16,7 +16,9 @@
 
 Accepted
 
-== Context
+== Decision
+
+=== The question
 
 The gateway records every request on its metrics (`sheriff_requests_total` and its siblings), but
 those carry no request-derived input by design, so they answer "how many" and never "which request".
@@ -47,7 +49,7 @@ The gateway already projects one `gateway.yaml` policy key onto a `quarkus.*` ke
 constraint: `management.tls.enabled` through the config source then named `NeutralTlsConfigSource`,
 at ordinal 350 (link:0025-The_whole_server-TLS_surface_is_neutral_in_gatewayyaml_and_bound_by_exactly_two_seams.adoc[ADR-0025]).
 
-== Decision
+=== The decision
 
 *The access log is off unless `gateway.yaml` declares `access_log.enabled: true`, and when it is on
 it writes one fixed, gateway-owned pattern. Nothing else can switch it on or change its line.*
@@ -66,7 +68,7 @@ it writes one fixed, gateway-owned pattern. Nothing else can switch it on or cha
   them a placeholder the loader refuses, which fails the boot moments later anyway. While the log is
   on it also projects `quarkus.http.record-request-start-time: true`, because the duration token reads
   the start time Quarkus records only under that key.
-* A placeholder is not the environment switch rejected under _Alternatives Considered_. It is part of
+* A placeholder is not the environment switch rejected under _Alternatives rejected_. It is part of
   the document, is resolved by the same pipeline as every other `gateway.yaml` value, and is judged by
   the same parity check.
 * The shipped `application.properties` declares the same two values -- off, and the fixed pattern --
@@ -84,9 +86,9 @@ environment: `QUARKUS_HTTP_ACCESS_LOG_ENABLED` could switch the log on behind `g
 `%m %R %H %s %b %D %{d,sheriff.auth-branch}` -- method, path, protocol, status, body bytes, duration in
 milliseconds, and the authentication branch.
 
-* `%R` reads the request *path*. `%U` was the obvious choice for "the URL path" and is not used: in
-  quarkus-vertx-http 3.40.1 it reads the request URI, query string included, exactly like the request
-  line `%r`.
+* `%R` reads the request *path*. `%U` was the obvious choice for "the URL path" and is not used: measured
+  on quarkus-vertx-http 3.40.1, it reads the request URI, query string included, exactly like the
+  request line `%r`.
 * No token that reads a request or response header (`%{i,...}`, `%{o,...}`, `ALL_REQUEST_HEADERS`), a
   cookie (`%{c,...}`), the query (`%q`, `%{q,...}`) or the client (`%a`, `%h`) appears.
 * `%{d,key}` reads a value from the Vert.x routing context. The edge records the bounded label of the
@@ -136,6 +138,27 @@ The remaining `quarkus.http.access-log.*` keys decide where the line goes and wh
 `log-to-file`, `log-directory`, `base-file-name`, `rotate`, `category`, `exclude-pattern`. None of them
 can add content to the line, so they stay deployment-bound and are not projected.
 
+== Alternatives rejected
+
+*A configurable pattern.* Expose `access_log.pattern` and document which tokens are safe. Rejected:
+the safe set is a property of the Quarkus version, not something an operator can be expected to
+check, and one `%r` puts every query-string secret in the log.
+
+*The environment as the switch.* Ship nothing and let a deployment set `QUARKUS_HTTP_ACCESS_LOG_*`.
+Rejected: the pattern would then be the deployment's, with Quarkus' `common` -- which carries the
+request line -- as the default, and the switch would live outside the document every other policy
+lives in.
+
+*Project only the switch, and only when on.* Mirror the management opt-out's silence. Rejected: the
+environment could then switch the log on and set the pattern, the two things this decision exists to
+fix.
+
+*A `ValidationRule` for the key.* Rejected: it could judge nothing but the boolean the schema already
+types, and the parity it cannot see is judged where the resolved configuration exists.
+
+*A second config source.* Rejected for the reason ADR-0025 rejects it: one source at one ordinal,
+projecting policy keys only, is sufficient; the access-log switch and pattern are policy keys.
+
 == Consequences
 
 === Positive
@@ -160,7 +183,8 @@ can add content to the line, so they stay deployment-bound and are not projected
 
 === Risks
 
-* *A Quarkus upgrade changes a token.* The token choice rests on what quarkus-vertx-http 3.40.1 reads.
+* *A Quarkus upgrade changes a token.* The token choice rests on what the tokens were measured to
+  read on quarkus-vertx-http 3.40.1. That measurement is not repeated on an upgrade.
   `AccessLogRedactionTest` drives the shipped pattern against a live gateway with a query string, an
   `Authorization` header and a `Cookie` header and fails when any of their values reaches the line, so
   an upgrade that widened `%R` would turn it red.
@@ -169,28 +193,7 @@ can add content to the line, so they stay deployment-bound and are not projected
   separately, so a key added to the projection without a resolved value in the check refuses every
   boot with the log on until the check reads it.
 
-== Alternatives Considered
-
-*A configurable pattern.* Expose `access_log.pattern` and document which tokens are safe. Rejected:
-the safe set is a property of the Quarkus version, not something an operator can be expected to
-check, and one `%r` puts every query-string secret in the log.
-
-*The environment as the switch.* Ship nothing and let a deployment set `QUARKUS_HTTP_ACCESS_LOG_*`.
-Rejected: the pattern would then be the deployment's, with Quarkus' `common` -- which carries the
-request line -- as the default, and the switch would live outside the document every other policy
-lives in.
-
-*Project only the switch, and only when on.* Mirror the management opt-out's silence. Rejected: the
-environment could then switch the log on and set the pattern, the two things this decision exists to
-fix.
-
-*A `ValidationRule` for the key.* Rejected: it could judge nothing but the boolean the schema already
-types, and the parity it cannot see is judged where the resolved configuration exists.
-
-*A second config source.* Rejected for the reason ADR-0025 rejects it: one source at one ordinal,
-projecting policy keys only, is sufficient; the access-log switch and pattern are policy keys.
-
-== References
+== Links
 
 * link:0025-The_whole_server-TLS_surface_is_neutral_in_gatewayyaml_and_bound_by_exactly_two_seams.adoc[ADR-0025] -- the config-source seam, its ordinal and the policy-keys-only constraint
 * link:0062-Platform_mechanisms_are_preferred_over_hand-rolled_equivalents_and_the_framework-agnostic_core_rule_is_retired.adoc[ADR-0062] -- why the rule package judges the bound documents alone

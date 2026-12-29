@@ -15,9 +15,12 @@ version: 1
 metadata:
   config_version: "compose-sample"
 
-# The methods this gateway will admit at all. Anything outside this list is rejected before route
-# selection. Narrow it further for a real deployment: this list is what the demo endpoints need. The
-# BFF legs the sample drives — login, the callback, logout and the client JWKS — are all GET.
+# The default method list. An anchor or an endpoint that declares allowed_methods replaces it; a route
+# refuses anything outside its effective list (METHOD_NOT_ALLOWED, answered as the unrouted 404
+# while uniform_not_found is on). Narrow it further for a real deployment: this list is what the demo endpoints need. The BFF legs the sample
+# drives — login, the callback, logout and the client JWKS — are GET, except the POST of the logout
+# confirmation page's button; the gateway answers its reserved paths before it selects a route, so
+# this list does not apply to them.
 allowed_methods: ["GET", "HEAD"]
 
 # The gateway-wide inbound-filter baseline. Declared EXPLICITLY rather than left to the omitted-key
@@ -100,8 +103,10 @@ token_validation:
       # The IdP's browser-facing identity, the published https://localhost:1443 (KC_HOSTNAME in
       # docker-compose.yml). Every token this realm mints carries exactly this `iss` value,
       # whichever address it was minted through. The JWKS fetch below does NOT dial this URL — it
-      # stays on keycloak:8443 inside the bridge. Any other issuer value here would reject every
-      # token with a 401 that looks like a signature problem and is not.
+      # stays on keycloak:8443 inside the bridge. Any other issuer value here would end every login
+      # at the callback with a 400, because the gateway validates the tokens of a browser session
+      # against this issuer, and would refuse every bearer token on a route that requires one. Neither
+      # is a signature problem, though both look like one.
       issuer: https://localhost:1443/realms/sample
       jwks:
         source: http

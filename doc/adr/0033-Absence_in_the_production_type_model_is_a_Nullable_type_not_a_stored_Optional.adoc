@@ -48,7 +48,7 @@ The rule closes its own obvious loophole. A stored `Optional` that exists in ord
 
 === A `@NullMarked` package default
 
-The production packages declare `@NullMarked` in `package-info.java`, so a bare reference type is non-null by default and `@Nullable` is the explicit, checkable exception. The `config/model` package documentation states the contract in the same place the compiler reads the default from.
+The production packages declare `@NullMarked` in `package-info.java`, so a bare reference type is non-null by default and `@Nullable` is the explicit, checkable exception. Three packages do not declare it: the root package `de.cuioss.sheriff.gateway`, `asset` and `quarkus`. There a bare reference type has unspecified nullness. The `config/model` package documentation states the contract in the same place the compiler reads the default from.
 
 === Removal of the normalization ceremony
 
@@ -137,6 +137,6 @@ A discriminator stated but not enforced is a preference, not a rule. Pair it wit
 
 * link:../architecture/README.adoc[Architecture]: the api-sheriff production type model
 * link:../configuration.adoc[Configuration Reference]: the configuration record surface this decision reshapes
-* link:0005-module-structure.adoc[ADR-0005]: module boundaries the type model spans
+* link:0005-module-structure.adoc[ADR-0005]: the one-module structure and the package boundaries the type model spans. Superseded by link:0062-Platform_mechanisms_are_preferred_over_hand-rolled_equivalents_and_the_framework-agnostic_core_rule_is_retired.adoc[ADR-0062], which retires the framework-agnostic core rule and its gate
 * `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/arch/NoStoredOptionalArchTest.java`: the fitness function
 * `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/model/package-info.java`: the `@NullMarked` default and its contract

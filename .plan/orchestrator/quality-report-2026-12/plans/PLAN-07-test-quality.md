@@ -74,6 +74,12 @@ Findings carried: 45 (3 MEDIUM, 33 LOW, 9 INFO). This is a deliberately large pl
    - QR-237 (INFO) — Smaller items in helpers and fixtures, including a test-log read without List.copyOf against the CLAUDE.md rule and an untested testsupport helper — at api-sheriff/src/test/java/de/cuioss/sheriff/gateway/bff/refresh/TokenRefreshCoordinatorTest.java:3587; api-sheriff/src/test/java/de/cuioss/sheriff/gateway/testsupport/ClosingTokenValidators.java; BffKeycloakLoginFlow.java
    - Skills: pm-dev-java:junit-core, pm-dev-java-cui:cui-testing, pm-documents:ref-asciidoc, pm-documents:ref-documentation
    - Persona: module-tester
+5. Residue of the PLAN-06 landing (#763, 3c7a194d): statements the change left untrue. (a) doc/security-threat-model.adoc GW-10 cites ContainerRecipeContractTest for the image recipes and the compose sample publishing the management port on loopback; the test reads README.adoc and the AsciiDoc documents under doc/ only, so a compose file that publishes the port on every interface turns no test red. Make the test read deployment/compose-sample/docker-compose.yml (and say what it does for integration-tests/docker-compose.yml, whose management ports are published on every interface), or correct the sentence. (b) The comment above quarkus.micrometer.binder.http-server.enabled=false in api-sheriff/src/main/resources/application.properties says nothing is lost; by the reading of the landing the key also removes the Quarkus connection, active-request and byte meters of the HTTP server, which no sheriff_* meter replaces. Confirm that by a run before building on it, then state what is lost in the comment and in doc/architecture/observability-and-errors.adoc (comment and page only, no change of behaviour). (c) QR-213 remainder: integration-tests/docker-compose.yml still says the HTTPS management ports are 19000-19004 and 19006-19009 in six comments, while 19010 and 19011 are HTTPS too. (d) QR-210 remainder: doc/development/integration-test-topology.adoc says a later JWKS failure never takes readiness DOWN and omits jwks.max_staleness_seconds.
+   - Skills: pm-dev-java:junit-core, pm-documents:ref-asciidoc
+   - Persona: module-tester
+6. Gate churn (operator decision of 2026-12-29, handle-open item 2): every verify -Ppre-commit run rewrites files the branch did not change, 450 to 480 files in the lanes of PLAN-01 and PLAN-05 and about 138 in the lane of PLAN-06, with the signature doc/development/build-gate-discipline.adoc records for 2026-12-01 (one blank line deleted inside the import block; fixed then by the whitespace-only pass #682). HYPOTHESIS, confirm by a run before the fix: the drift is the same import-order drift. Measure the dirty set of one gate run on a clean main, find out how the double blank lines re-entered the committed sources (unchecked guess of the orchestrator: the parent update of #758) and close that way in if it is in this repository. Then commit the formatter pass as a whitespace-only commit of its own, apart from every other deliverable, so that it can be split off as its own pull request if the file limit of the reviewer requires it, and record the measurement in build-gate-discipline.adoc.
+   - Skills: pm-dev-java:junit-core, pm-documents:ref-asciidoc
+   - Persona: module-tester
 
 **Done when:**
 
@@ -82,6 +88,8 @@ Findings carried: 45 (3 MEDIUM, 33 LOW, 9 INFO). This is a deliberately large pl
 - `verify -Ppre-commit` and `verify` are green through the executor, and the tree carries no unattributed gate churn.
 - The pull request's open Sonar read at the head lists zero new-code issues and zero hotspots left to review, with the rules left open named. A failed read is recorded as `unknown`, never as `0`.
 - The landing message lists every finding id of this spec with one of: fixed (commit), not reproducible (evidence), deferred (reason and owner).
+- For deliverable 5: the GW-10 sentence names only what a test reads, shown by a test that fails when the compose sample publishes port 9000 without a loopback address, or by the corrected sentence; the comment and the page on the switched-off binder state what a run showed to be lost; a search of integration-tests/docker-compose.yml for 19006-19009 and of doc/ for readiness texts that omit jwks.max_staleness_seconds finds no further place.
+- Deliverable 6: a verify -Ppre-commit run on the committed tree exits 0 and leaves git status --porcelain empty; the formatter pass is one commit whose diff is empty under git diff -w; build-gate-discipline.adoc carries the measured dirty set (file count and kind) before and after and names how the drift re-entered, or states that this was not established and what was tried.
 
 ## Standing Constraints
 
@@ -98,13 +106,13 @@ Findings carried: 45 (3 MEDIUM, 33 LOW, 9 INFO). This is a deliberately large pl
 ## Claim Labels
 
 - OBSERVED: all 45 findings listed under Deliverables carry a verification verdict (confirmed, corrected, known or unsettled, flagged per item where not confirmed) recorded at `1547a67d` — read at `.plan/orchestrator/quality-report-2026-12/archive/quality-report/findings.adoc` § `QR-NNN` and `.plan/orchestrator/quality-report-2026-12/archive/quality-report/method-and-coverage.adoc`
-  - verdict: corroborated | checked_at: d55b4f9d | by: quality-report-2026-12/cleanup | rescoped: n/a | evidence: 45 finding ids under Deliverables (claim: 45); each has an entry in archive/quality-report/findings.adoc, whose header records every item as verified (missing: none)
+  - verdict: corroborated | checked_at: 3c7a194d | by: quality-report-2026-12/cleanup | rescoped: n/a | evidence: 45 finding ids under Deliverables (claim: 45); each has an entry in archive/quality-report/findings.adoc (missing: none)
 - OBSERVED: `f77c0834` differs from `1547a67d` only by the eight report files, which have since been moved into this epic's `archive/quality-report/` — read at `git diff --stat 1547a67d f77c0834`
-  - verdict: corroborated | checked_at: d55b4f9d | by: quality-report-2026-12/cleanup | rescoped: n/a | evidence: git diff --stat 1547a67d f77c0834: 8 files, all under doc/quality-report/
+  - verdict: corroborated | checked_at: 3c7a194d | by: quality-report-2026-12/cleanup | rescoped: n/a | evidence: git diff --name-only 1547a67d f77c0834: 8 files, all under doc/quality-report/
 - HYPOTHESIS: each finding still reproduces at the head the plan starts from — confirm/refute at the first file and symbol each finding names in its Deliverables line (verify-at-outline)
-  - verdict: unverifiable | checked_at: d55b4f9d | by: quality-report-2026-12/cleanup | rescoped: n/a | evidence: not read finding by finding; 13 of 64 files cited under Deliverables changed between f77c0834 and d55b4f9d (#758, #760, #761): benchmark.yml, release.yml, GatewayEdgeRoute.java, EdgeAdmission.java, FramingGate.java, TokenRefreshCoordinatorTest.java, FramingGateTest.java, declared-limit-assertion-coverage.adoc, security-threat-model.adoc, edge-security.adoc, docker-compose.yml, BffCookieSessionIT.java, WebSocketProxyIT.java; the lane confirms each finding before it builds on it
+  - verdict: unverifiable | checked_at: 3c7a194d | by: quality-report-2026-12/cleanup | rescoped: n/a | evidence: not read finding by finding; 17 of 80 files cited under Deliverables changed between f77c0834 and 3c7a194d (#758, #760, #761, #763): benchmark.yml, release.yml, Dockerfile.native, GatewayEdgeRoute.java, EdgeAdmission.java, FramingGate.java, application.properties, TokenRefreshCoordinatorTest.java, FramingGateTest.java, docker-compose.yml, observability-and-errors.adoc, declared-limit-assertion-coverage.adoc, security-threat-model.adoc, edge-security.adoc, docker-compose.yml, BffCookieSessionIT.java, WebSocketProxyIT.java; the lane confirms each finding before it builds on it
 - HYPOTHESIS: the recommendation recorded for each finding is the right fix — confirm/refute at `.plan/orchestrator/quality-report-2026-12/archive/quality-report/findings.adoc` § `QR-NNN` Recommendation against the implementing source (verify-at-outline)
-  - verdict: unverifiable | checked_at: d55b4f9d | by: quality-report-2026-12/cleanup | rescoped: n/a | evidence: a recommendation is confirmed by the fix and its test, which the plan writes; nothing to read before
+  - verdict: unverifiable | checked_at: 3c7a194d | by: quality-report-2026-12/cleanup | rescoped: n/a | evidence: a recommendation is confirmed by the fix and its test, which the plan writes; nothing to read before
 
 ## Expected Surface
 
@@ -149,6 +157,15 @@ Findings carried: 45 (3 MEDIUM, 33 LOW, 9 INFO). This is a deliberately large pl
 - OBSERVED: `integration-tests/src/main/docker/sheriff-config/endpoints/websocket.yaml`
 - OBSERVED: `integration-tests/src/main/docker/sheriff-config/gateway.yaml`
 - OBSERVED: `integration-tests/src/test/java/de/cuioss/sheriff/gateway/integration/`
+- OBSERVED: `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/quarkus/ContainerRecipeContractTest.java`
+- OBSERVED: `api-sheriff/src/main/resources/application.properties` [append]
+- OBSERVED: `doc/architecture/observability-and-errors.adoc` [append]
+- OBSERVED: `deployment/compose-sample/docker-compose.yml`
+- OBSERVED: `doc/development/build-gate-discipline.adoc` [append]
+- OBSERVED: `api-sheriff/src/main/java/`
+- OBSERVED: `api-sheriff/src/test/java/`
+- OBSERVED: `integration-tests/src/`
+- OBSERVED: `benchmarks/src/`
 
 ## Dependencies and Sequencing
 

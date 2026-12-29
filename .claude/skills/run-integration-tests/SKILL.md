@@ -66,7 +66,7 @@ whole trailing run leaves the shipped `/q` untouched and turns a root-path label
 which is the same rule `BaseIntegrationTest.normalisePath` and `start-integration-container.sh` apply.
 
 - `curl -skf "https://localhost:19000${MGMT}/health/live"` — liveness (the startup wait uses this)
-- `curl -sk  "https://localhost:19000${MGMT}/health/ready"` — readiness; start here. The gateway's own `GatewayReadinessCheck` attaches `config`, one whole-validator `jwks` state (`ready`, `loading`, `unavailable` or `not-applicable`), the `issuers` and `issuers_loaded` counts, and no per-issuer breakdown. It never names a cause: `error` is the fixed token `validation-unavailable`, and the cause is in the container log
+- `curl -sk  "https://localhost:19000${MGMT}/health/ready"` — readiness; start here. The gateway's own `GatewayReadinessCheck` attaches `config`, one whole-validator `jwks` state (`ready`, `loading`, `unavailable` or `not-applicable`), the `issuers` and `issuers_loaded` counts, and no per-issuer breakdown; a BFF instance adds `oidc` and `oidc_discovery`, which never change the verdict. It never names a cause: `error` is the fixed token `validation-unavailable`, and the cause is in the container log
 - `curl -sk  "https://localhost:19000${MGMT}/health"` — aggregate (503 if any check is DOWN). This is also the `gatewayHealth` benchmark's target
 - Keycloak: `curl -k https://localhost:1090/health/ready` — **no prefix**. Keycloak carries the root-path label for label-set uniformity only; it is inert there, and every consumer splits the IdP row out and keeps this literal
 

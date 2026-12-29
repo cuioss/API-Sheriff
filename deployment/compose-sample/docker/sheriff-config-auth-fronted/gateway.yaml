@@ -131,8 +131,9 @@ token_validation:
       # VARIANT. The IdP's browser-facing identity is now https://localhost:8443/auth (KC_HOSTNAME in
       # docker-compose.auth-fronted.yml): the gateway's own origin plus the prefix the `auth` anchor
       # fronts Keycloak under. Every token this realm mints carries exactly this `iss` value. Any other
-      # issuer value here would reject every token with a 401 that looks like a signature problem and
-      # is not.
+      # issuer value here would end every login at the callback with a 400, because the gateway
+      # validates the tokens of a browser session against this issuer, and would refuse every bearer
+      # token on a route that requires one. Neither is a signature problem, though both look like one.
       issuer: https://localhost:8443/auth/realms/sample
       jwks:
         source: http

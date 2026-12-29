@@ -75,7 +75,7 @@ No `-march` is configured anywhere. Neither `quarkus.native.additional-build-arg
 * *amd64: `x86-64-v3`.* The executable needs AVX2, BMI2 and FMA. It runs on Intel cores from Haswell on and AMD cores from Excavator on, including every current server and desktop part.
 * *arm64: GraalVM's AArch64 default, which GraalVM documents as `armv8.1-a`.* Graviton 2 (Neoverse N1, Armv8.2-A) and every later Graviton generation implement it, as does Apple Silicon. Apple Silicon under Docker runs it. This project's own arm64 native images are built with the same configuration on Apple Silicon hosts, and one of them brought the compose sample up healthy on an arm64 host (link:0069-The_BFF_keeps_one_issuer_identity_and_reaches_the_identity_provider_through_a_configured_back-channel_origin.adoc[ADR-0069], "Verified on"). Instruction-set inclusion covers Graviton 2. No Graviton 2 host has booted the image.
 
-Each leg's native-image build log states the target machine on its `Graal compiler:` line. The lane's dry run (workflow run 39588321108, 2026-10-21) shows `target machine: x86-64-v3` on the amd64 leg and `target machine: armv8.1-a` on the arm64 leg. Both defaults are thus observed and not only documented.
+Each leg's native-image build log states the target machine on its `Graal compiler:` line. The lane's dry run shows `target machine: x86-64-v3` on the amd64 leg and `target machine: armv8.1-a` on the arm64 leg. Both defaults are thus observed and not only documented.
 
 The published image does not serve the hosts below either baseline:
 

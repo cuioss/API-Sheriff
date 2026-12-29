@@ -90,9 +90,16 @@ Three kinds of signal appear in the *Failure mode* tables below:
 === Goal
 
 The gateway presents its own server certificate and runs the full L7 pipeline on every connection.
-This is the default topology: one terminated listener, no front listener. Pick it whenever clients
-reach the gateway directly. If something in front of the gateway already terminates TLS, use
-<<_scenario_terminated_upstream>>.
+This is the default topology: one terminated listener, no front listener. Pick it whenever the
+connection that reaches the gateway is still TLS -- from a front proxy that re-encrypts, or from the
+clients themselves. If something in front of the gateway already terminates TLS and forwards plain
+HTTP, use <<_scenario_terminated_upstream>>.
+
+Terminating at the gateway does not make it the outermost hop. The gateway sets no deadline on the
+arrival of a request head, so a production deployment runs it behind a front proxy or load balancer
+that enforces one; a gateway that clients reach with nothing in front lets one source hold every
+connection slot. See
+link:edge-security.adoc#_request_head_deadline[A front proxy times out the request head].
 
 === Preconditions
 
@@ -776,6 +783,11 @@ command:
   - -Djavax.net.ssl.trustStoreType=PKCS12
 ----
 
+CAUTION: A command-line argument is readable in the host's process list and in `docker inspect`, so
+a trust-store password given this way is not a secret. Use a password that protects nothing else:
+the store holds certificates and no private key. The named profile above keeps the password off the
+command line, because its `trust-store.p12.password` is read from the mounted properties file.
+
 See link:../configuration/tls-and-egress.adoc#_default_trust_store_replaces[Supplying a default trust
 store REPLACES the platform bundle].
 
@@ -909,7 +921,7 @@ both. A bearer-only gateway builds no identity-provider client, and on it both k
 
 === Preconditions
 
-* An active BFF: an `oidc` block and at least one `require: session` route.
+* An active BFF: an `oidc` block with a `redirect_uri` and a `session.mode` of `server` or `cookie`.
 * For the hostname relaxation: a provider whose certificate chains to an anchor the gateway already
   trusts on this leg, and no `oidc_tls_profile` named.
 * For the trust profile: a PKCS12 trust store holding the provider's CA -- plus any public root the leg

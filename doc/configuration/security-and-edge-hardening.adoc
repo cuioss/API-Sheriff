@@ -92,8 +92,8 @@ Every refusal of this block raised before the trust boundary is answered as the 
 
 *The framework body-size floor.* `quarkus.http.limits.max-body-size` is the floor every
 `max_body_bytes` sits under: a route cannot accept more, whatever it declares. API Sheriff ships it at
-*`64M`* (67108864 bytes) in `application.properties`, the largest `max_body_bytes` in the shipped
-topology; without it Vert.x's 10 MiB default silently clips every larger cap. A `max_body_bytes`
+*`64M`* (67108864 bytes) in `application.properties`, the largest `max_body_bytes` the
+integration-stack configurations declare; without it Vert.x's 10 MiB default silently clips every larger cap. A `max_body_bytes`
 larger than the floor -- in an anchor's, an endpoint's or a route's block, whether or not a route
 resolves the block -- *fails the boot*. Raise the floor in the same change as the cap.
 

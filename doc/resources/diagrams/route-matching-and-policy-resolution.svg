@@ -8,7 +8,7 @@
      role="img" aria-labelledby="title desc"
      font-family="ui-sans-serif, -apple-system, system-ui, 'Segoe UI', sans-serif">
   <title id="title">Route matching flow, verb gate, nearest-scope policy resolution and terminal action fan-out</title>
-  <desc id="desc">A left-to-right decision flow diagram. An inbound request with canonical path, Host, method and headers enters the static route table (populated from enabled endpoints only). Step 1 evaluates exact match.path candidates first (un-normalized, trailing slash significant, ANDed with method, host and header matchers); on a miss, Step 2 evaluates path-prefix candidates longest-first on a segment boundary. If no candidate matches, the request exits downward to 404 NO_ROUTE_MATCHED (deny-by-default). A matched route carries its boot-resolved PolicyBlock descriptors (nearest declared scope in route, endpoint, anchor, gateway wins with whole-block replacement) and enters Stage 2b VerbGateStage (allowed_methods); a disallowed method exits downward to 405 METHOD_NOT_ALLOWED + Allow (rendered as uniform 404 when uniform_not_found is on). Permitted requests proceed to one of three terminal actions: upstream proxy (base_url required), asset (directory or upstream), or redirect (301/302/307/308).</desc>
+  <desc id="desc">A left-to-right decision flow diagram. An inbound request with canonical path, Host, method and headers enters the static route table (populated from enabled endpoints only). Step 1 evaluates exact match.path candidates first (un-normalized, trailing slash significant, ANDed with method, host and header matchers); on a miss, Step 2 evaluates path-prefix candidates longest-first on a segment boundary. If no candidate matches, the request exits downward to 404 NO_ROUTE_MATCHED (deny-by-default). A matched route carries its boot-resolved PolicyBlock descriptors (nearest declared scope in route, endpoint, anchor, gateway wins with whole-block replacement) and enters Stage 2b VerbGateStage (allowed_methods); a disallowed method exits downward to 405 METHOD_NOT_ALLOWED + Allow (rendered as uniform 404 when uniform_not_found is on). Permitted requests proceed to one of three terminal actions: upstream proxy (base_url required), asset (directory or upstream), or redirect (301/302/303/307/308).</desc>
 
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5"
@@ -102,7 +102,7 @@
   <line class="track" x1="954" y1="146" x2="976" y2="146" marker-end="url(#arrow)"/>
   <path class="track" d="M 950 150 L 950 216 L 976 216" marker-end="url(#arrow)"/>
 
-  <text x="1060" y="34" class="stage">Terminal Action (Stage 6)</text>
+  <text x="1060" y="34" class="stage">Terminal (Stages 5–7)</text>
 
   <rect class="stroke" x="980" y="48" width="160" height="56" rx="6"/>
   <text x="1060" y="72" class="stage">upstream (proxy)</text>
@@ -114,7 +114,7 @@
 
   <rect class="stroke" x="980" y="188" width="160" height="56" rx="6"/>
   <text x="1060" y="212" class="stage">redirect</text>
-  <text x="1060" y="232" class="sub">301 · 302 · 307 · 308</text>
+  <text x="1060" y="232" class="sub">301 · 302 · 303 · 307 · 308</text>
 
   <!-- Footer caption -->
   <text x="580" y="348" class="caption">RouteTableBuilder and ConfigValidator share the PolicyBlock descriptors and the proxy base_url predicate at boot; the pipeline reads materialized state.</text>

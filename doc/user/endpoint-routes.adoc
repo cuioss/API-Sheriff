@@ -46,9 +46,10 @@ endpoint:
                                    #   route paths must lie inside the anchor's path_prefix.
                                    #   Mandatory for routes inside a configured anchor namespace
   auth:                            # default auth posture for every route in this file; a route
-    require: bearer                #   may override it (below). MANDATORY unless the endpoint's
-                                   #   anchor declares an auth block (see "Anchors" in
-                                   #   anchors.adoc)
+    require: bearer                #   may override it (below). Every route must resolve one
+                                   #   from itself, this block or its anchor's auth block (see
+                                   #   "Anchors" in anchors.adoc); a route that finds none
+                                   #   fails the boot
   scopes: [orders.read]            # optional, OUTSIDE auth, ADDITIVE: every route of this
                                    #   endpoint needs oidc.scopes ∪ these. A bearer route
                                    #   answers 403 insufficient_scope to a token missing one;
@@ -168,8 +169,12 @@ endpoint:
                                    #   ../configuration/routing-and-forwarding.adoc
 ----
 
-The manifest's `/auth` -> IdP and `/token` -> IdP mappings are just another endpoint file bound to
-the `KEYCLOAK` alias:
+An identity provider the gateway fronts is just another endpoint file, bound here to the `KEYCLOAK`
+alias. Route only the browser pages of the login flow and never the token
+endpoint: the gateway's own token, refresh and revocation calls go to the identity provider directly
+and need no route, and a route to the token endpoint would publish it to every caller. The compose
+sample's variant carries the full allowlist; see
+link:compose-sample.adoc#_the_auth_fronted_variant[Compose Sample -- the /auth-fronted variant].
 
 [source,yaml]
 ----
@@ -178,7 +183,7 @@ endpoint:
   id: keycloak
   base_url: KEYCLOAK
   auth: { require: none }          # endpoint default: the login flow is necessarily
-                                   #   unauthenticated; inherited by both routes
+                                   #   unauthenticated; inherited by the route
   routes:
     - id: auth
       match: { path_prefix: /auth }
@@ -189,11 +194,8 @@ endpoint:
                                    #   only those two should cross
         query_allow: [client_id, request_uri]
       upstream: { path: /realms/main/protocol/openid-connect/auth }
-    - id: token
-      match: { path_prefix: /token, methods: [POST] }
-                                   # no forward block: FORWARD-ALL. Content-Type would cross
-                                   #   even under a positive-list -- it is gateway-understood
-      upstream: { path: /realms/main/protocol/openid-connect/token }
+                                   # no route for the token endpoint: a path without a route
+                                   #   answers the unrouted 404
 ----
 
 [[_upstream_path]]
@@ -228,9 +230,9 @@ the deployment.
 | `https://app1.internal:8443/app1/42`
 
 | `KEYCLOAK=https://kc.internal:8443`
-| `/realms/main/protocol/openid-connect/token`
-| `/token` on `path_prefix: /token`
-| `https://kc.internal:8443/realms/main/protocol/openid-connect/token`
+| `/realms/main/protocol/openid-connect/auth`
+| `/auth` on `path_prefix: /auth`
+| `https://kc.internal:8443/realms/main/protocol/openid-connect/auth`
 |===
 
 [[_rewrite_location]]
@@ -873,11 +875,11 @@ posture rather than inventing one, and an omitted `security_filter` lands on `st
 
 | `auth` (route level)
 | The route takes the nearest declared `auth` block -- its endpoint's, else its anchor's (see
-  link:anchors.adoc#_policy_block_resolution[Policy-block resolution]). The authentication posture
-  is defined per endpoint file -- `endpoint.auth` is *mandatory unless the endpoint's anchor
-  declares an `auth` block*, and anonymous access is `auth: { require: none }`, written out; there
-  is no implicit default. An endpoint file with neither its own nor an anchor-provided `auth` block
-  fails the boot.
+  link:anchors.adoc#_policy_block_resolution[Policy-block resolution]). The rule is judged per
+  route: *every route must find an `auth` block* on itself, on its endpoint or on its anchor, and
+  anonymous access is `auth: { require: none }`, written out; there is no implicit default. A route
+  that finds none of the three fails the boot. An endpoint file without an `auth` block of its own
+  is therefore valid when its anchor declares one or each of its routes does.
 
 | `auth.token_relay`
 | `true`: a `require: session` route -- and the session branch of a `session_fallback` route --

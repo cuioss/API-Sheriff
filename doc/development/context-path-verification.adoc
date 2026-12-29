@@ -310,7 +310,7 @@ a| `404 Not Found` +
 `content-type: text/html; charset=utf-8` +
 `<html><body><h1>Resource not found</h1></body></html>`
 
-The request never reached the gateway at all. Quarkus' main router is mounted beneath
+The request never reached the gateway at all. Quarkus' HTTP router is mounted beneath
 `quarkus.http.root-path`, and the gateway's catch-all is registered *inside* it, so a path outside
 the context path is answered by Vert.x' own not-found page -- no `problem+json`, no gateway error
 semantics, nothing in the gateway's error metrics.
@@ -540,7 +540,7 @@ read-back is the cheapest.
 
 === Why off-context requests get no error envelope
 
-The gateway's data plane is a single catch-all Vert.x route registered *last* on the Quarkus main
+The gateway's data plane is a single catch-all Vert.x route registered *last* on the Quarkus HTTP
 router (`router.route().last().handler(...)`), and that router is mounted beneath
 `quarkus.http.root-path`. Deny-by-default route selection, the inbound-validation pipeline and the
 RFC 9457 envelope all live inside that catch-all, so a request outside the context path is answered

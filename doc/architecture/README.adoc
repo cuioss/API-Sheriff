@@ -10,9 +10,18 @@
 API Sheriff is a single Quarkus process that terminates (or passes through) inbound connections,
 applies security filtering, optionally establishes and mediates an OIDC session, and forwards
 permitted requests to a statically configured upstream. It holds no mandatory external dependency:
-configuration is a set of immutable files read at startup, and the only optional state (a
-server-side session store) exists solely in the
-link:../variants/02-bff-session.adoc[session-based BFF variant].
+configuration is a set of immutable files read at startup, and all session-related state is
+optional, bounded, in memory and per instance. It exists only with an `oidc` block:
+
+* *Both session modes* keep the pending authorizations of the logins, widenings and step-ups in
+  flight, the registry of the long-lived relays opened under a session, and, while refresh is on,
+  the in-flight refreshes and their back-off windows.
+* *`mode: server`* (the link:../variants/02-bff-session.adoc[session-based BFF variant]) adds the
+  session store and the replay guard for back-channel logout tokens.
+* *`mode: cookie`* (the link:../variants/03-bff-cookie.adoc[cookie-based BFF variant]) keeps no
+  session, and adds the markers of the refresh tokens a refresh ended
+  (link:../variants/03-bff-cookie.adoc#_stateless_after_login_not_during_it[stateless after login,
+  not during it]).
 
 The runtime is the same binary for all three link:../README.adoc#_deployment_variants[variants];
 the active mode is a function of configuration.

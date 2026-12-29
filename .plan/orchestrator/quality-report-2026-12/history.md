@@ -128,3 +128,8 @@ project is pre-1.0, so breaking changes are free.
 - Neither final head (`de273cfc` of #761, `e238ca2e` of #760) was seen by a full review; the review rate limit of
   one per hour for the account makes a last review of two parallel pull requests expensive.
 <!-- end-condense-generation: 1 -->
+
+## Incomplete landing message of PLAN-06 (token count)
+
+- The landing message `rb-06-management-plane-and-build-wiring-001.md` is incomplete: `missing_keys: total_tokens`
+  (`unknown`; the harness measured none). Every other required fact was carried. PLAN-06.

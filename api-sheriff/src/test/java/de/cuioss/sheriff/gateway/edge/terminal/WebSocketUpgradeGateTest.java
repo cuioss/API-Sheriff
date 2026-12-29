@@ -52,7 +52,7 @@ class WebSocketUpgradeGateTest {
     /** The {@code 413} of an over-bound declared body: only {@code Connection: close}, and the connection retired. */
     private static final WebSocketUpgradeGate.Verdict CONTENT_TOO_LARGE =
             new WebSocketUpgradeGate.Verdict.Refused(413, Map.of(WebSocketUpgradeGate.CONNECTION_HEADER, "close"), true);
-    /** One byte above the 8192 handshake body bytes vertx-core 4.5.34 buffers. */
+    /** One byte above the 8192 handshake body bytes vertx-core buffers. */
     private static final String OVER_BOUND_LENGTH = "8193";
 
     @Nested
@@ -313,8 +313,8 @@ class WebSocketUpgradeGateTest {
     }
 
     /**
-     * vertx-core 4.5.34 buffers at most 8192 bytes of a handshake request body and answers a larger one
-     * {@code 413} with a connection close ({@code Http1xServerRequest.webSocket()}); the gate refuses
+     * vertx-core buffers at most 8192 bytes of a handshake request body and answers a larger one
+     * {@code 413} with a connection close ({@code Http1ServerRequest.webSocketHandshake}); the gate refuses
      * the same body from its declared length.
      * <p>
      * The gate judges every declared {@code Content-Length} on its own. Through the pipeline a
@@ -458,9 +458,9 @@ class WebSocketUpgradeGateTest {
     }
 
     /**
-     * vertx-core 4.5.34 composes the handshake's WebSocket location from the request URI and answers
+     * vertx-core composes the handshake's WebSocket location from the request URI and answers
      * {@code 400} when {@code new URI(request.uri())} fails ({@code HttpUtils.getWebSocketLocation},
-     * {@code Http1xServerConnection.createHandshaker}).
+     * {@code Http1ServerConnection.createHandshaker}).
      */
     @Nested
     @DisplayName("a handshake whose request URI does not parse is refused 400")
