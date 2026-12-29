@@ -84,7 +84,7 @@ The behaviour the keys appeared to configure is a fixed policy of the gateway. `
 
 | Retry
 | 2 retries, nominal 100 ms delay
-| SmallRye `maxRetries(2)` with `delay(100 ms)`, only on a route whose effective `retry.enabled` is `true`. The guard sets no jitter, so SmallRye Fault Tolerance randomises each wait with its default jitter of 200 ms: the wait before a retry is not a fixed gap. A retried dispatch runs up to three attempts, about 90 s in all (#582).
+| SmallRye `maxRetries(2)` with `delay(100 ms)`, only on a route whose effective `retry.enabled` is `true`. The guard sets no jitter, so SmallRye Fault Tolerance randomises each wait with its default jitter of 200 ms: the wait before a retry is not a fixed gap. A retried dispatch runs up to three attempts, about 90 s in all.
 
 | Retried methods
 | `GET`, `HEAD`, `OPTIONS`, `PUT`, `DELETE`

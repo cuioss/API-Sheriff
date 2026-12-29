@@ -1321,8 +1321,8 @@ gateway's root path, not Keycloak's.
 === What `GatewayReadinessCheck` attests -- and what it does not
 
 The probe reports two facts: the configuration document is bound (which proves the boot-time
-load-and-validate pipeline succeeded, since an invalid configuration aborts startup), and -- when a
-`token_validation` block is configured -- *every configured issuer has a loaded JWKS key set*.
+load-and-validate pipeline succeeded, since an invalid configuration aborts startup), and *every
+configured issuer has a loaded JWKS key set*.
 
 Be precise about the second one. The `@GatewayValidator`-qualified `TokenValidator` is forced into
 existence at startup, which proves every issuer declared a usable JWKS source; the key sets

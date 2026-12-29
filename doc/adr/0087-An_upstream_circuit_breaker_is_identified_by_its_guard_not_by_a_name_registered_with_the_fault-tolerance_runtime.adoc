@@ -16,9 +16,6 @@
 
 Accepted
 
-The decision has been in force since the registered breaker name was removed. This record was
-deferred at the time and is written here.
-
 == Decision
 
 === The question

@@ -238,8 +238,7 @@ configuration. Each has its own design section:
 NOTE: Each record's own `== Status` section is authoritative for its status. This index is *not exhaustive* -- most records in link:adr/[`doc/adr/`] have no row here.
 Treat the directory as the authoritative list and this table as a curated entry point; a record without a
 row is not a withdrawn decision. Ordinals are never reused. Ordinals 2, 12, 21, 22, 30, 31, 56 and
-65 are not in use: each was issued, and its record was later removed from `doc/adr/`. Seven of them
-were moved into developer documentation and one was merged into another record.
+65 are not in use: each was issued, and its record was later removed from `doc/adr/`.
 
 == Reading Order
 

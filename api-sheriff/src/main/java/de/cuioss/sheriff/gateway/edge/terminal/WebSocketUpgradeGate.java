@@ -44,9 +44,8 @@ import org.jspecify.annotations.Nullable;
  * upgrade path of vertx-core itself answers ({@code Http1ServerRequest.webSocketHandshake},
  * {@code Http1ServerConnection.createHandshaker}, and the Netty {@code WebSocketServerHandshaker13}
  * handshake whose failure {@code ServerWebSocketHandshaker.acceptHandshake} answers {@code 400}), so
- * no request
- * the gate admits is refused by the HTTP stack after the edge has spent a relay permit and an upstream
- * dial on it. They are checked in this order, and the first one broken decides the answer:
+ * no request the gate admits is refused by the HTTP stack after the edge has spent a relay permit and
+ * an upstream dial on it. They are checked in this order, and the first one broken decides the answer:
  * <ol>
  *   <li>the method is <strong>{@code GET}</strong> — an opening handshake is a {@code GET}
  *       (RFC 6455 §4.1, item 2), so any other method is refused {@code 405} with {@code Allow: GET}.

@@ -50,7 +50,7 @@
   <circle cx="264" cy="148" r="4" class="stroke"/>
   <line class="track" x1="268" y1="148" x2="296" y2="148" marker-end="url(#arrow)"/>
 
-  <!-- Stage 1: ConfigLoader + PolicyBlockResolver -->
+  <!-- Stage 1: ConfigLoader + TopologyResolver -->
   <rect class="stroke" x="300" y="108" width="176" height="80" rx="6"/>
   <text x="388" y="96"  class="stage">1 · Load &amp; Resolve</text>
   <text x="388" y="132" class="mono">ConfigLoader</text>

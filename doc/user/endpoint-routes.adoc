@@ -170,7 +170,7 @@ endpoint:
 ----
 
 An identity provider the gateway fronts is just another endpoint file, bound here to the `KEYCLOAK`
-alias. Route only the browser pages of the login flow, one route per path, and never the token
+alias. Route only the browser pages of the login flow and never the token
 endpoint: the gateway's own token, refresh and revocation calls go to the identity provider directly
 and need no route, and a route to the token endpoint would publish it to every caller. The compose
 sample's variant carries the full allowlist; see

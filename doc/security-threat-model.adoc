@@ -1204,8 +1204,8 @@ loopback health probe.
 *Assertion.* A fragmented/empty-SNI ClientHello does not reach a passthrough or a
 no-client-cert default -- it is terminated under the strict policy or rejected; enabling mTLS
 causes a real no-cert handshake to fail (behaviour test). An SNI is compared with the
-`passthrough_sni` hosts after lower-casing and the removal of one trailing dot, and with nothing
-else done to it: a punycode (`xn--`) name is an ASCII name like any other and matches only an entry
+`passthrough_sni` hosts after lower-casing, trimming surrounding whitespace and removing one
+trailing dot; no IDNA conversion is applied: a punycode (`xn--`) name is an ASCII name like any other and matches only an entry
 spelled the same way, so no conversion exists that could fold two names into one. That last
 clause rests on the code (`SniFrontListener.normalizeSni`, and the case-insensitive comparison of
 the `match.host` collision rule in `EdgeRules`) and is not pinned by a test.
@@ -2531,7 +2531,7 @@ refusal ends only its own stream. A request URI that does not parse as a `java.n
 path of vertx-core (`Http1ServerRequest.webSocketHandshake`,
 `Http1ServerConnection.createHandshaker`) before any dial. Vert.x answers a handshake body above
 8192 bytes `413` and closes the connection, an unparseable request URI `400`, a method other than
-`GET` `405` and an unsupported version `426` -- all of which the gate now answers first -- and it
+`GET` `405` and an unsupported version `426` -- all of which the gate answers first -- and it
 refuses no `Host`, which it only concatenates into the WebSocket location. Its `400` to a first
 `Connection` line without the letters `upgrade` -- it reads no later `Connection` line -- is covered
 by the gate's stricter `426` for a first `Connection` line without the `upgrade` token, and the `400`
@@ -2675,8 +2675,8 @@ spelling.
 
 *Status:* COVERED. Part of the failure class is eliminated outright -- no SQL, no SAML, no
 management endpoints -- and the surfaces that do exist are owned by code. The loader builds no
-filesystem path from a configuration value: it reads `gateway.yaml` and the `endpoints/*.yaml`
-files of the configuration directory and nothing else, which is a property of its construction that
+filesystem path from a configuration value: it reads `gateway.yaml`, the `endpoints/*.yaml`
+files and the fixed-name `topology.properties` of the configuration directory and nothing else, which is a property of its construction that
 no test asserts. The secrets-on-raw-value rule is the loader's, pinned by `ConfigLoaderTest`
 (`rejectsLiteralSecretValue`, `rejectsDefaultedSecretValue`,
 `bindingOrSchemaErrorNeverEchoesResolvedSecret`). The asset-serving file-path surface (ADR-0014) is
@@ -3660,7 +3660,7 @@ checking no issuer at all; the extension's metrics collector is kept, because it
 gateway's own validator. The shipped artifact leaves the extension's own issuer namespace empty in
 every profile, so it builds no second validator and makes no second set of key fetches
 (link:adr/0074-The_token-validation_extensions_metrics_collector_observes_the_gateway_validator_and_its_health_probes_stay_excluded.adoc[ADR-0074]).
-Since token-sheriff 0.9.9 the library's loader status is truthful: an HTTP loader reports `OK` only
+The library's loader status is truthful: an HTTP loader reports `OK` only
 while a usable key set is installed, a loader whose first fetch failed recovers by its own background
 refresh, and its issuer cache admits an issuer only while its loader reports `OK`. The gateway installs
 its own loader for every issuer through the library's public loader seam, and that wrapper reports the
@@ -3675,7 +3675,7 @@ so an orchestrator holds traffic back from an instance that would reject every b
 deployment adds the fixed tokens `oidc=<mode>` and `oidc_discovery` (`not-attempted`, `resolved` or
 `failed`); they never change the verdict, and the payload still discloses no issuer, URL or cause
 (link:adr/0079-The_oidc_discovery_readiness_datum_reports_provider-metadata_resolution_and_never_changes_the_verdict.adoc[ADR-0079]).
-Since token-sheriff 0.9.10 that datum is read from the engine's `CachingDiscoveryResolver`, through
+That datum is read from the engine's `CachingDiscoveryResolver`, through
 which every BFF leg resolves the provider metadata. A resolved document is served for one hour and then
 refreshed through the full engine discovery checks, so a changed provider endpoint is picked up without
 a restart; a refused document never replaces the cached one. While refreshes fail the stale document is
@@ -4340,7 +4340,7 @@ at seal and never truncated, and that no key material reaches the exception mess
 key rests on the CSPRNG and is not something a test can prove.
 
 *Assertion.* Each seal uses a unique random nonce; a flipped byte in ciphertext/nonce/tag ->
-unauthenticated (never `500`); a cookie stamped with a key id the gateway does not hold, and
+unauthenticated (never `500`); a cookie stamped with a key id other than the current key's, and
 one of a withdrawn key whose id collides with the current one -> no session, and the browser
 completes a full re-authentication; a cookie sealed under the same key and name for another
 issuer or another client id -> no session; a placeholder key file -> boot refusal; an oversized
