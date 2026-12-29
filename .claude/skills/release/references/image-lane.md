@@ -39,15 +39,9 @@ anyone at them.
 immutable — the index digest or a platform digest. That is exactly why Cosign signs **digests**,
 all three of them, rather than either tag.
 
-## One-time action after the first release
+## Package visibility
 
 A GHCR package created by a `GITHUB_TOKEN` push is **private by default**, and the in-workflow smoke
-step pulls with the job's own credentials — **so it cannot detect this**.
-
-**After the first release, open the organisation's package settings and set the `api-sheriff`
-package to *public*.** **Public — not *Internal*.** Internal leaves anonymous pulls failing while
-every org-member check passes, so it looks done and is not; Step 9 carries the full trap and the
-assertion that catches it.
-
-Until that is done, **every check stays green while `docker pull` fails for everyone outside the
-organisation.** See Step 9 — for the 0.1.0 cut this is live, not hypothetical.
+step pulls with the job's own credentials, **so it cannot detect this**. The `api-sheriff` package has
+been set to *public* (not *Internal*, which leaves anonymous pulls failing while every org-member check
+passes). Step 9 proves after every release that it still is.

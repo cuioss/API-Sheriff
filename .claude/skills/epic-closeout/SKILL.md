@@ -13,9 +13,12 @@ sweep, the lessons corpus, the open-defect distribution, memory, and the implant
 
 Throughout, the epic under close-out is:
 
-```text
-EPIC=.plan/local/orchestrator/<slug>
+```bash
+python3 .plan/execute-script.py plan-marshall:plan-orchestrator:orchestrator resolve-path --slug <slug>
 ```
+
+`$EPIC` is the directory it returns: `.plan/orchestrator/<slug>`, in the ledger worktree when
+`orchestrator.use_worktree` is on, so do not substitute a path relative to the current directory.
 
 That tree is the **default** root, and steps 1, 2 and 4 write only there. **Steps 3, 5, 6, 7 and 8
 deliberately reach beyond it** — into repository source, project-scoped memory, and the successor
@@ -27,7 +30,7 @@ line.
 
 ---
 
-## THIS SKILL DOES NOT CLOSE THE EPIC
+## This skill does not close the epic
 
 **It disposes. Closing is a separate, deliberate act.** Nothing here calls `close`, archives the
 epic, or flips its status to a terminal phase. When every step below is done, **report and stop**;
@@ -41,8 +44,8 @@ A close-out that ran and a close that happened must never look alike.
 Five preconditions, all of them before any write:
 
 1. **The slug is given explicitly.** Never infer it from "the current epic", the most recently
-   touched tree, or the only one that looks active. `ls .plan/local/orchestrator/` and confirm the
-   slug exists as a directory.
+   touched tree, or the only one that looks active. Run `resolve-path` (above) and confirm that the
+   directory it returns exists.
 2. **The epic's plans have all landed and been reconciled.** A close-out that runs while a plan is
    still in flight disposes of defects the plan is about to change, and sweeps a ledger that is
    about to gain rows. Read `$EPIC/status.json` and `$EPIC/epic.md`; check `$EPIC/plans/` against
@@ -76,20 +79,19 @@ The same split as `status.json` (authority) versus a generated START-HERE block 
 step in this file that hardcodes an epic-specific fact has broken it** — if you find yourself
 wanting to record "round 8" or "defect (43)" here, that belongs in `$EPIC/epic-closeout.md`.
 
-The reason this is a skill rather than a document copied into each epic: the close-out sequence was
-first written inside the first epic that would close, and every later epic would then depend on a
-mechanism document living in a closed-and-archived tree.
+It is a skill rather than a document copied into each epic so that no later epic depends on a
+mechanism document living in a closed, archived tree.
 
 ## Why this is orchestrator work, not a plan-marshall plan
 
 The **Ledger Write-Boundary** forbids an executing plan from creating or editing *any* file under
-`.plan/local/orchestrator/{epic}/`; its only channels back are its PR and its `inbox/` OUTBOX. Steps
+`.plan/orchestrator/{epic}/`; its only channels back are its PR and its `inbox/` OUTBOX. Steps
 1, 2 and 4 write this epic's ledger; steps 6, 7 and 8 write the successors' ledgers; step 5 is
 outside the repository entirely. A plan-marshall call is **structurally incapable** of performing
 any of them.
 
 **The one genuine plan-shaped slice** is step 3's tail: where a consumed lesson must land in
-*repository source* — documentation, an ADR, `CLAUDE.md`. That is spawned **from** the triage as its
+*repository source* — documentation, an ADR, `AGENTS.md` or `CLAUDE.md`. That is spawned **from** the triage as its
 own plan or direct brief; it never contains the triage.
 
 > **This same boundary is why step 4 exists at all.** An orchestrator can record the *intent* to
@@ -108,7 +110,7 @@ Compile and deliver the outstanding round of plan-marshall bundle findings for t
 - **Flip `UNSENT` → sent in the SAME action as the send**, and relocate the carrier into
   `$EPIC/archive/bundle-handoffs/` in that same action. Nothing does this automatically. An index
   that is accurate right up until the moment it matters is worse than no index, because it is
-  believed — a round has already been compiled twice because the flip was deferred.
+  believed, and a deferred flip gets a round compiled twice.
 
   **This is a rule about not deferring the flip; it is not a claim of atomicity.** The send is
   external and the flip is a file edit, so an interruption between them can still leave a delivered
@@ -165,7 +167,7 @@ Every lesson gets **exactly one recorded disposition**. Four destinations:
 |---|---|
 | **Bundle index** | plan-marshall mechanism defects |
 | **Successor epic ledger** | standing rules that govern how the *next epic* is run |
-| **Repository source** (docs / ADR / `CLAUDE.md`) | rules that govern how the *code* is built — **this is the plan-shaped slice**, spawned as its own plan |
+| **Repository source** (docs / ADR / `AGENTS.md` / `CLAUDE.md`) | rules that govern how the *code* is built — **this is the plan-shaped slice**, spawned as its own plan |
 | **Discard** | superseded, already covered, or scoped to work that has shipped |
 
 > **The trap, stated because the word "consume" invites it.** A lesson that is a standing rule and
@@ -238,13 +240,12 @@ Every open-defect and watch entry in the epic anchor takes exactly one of:
 > each one exists in the target epic's tree** before accepting it:
 >
 > ```bash
-> grep -rn "<the defect's distinguishing phrase>" .plan/local/orchestrator/<target-slug>/
+> grep -rn "<the defect's distinguishing phrase>" <target epic directory, from resolve-path>/
 > ```
 >
 > **The failure is structural, not sloppiness.** The write boundary (above) forbids the orchestrator
 > from writing into another epic's tree, so it can only record the intent and depend on a later
-> session to enact it — and a re-homing has already sat asserted-but-unwritten for a day for exactly
-> that reason. **You are that later session.** Where the entry is missing from the target, write it
+> session to enact it, so an entry can sit asserted but unwritten. **You are that later session.** Where the entry is missing from the target, write it
 > in now, then mark the source entry re-homed; where it is present, say so with the file and line
 > you found it at.
 
@@ -338,10 +339,6 @@ the operator's separate decision.
 - **A class cover note beats N disconnected rows** when several findings share a shape.
 - **Nothing epic-specific belongs in this file.** State lives in the epic's ledger.
 - **Temporary files go under `.plan/temp/`.**
-
-> **Activation latency (harness surface).** A newly authored or edited `.claude/skills/**` body is
-> not discoverable as an invocable skill in the session that wrote it. Either start a fresh session
-> or simply **follow this file as a document** — it is written to read correctly both ways.
 
 ## See also
 

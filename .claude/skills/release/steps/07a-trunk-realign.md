@@ -6,13 +6,9 @@
 Step 10.** The release's `release` job pushes `[maven-release-plugin] prepare for next development
 iteration` to `main`, moving the reactor to the next SNAPSHOT while this non-reactor POM stays on
 the old one. From that push onward `main` is red, and so is every PR built against it. Steps 8–10
-legitimately take an hour or more (Central propagation alone was ~38 minutes at the 0.2.0 cut), and
-Step 10 must wait for the image to be public — so bundling this bump into Step 10 guaranteed a red
-`main` for that whole window.
-
-**That is not hypothetical — it is why this is its own step.** At the 0.2.3 cut the bump sat in the
-Step 10 PR, and the first unrelated PR to build in the gap (#353, a test fix) failed
-`BuildParentContractTest` on a base it had not touched and had to carry the bump itself.
+legitimately take an hour or more (Central propagation alone can take 40 minutes), and Step 10 must wait
+for the image to be public — so bundling this bump into Step 10 keeps `main` red for that whole window,
+and every unrelated PR built in it fails `BuildParentContractTest`. That is why this is its own step.
 
 You may prepare the branch while the run is still going — but only once the `release` job has
 pushed its `prepare for next development iteration` commit, since that commit is what the branch
@@ -42,7 +38,7 @@ python3 -c "import xml.etree.ElementTree as ET; ns={'m':'http://maven.apache.org
 
 Non-zero means the example lags. Edit its `<parent><version>` to the reactor value, re-run the check,
 and ship it — with the `doc/user/downstream-parent.adoc` mirrors below — as **its own small PR**.
-It touches a `pom.xml`, so the full Pre-Commit Process in `CLAUDE.md` applies to it.
+It touches a `pom.xml`, so both gates of `AGENTS.md`, _Before Every Commit_, apply to it.
 
 **If the cut used a temporary `.trivyignore`, this PR deletes it.** The file was approved for one release
 ([references/partial-release.md](../references/partial-release.md) § *The `.trivyignore` variant*), its
@@ -81,10 +77,8 @@ The guide reproduces `build-parent/example/pom.xml` verbatim in three places —
 `<parent><version>`, the "In the example" column of the two-line-diff table, and the "dependency
 resolves to" sentence in the bootstrap step — so all three carry the SNAPSHOT literally rather than
 by reference and none of them is caught by the Step 10a passes (they are neither an image pin, nor
-`$PREV_VERSION` prose, nor a stale-stamp phrase). Sourcery caught this miss on PR #322 at the 0.2.2
-cut: the example was bumped to `0.2.3-SNAPSHOT` and this file was left at `0.2.2-SNAPSHOT`, so
-following the guide from a fresh trunk checkout would resolve a dependency that does not exist
-locally. Re-grep for the SNAPSHOT literal directly rather than trusting the enumeration passes:
+`$PREV_VERSION` prose, nor a stale-stamp phrase). Left behind, following the guide from a fresh trunk
+checkout resolves a dependency that does not exist locally. Re-grep for the SNAPSHOT literal directly rather than trusting the enumeration passes:
 
 ```bash
 git grep -n -- '-SNAPSHOT' doc/user/downstream-parent.adoc

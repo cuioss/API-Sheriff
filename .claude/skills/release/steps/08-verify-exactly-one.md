@@ -44,16 +44,15 @@ is **boilerplate emitted at the validated state regardless of `autoPublish`**. T
 actually happens is the one **before** it: *"Uploaded bundle successfully … Deployment will publish
 automatically"*.
 
-At the 0.2.0 cut that boilerplate was misread as "validated, awaiting a manual Publish, still
-droppable", and on that premise the `0.2.0` tag and GitHub release were deleted — while the Portal was
-already publishing. Both had to be restored. The measured lag was ~38 minutes (validated `08:21:44`,
-`maven-metadata.xml` `lastUpdated` `08:59:28`). **A green `release` job means the jars are irrevocable,
+Do not read that boilerplate as "validated, awaiting a manual Publish, still droppable" and do not delete
+a tag or GitHub release on that premise: the Portal is already publishing, and
+`maven-metadata.xml` can lag validation by 40 minutes. **A green `release` job means the jars are irrevocable,
 exactly as [references/partial-release.md](../references/partial-release.md) § *The release is NOT atomic* says. Never act on "it is still droppable" without reading the
 deployment's state in the Portal itself.**
 
 The release stages exactly **three** coordinates — `api-sheriff`, `api-sheriff-parent` and
-`api-sheriff-build-parent` (read off the `central-staging/…` lines of the `release` job log at the 0.2.0
-cut; the other reactor modules are not deployed). Probe all three, and classify the status rather than
+`api-sheriff-build-parent` (the `central-staging/…` lines of the `release` job log name them; the other
+reactor modules are not deployed). Probe all three, and classify the status rather than
 collapsing every failure into "lag":
 
 ```bash
@@ -110,7 +109,7 @@ fi
 
 The digest is read off the `Digest:` line rather than through `--format '{{.Manifest.Digest}}'`: some
 buildx versions ignore the format and print the whole description, and two tags that print differently
-then look like two digests (a false "the tags disagree" at the 0.2.6 cut).
+then look like two digests (a false "the tags disagree").
 
 **An empty digest is a failed check, not a passed one** — hence the `-n` guard: an unauthenticated
 pull of a still-private *or still-internal* package (Step 9) returns nothing, and comparing two
@@ -166,7 +165,7 @@ for PAIR in "linux/amd64=$AMD64_DIGEST" "linux/arm64=$ARM64_DIGEST"; do
 done
 ```
 
-The join already asserts the index shape in its `Assert every index tag names one two-platform
+The join already asserts the index shape in its `Assert the candidate tag names one two-platform
 index` step, and each leg checked its own labels in `Smoke the published image by digest`; the
 commands above are the **independent** confirmation, which is the whole point of this step — a check
 that only re-reads the workflow's own claim confirms nothing.
@@ -203,8 +202,8 @@ Cosign **v2 cannot see it** and reports *"no signatures found"* — a result tha
 supply-chain failure and is not one. Without a local install, the official image works — **pinned by
 digest**, because a verification step must not pull its own verifier by a mutable tag:
 `docker run --rm ghcr.io/sigstore/cosign/cosign:v3.0.6@sha256:de9c65609e6bde17e6b48de485ee788407c9502fa08b8f4459f595b21f56cd00 verify …`
-with the same two identity flags (the digest is the multi-arch index `v3.0.6` resolved to at the 0.2.1
-cut). At that cut v2.4.1 reported no signatures and v3.0.6 verified the same digest cleanly.
+with the same two identity flags (the digest is the multi-arch index of `v3.0.6`). v2 reports no
+signatures for a digest that v3 verifies.
 
 **Both release paths sign under `refs/heads/main`, and that is read off the certificates rather than
 inferred from the trigger config.** 0.1.0 (`github_workflow_trigger = workflow_dispatch`) and 0.1.1

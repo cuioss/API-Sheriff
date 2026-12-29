@@ -87,7 +87,7 @@ Then **`Read` every listed file** and confirm exactly one invokes `reusable-mave
 
 > **A CONTENT SEARCH IS NOT VALID EVIDENCE HERE.** The architecture inventory does not walk
 > `.github/**`. `architecture search --content --literal --pattern "reusable-maven-release.yml"`
-> returns `count: 0` with `files_scanned: 934`, **no unreadable entries and no elision** — a
+> returns `count: 0` with **no unreadable entries and no elision** — a
 > clean-looking zero — **while the string is present in `release.yml`'s `release` job.** That zero is a
 > **coverage gap, never an absence.** Use direct `Read` enumeration, always.
 
@@ -174,56 +174,36 @@ python3 .claude/skills/release/check-quarkus-alignment.py --repo . --check-resol
 | 1 | **misaligned** — stop, fix, restart |
 | 2 | **could not determine** — also a stop. An unresolvable check is never a pass. |
 
-⛔ **`version.quarkus` is INHERITED here, not project-owned — corrected 2026-09-11, and the previous
-wording had silently disabled this gate.** The parent is `de.cuioss:cui-quarkus-parent`, which
-declares `version.quarkus` (3.39.3 as of `cui-quarkus-parent` 1.7.4) and drives **both** the
-`quarkus-maven-plugin` version and the `io.quarkus:quarkus-bom` import from that one property.
-Properties **do** inherit through a real `<parent>`; what cannot supply them is an *imported* BOM.
-`pom.xml` restates the `quarkus-bom` import deliberately — first, so it wins the smallrye-config
-convergence over `token-sheriff-bom` — using the same inherited property, so
-the plugin and the platform still cannot drift apart.
-
-> **Why this paragraph is worth its length.** The earlier text asserted the opposite — *"the parent
-> chain declares no Quarkus version at all, and it cannot"* — and the script was written to match,
-> scanning reactor POM **text** only. Once the project adopted `cui-quarkus-parent`, an inherited pin
-> read as *"not declared anywhere"* and the check returned exit **2** on every invocation. **Exit 2 is
-> a hard blocker by design, so the gate went from protecting the release to blocking it — and a gate
-> that cannot run is the one that gets waved through, which is precisely the outage it exists to
-> prevent.** TokenSheriff hit this identically on the 0.9.5 cut and fixed the script rather than
-> removing it; that fix is ported here. **Do not "simplify" this check away because the stack now
-> comes from the parent** — the inheritance is what made the *plugin-versus-platform* drift
-> inexpressible, and it is not what this check measures.
+⛔ **`version.quarkus` is inherited here, not project-owned.** The parent `de.cuioss:cui-quarkus-parent`
+declares it and drives both the `quarkus-maven-plugin` version and the `io.quarkus:quarkus-bom` import
+from that one property. Properties do inherit through a real `<parent>`; what cannot supply them is an
+*imported* BOM. `pom.xml` restates the `quarkus-bom` import deliberately — first, so it wins the
+smallrye-config convergence over `token-sheriff-bom` — using the same inherited property, so the plugin
+and the platform cannot drift apart. **Do not "simplify" this check away because the stack now comes
+from the parent:** that inheritance rules out *plugin-versus-platform* drift, which is not what this
+check measures.
 
 **What this check still measures, and why the parent does not subsume it.** The risk is a *second*
 Quarkus line entering the build and splitting the `io.smallrye.config` family. `token-sheriff-bom`
-carries its own `version.quarkus`, inherited from `token-sheriff-parent` — **a separate input, and
-since `cui-quarkus-parent` 1.7.4 a different one:** `token-sheriff` 0.9.5 was built on Quarkus 3.39.2
-while this project inherits 3.39.3. With the lines diverged, the import ordering is what keeps a single
-Quarkus line in the build, and `--check-resolved` is what proves smallrye-config did not split.
-Re-measured on the 1.7.4 bump (#300): Quarkus `3.39.3`, `token-sheriff`'s Quarkus artifacts resolved
-onto 3.39.3, every `io.smallrye.config` artifact `3.17.2`, unsplit. The `token-sheriff-bom` paragraph in
-`pom.xml` carries the same measurement.
+carries its own `version.quarkus`, inherited from `token-sheriff-parent` — a separate input that can
+differ from this project's. With the lines diverged, the import ordering is what keeps a single Quarkus
+line in the build, and `--check-resolved` is what proves smallrye-config did not split. The
+`token-sheriff-bom` comment in `pom.xml` carries the current measurement.
 
 ✅ **No separate install step — the check builds what it needs.** `--check-resolved` runs
 `install -DskipTests -DskipITs` in the **same** Maven invocation as `dependency:list`, so a module
-resolves its sibling at the current `-SNAPSHOT` from the reactor rather than from a repository that has
-never seen that version. Before that, the check returned exit **2** on a freshly released trunk
-(*"CANNOT DETERMINE"*) until someone installed the reactor by hand — which is how it behaved on the
-1.7.4 bump (#300). Ported from `cuioss-organization` v0.27.0
-(cuioss/cuioss-organization#275, closing #274, where the same gap deadlocked that workflow's own
-`quarkus-alignment` job). **Keep the two copies in step.**
+resolves its sibling at the current `-SNAPSHOT` from the reactor. **Keep this in step with the
+`cuioss-organization` copy of the script.**
 
-⚠ **A build break now reports as exit 2, not exit 1.** Because the install shares the invocation, a
+⚠ **A build break reports as exit 2, not exit 1.** Because the install shares the invocation, a
 reactor that does not build yields *"CANNOT DETERMINE: install + dependency:list exited …"* with the
 Maven `[ERROR]` lines attached, instead of the check's own `MISALIGNED` verdict. Both are blocking, so
 the gate holds either way — but read the attached output before assuming the alignment itself is at
-fault. Verified against a deliberately split smallrye-config: the split was caught, reported through
-the enforcer's `requireSameVersions` failure.
+fault. A split smallrye-config is reported through the enforcer's `requireSameVersions` failure.
 
 Why it matters: Quarkus' deployment classes are compiled against one specific smallrye-config
 release, so a newer version — even an internally coherent one — fails augmentation with
-`failed to access io.smallrye.config.ConfigMappingLoader$ConfigMappingImplementation`. That shipped
-twice through `cuioss-parent-pom` and cost five weeks of red builds the first time. The
+`failed to access io.smallrye.config.ConfigMappingLoader$ConfigMappingImplementation`. The
 `requireSameVersions` enforcer guard cannot catch it: nothing is split, so it stays correctly silent.
 
 ⚠ **Three copies of this check exist and none inherits from another** — this one, TokenSheriff's, and
@@ -260,13 +240,12 @@ This item catches a drift that already exists *before* spending a release on it;
 stops the cut itself leaving one behind.** Both are
 required: this one looks backward, that one forward.
 
-⛔ **NEITHER of them can see the release-tag skew, and at the 0.2.0 cut that cost a release.** The two
-checks compare the example against the reactor **as it stands on the trunk**, where the two agree by
-construction before a cut and again after Step 7a. The commit the release *tags* is a third state
-neither one reads: `release:prepare` transitions the reactor to the released version (`0.2.0`) and
-walks past the non-reactor example, which still carries `0.2.0-SNAPSHOT`. Each `publish-image` leg
-checks out **that tag** and runs the suite there. So an assertion demanding exact equality fails every release,
-and it fails *after* the Maven deployment step — which is exactly what happened on 2026-09-11.
+⛔ **Neither of them can see the release-tag skew.** The two checks compare the example against the
+reactor **as it stands on the trunk**, where the two agree by construction before a cut and again after
+Step 7a. The commit the release *tags* is a third state neither one reads: `release:prepare` transitions
+the reactor to the released version (`X`) and walks past the non-reactor example, which still carries
+`X-SNAPSHOT`. Each `publish-image` leg checks out **that tag** and runs the suite there, so an assertion
+demanding exact equality fails every release, *after* the Maven deployment step.
 
 **Do not "fix" this by re-tightening the assertion.** `exampleParentVersionTracksReactor` now admits
 that one state — a release reactor against exactly that version's `-SNAPSHOT` — and nothing else; a

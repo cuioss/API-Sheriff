@@ -23,10 +23,8 @@ release, or your memory of the last cycle.
 > across.** Here `release.current-version` is *the version the cut publishes*: the `release` job and
 > both image jobs read it, and Path A bumps it **to** the version being released.
 > TokenSheriff's skill instead treats `current-version` as the *last released* version and derives
-> the release from `next-version`. **Do not port that derivation.** The two repos genuinely differ,
-> and the evidence is in this repo's own history: commit `f3b9ed6` (*"declare version 0.1.1"*) moved
-> `current-version` `0.1.0 → 0.1.1` and **left `next-version` untouched at `0.2.0-SNAPSHOT`** — so
-> `next-version` here has been stale across a release and cannot be trusted as the input.
+> the release from `next-version`. **Do not port that derivation.** The two repos genuinely differ:
+> `next-version` here has gone stale across a release and cannot be trusted as the input.
 
 ```bash
 eval "$(python3 -c '
@@ -58,8 +56,7 @@ echo "pom.xml reactor version: $POM_VERSION"
 > `pom.xml` is the *parent's* (`cui-quarkus-parent`); the reactor version is the one following
 > `</parent>`. A first-match grep picks the parent and reports a mismatch that is not there.
 > `find('m:version')` selects the *direct child* of `<project>` and never descends into `<parent>`, which
-> removes that trap by construction rather than warning about it. (The build executor is for builds;
-> `CLAUDE.md` forbids hard-coding `./mvnw`, and this needs no build.)
+> removes that trap by construction rather than warning about it. (This needs no build, so no Maven run.)
 
 > **Do NOT hand-edit `project.version` in `pom.xml`.** It would collide with the release plugin and
 > break the version-identity assertion in the `Assert the checked-out project version matches the
@@ -84,8 +81,7 @@ assertion below stop you until the trunk is realigned.
 each image leg checks out *that tag* and runs the suite there, where
 `BuildParentContractTest.exampleParentVersionTracksReactor` accepts the non-reactor example POM at
 exactly `X` or at `X-SNAPSHOT` and at nothing else. A trunk on any other version fails that test **at the
-tag — after the jars are published**, which is the most expensive place to learn it (it was the first
-thing found when the 0.2.6 replacement was planned on a `0.3.0-SNAPSHOT` trunk).
+tag — after the jars are published**, which is the most expensive place to learn it.
 
 ```bash
 RELEASE_VERSION='<the confirmed version>'   # this block is its own shell
@@ -103,14 +99,14 @@ echo "OK: the trunk floats on ${RELEASE_VERSION}-SNAPSHOT"
 2. Replace that literal with `${RELEASE_VERSION}-SNAPSHOT` in each, and in the three SNAPSHOT sites of
    `doc/user/downstream-parent.adoc` (Step 7a names them). **Read the diff:** every changed line is one
    version literal and nothing else.
-3. Run the full Pre-Commit Process of `CLAUDE.md` (it touches `pom.xml`), then the parity check of
+3. Run both gates of `AGENTS.md`, _Before Every Commit_ (it touches `pom.xml`), then the parity check of
    Step 3(vi) and the assertion above.
 4. This PR changes **no** `.github/project.yml`, so it cuts nothing. It is a normal PR: review bots, every
-   thread answered, merged through the queue, `main` green — and only then Step 1c. The 0.2.6 cut carried
-   this in the same PR as the remedy for the failed image lane.
+   thread answered, merged through the queue, `main` green — and only then Step 1c. A remedy for a failed
+   image lane may travel in the same PR.
 
-⛔ **`NEXT_VERSION` is a decision and has no safe default here.** Because `next-version` went stale
-across the 0.1.1 cut it cannot be believed, and the choice — next patch (`X.Y.(Z+1)-SNAPSHOT`) or
+⛔ **`NEXT_VERSION` is a decision and has no safe default here.** `next-version` is not reliably
+maintained, and the choice — next patch (`X.Y.(Z+1)-SNAPSHOT`) or
 next minor (`X.(Y+1).0-SNAPSHOT`) — changes what the trunk floats on afterwards.
 
 **Put both numbers to the user with `AskUserQuestion` before opening the version-bump PR** — the

@@ -70,7 +70,7 @@ import org.junit.jupiter.api.Test;
  * equally narrow relaxation instead of moving the whole gateway to {@code lenient}.
  * <p>
  * <strong>The key is proven by its absence as much as by its presence.</strong> Each positive case below
- * has a matched control in which the key is omitted and the same request is rejected — the CLAUDE.md
+ * has a matched control in which the key is omitted and the same request is rejected — the AGENTS.md
  * question "if the key were deleted, would a test go red?" is answered by the pair, not by either half.
  */
 @DisplayName("Server-mode BFF Cookie header cap — oidc.session.max_cookie_header_value_length")

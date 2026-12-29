@@ -20,18 +20,16 @@ git grep -n -i -E '^=+ .*(Known Limitations|Open Gaps|Open [A-Za-z ]*Verdicts|Pl
 git grep -l -i -E 'Report-Only Finding|Verified as still open|still open at' -- '*.adoc'
 ```
 
-The set the headings grep produced at the 0.2.6 cut, and what the passes made so far did with each. The
-first four rows are the 0.2.6 pass; the last two were walked in a follow-up after the cut, because the
-0.2.6 pass had not covered them:
+The set the passes know, with the section that carries the open items:
 
-| document | section | walked |
-|---|---|---|
-| `README.adoc` | *Known Limitations* | 0.2.6 pass: reworded |
-| `doc/fapi_status.adoc` | the requirement matrix, *Open Gaps and Next Steps*, *Out of Scope* | 0.2.6 pass: reworded |
-| `doc/features-analysis.adoc` | *Tier 3 — Planned, Not Implemented*, the summary matrix | 0.2.6 pass: no change |
-| `doc/development/declared-limit-assertion-coverage.adoc` | *Open Gaps* and the two *Report-Only Finding* sections | 0.2.6 pass: reworded |
-| `doc/development/test-corpus-integrity.adoc` | *Open Strengthening Verdicts in the Integration Lane* | follow-up pass: 9 rows, 6 closed and removed, 3 kept |
-| `doc/development/cookie-deliverability-blindness.adoc` | the *enumerated property surface* and its *Standing backlog* — an analysis note with no status heading | follow-up pass: backlog kept (two unasserted properties), history reworded |
+| document | section |
+|---|---|
+| `README.adoc` | *Known Limitations* |
+| `doc/fapi_status.adoc` | the requirement matrix, *Open Gaps and Next Steps*, *Out of Scope* |
+| `doc/features-analysis.adoc` | *Tier 3 — Planned, Not Implemented*, the summary matrix |
+| `doc/development/declared-limit-assertion-coverage.adoc` | *Open Gaps* and the two *Report-Only Finding* sections |
+| `doc/development/test-corpus-integrity.adoc` | *Open Strengthening Verdicts in the Integration Lane* |
+| `doc/development/cookie-deliverability-blindness.adoc` | the *enumerated property surface* and its *Standing backlog* — an analysis note with no status heading |
 
 **A document the grep finds that is not in this table is a row it is missing — add it. A row the grep no
 longer finds was restructured — say so in the report.** A pass that cannot say which documents it left
@@ -47,10 +45,10 @@ For every open item, find its producer and read it — "no one mentioned it" is 
 |---|---|
 | a control exists / does not exist | the class that implements it, and the test that goes red if it is removed (`doc/development/declared-limit-assertion-coverage.adoc`: *if the key were deleted, would a test go red?*) |
 | a gap in the engine (`token-sheriff`) | the engine's source **at the pinned version** — `gh api -H "Accept: application/vnd.github.raw" "repos/cuioss/TokenSheriff/contents/<path>?ref=<version.token-sheriff>"` — never the engine's `main` and never a memory of an earlier version |
-| a bound or cap (`256 per source`, a size, a timeout) | the constant in the code **and where in the flow it applies** — a cap on retained state is not a bound on outbound requests (the 0.2.6 pass found exactly that conflation) |
+| a bound or cap (`256 per source`, a size, a timeout) | the constant in the code **and where in the flow it applies** — a cap on retained state is not a bound on outbound requests |
 | an integration test covers it | the test file exists **and its Javadoc says it proves that**, not a name match |
 | a coverage-matrix row is `GAP` / `PARTIAL` | grep the test sources for the key; a row can be open for a reason that has since closed |
-| a config key written in prose | the key's **schema shape** — `not_modified.enabled`, not `not_modified: false`. A reader copies the token, and the loader validates against the schema before binding. A review bot caught this at 0.2.6 |
+| a config key written in prose | the key's **schema shape** — `not_modified.enabled`, not `not_modified: false`. A reader copies the token, and the loader validates against the schema before binding |
 
 Cross-check the same fact in the other documents that state it (`doc/user/bff-session.adoc` states the
 login-record bounds the FAPI document refers to). Two documents that disagree are a finding.
@@ -91,7 +89,7 @@ count still matches the tagged block) and keep it. Delete it only when the code 
 ## 11a.4 — Ship it as one pull request
 
 One branch from fresh `main` (`docs/reground_status_<version>`), one PR. The footprint is `*.adoc` only,
-which `CLAUDE.md` § Pre-Commit Process classifies as documentation-only — the Maven gates are skipped. **It
+which `AGENTS.md`, _Before Every Commit_, classifies as documentation-only — the Maven gates are skipped. **It
 is a bot-reviewed PR** (the label `skip-bot-review` is for the version bump, not for this): the bots read
 prose against the schema and the code, and answer-and-resolve applies to every thread
 ([references/operator-mechanics.md](../references/operator-mechanics.md) — including the CodeRabbit
