@@ -39,6 +39,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -175,6 +176,27 @@ class AssetEnvelopeStorageDirectivesTest {
                 () -> assertEquals(expected, allow),
                 () -> assertEquals("GET, HEAD", AssetResponseEnvelope.ALLOWED_METHODS,
                         "control: the source's own value names both served verbs"));
+    }
+
+    @ParameterizedTest(name = "{0} within {1} is {2}")
+    @CsvSource(delimiter = '|', value = {
+            "GET, HEAD | GET,HEAD | GET, HEAD",
+            "GET, HEAD | GET,POST | GET",
+            "POST, DELETE | GET,POST | POST",
+            "HEAD,GET,HEAD | GET,HEAD | HEAD, GET",
+            "PURGE, get | GET | ''",
+            "'' | GET | ''"})
+    @DisplayName("an Allow value is narrowed to the verbs the route admits, and none is added")
+    void allowValueIsNarrowedNeverWidened(String sourceAllow, String routeMethods, String expected) {
+        // Arrange
+        Set<HttpMethod> routeAllowed = Arrays.stream(routeMethods.split(",")).map(HttpMethod::valueOf)
+                .collect(Collectors.toSet());
+
+        // Act
+        String allow = AssetResponseEnvelope.allowValueWithin(sourceAllow, routeAllowed);
+
+        // Assert
+        assertEquals(expected, allow);
     }
 
     @ParameterizedTest(name = "{0}")

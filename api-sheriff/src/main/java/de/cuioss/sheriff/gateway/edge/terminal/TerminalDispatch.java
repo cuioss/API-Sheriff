@@ -1002,10 +1002,12 @@ public final class TerminalDispatch {
             if (unstorable) {
                 response.putHeader(CACHE_CONTROL_HEADER, NO_STORE);
             }
-            if (served.status() == METHOD_NOT_ALLOWED && route != null) {
-                // The source names the verbs it serves; the route's verb gate may refuse one of them.
+            String sourceAllow = response.headers().get(AssetResponseEnvelope.ALLOW);
+            if (served.status() == METHOD_NOT_ALLOWED && route != null && sourceAllow != null) {
+                // Whoever refused the verb, the asset source or its origin, named the verbs it takes;
+                // the route's verb gate may refuse one of them, and none is added to what was named.
                 response.putHeader(AssetResponseEnvelope.ALLOW,
-                        AssetResponseEnvelope.allowValueWithin(route.effectiveAllowedMethods()));
+                        AssetResponseEnvelope.allowValueWithin(sourceAllow, route.effectiveAllowedMethods()));
             }
             ResponseEnds.endResponse(ctx, () -> response.end(Buffer.buffer(served.body())));
         });

@@ -15,6 +15,7 @@
  */
 package de.cuioss.sheriff.gateway.asset;
 
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
@@ -234,10 +235,28 @@ public class AssetResponseEnvelope {
     }
 
     /**
+     * Narrows the {@code Allow} value of an asset {@code 405} to the verbs the route's verb gate admits
+     * as well. The value is the asset source's own or that of its origin, which may refuse a verb the
+     * source serves; either way only verbs it names are kept, in its order, and none is added. A token
+     * that is no verb the gateway knows is dropped, since no route admits it.
+     *
+     * @param sourceAllow  the {@code Allow} value of the asset answer; never {@code null}
+     * @param routeAllowed the route's effective {@code allowed_methods}; never {@code null}
+     * @return the {@code Allow} field value, empty when the route admits none of the named verbs
+     */
+    public static String allowValueWithin(String sourceAllow, Set<HttpMethod> routeAllowed) {
+        Objects.requireNonNull(sourceAllow, "sourceAllow");
+        Objects.requireNonNull(routeAllowed, "routeAllowed");
+        Set<String> admitted = routeAllowed.stream().map(Enum::name).collect(Collectors.toSet());
+        return Arrays.stream(sourceAllow.split(",")).map(String::strip).filter(admitted::contains).distinct()
+                .collect(Collectors.joining(", "));
+    }
+
+    /**
      * The headers of the {@code 405} an asset source answers a verb other than {@code GET} and
      * {@code HEAD} with: the {@code Allow} field RFC 9110 section 15.5.6 requires on that status,
      * naming the verbs an asset source serves. The edge narrows the value to the verbs the route
-     * admits as well ({@link #allowValueWithin}) before it writes the answer.
+     * admits as well ({@link #allowValueWithin(String, Set)}) before it writes the answer.
      *
      * @return the immutable header set of an asset {@code 405}
      */

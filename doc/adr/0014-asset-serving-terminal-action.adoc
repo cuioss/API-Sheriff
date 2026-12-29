@@ -66,7 +66,7 @@ The envelope, for both sources:
 * The fields by which an answer binds the whole origin are stripped: `Service-Worker-Allowed`, `Clear-Site-Data`, `NEL`, `Report-To`, `Reporting-Endpoints`, `Alt-Svc`, `X-Accel-Redirect` and `X-Sendfile`. The set is an enumeration, bounded by knowledge as link:0037-The_gateway-owned_header_sets_are_enumerated_per_direction_and_bounded_by_knowledge.adoc[ADR-0037] describes.
 * The gateway's own security and CORS headers replace a source header of the same name, and `Vary` is merged.
 * Every answer of status `400` or above carries `Cache-Control: no-store`, with the source's other storage directives removed.
-* A verb other than GET and HEAD is answered `405` with an `Allow` field that names those of the two verbs the route's `allowed_methods` admits as well.
+* A verb other than GET and HEAD is answered `405` with an `Allow` field that names those of the two verbs the route's `allowed_methods` admits as well. A `405` of the origin keeps, of the verbs its own `Allow` names, those the route admits.
 
 The implementation is `AssetResponseEnvelope`, `UpstreamAssetSource` and `TerminalDispatch`; `AssetEnvelopeStorageDirectivesTest`, `UpstreamAssetSourceTest`, `UpstreamAssetBodyDeadlineTest`, `TerminalDispatchAssetHeadersTest` and `GatewayEdgeAnswerIntegrityTest` hold it.
 

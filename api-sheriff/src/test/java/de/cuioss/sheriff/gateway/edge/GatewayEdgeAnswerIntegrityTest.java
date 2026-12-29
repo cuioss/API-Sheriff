@@ -151,6 +151,8 @@ class GatewayEdgeAnswerIntegrityTest {
                     .putHeader("Surrogate-Control", "max-age=600")
                     .putHeader("Expires", "Thu, 31 Dec 2099 23:59:59 GMT")
                     .putHeader("X-Asset-Trace", "kept");
+        } else if (path.startsWith("/assets/refused")) {
+            response.setStatusCode(405).putHeader("Allow", "POST, DELETE, PURGE");
         } else if (path.startsWith("/assets/hostile")) {
             response.putHeader(CONTENT_SECURITY_POLICY, "default-src *")
                     .putHeader(FRAME_OPTIONS, "ALLOWALL")
@@ -383,6 +385,23 @@ class GatewayEdgeAnswerIntegrityTest {
                     () -> assertEquals("GET", refused.getHeader("Allow"),
                             "HEAD is served by the source and refused by this route's verb gate"),
                     () -> assertEquals(NO_STORE, refused.getHeader(CACHE_CONTROL)));
+        }
+
+        @Test
+        @DisplayName("a 405 of the asset origin keeps only the verbs its origin named and the route admits")
+        void originMethodRefusalKeepsTheOriginsVerbs() throws Exception {
+            // Arrange — the route admits GET and POST; the origin refuses GET and names POST, DELETE, PURGE
+            int port = startEdge(HeaderMode.SET);
+
+            // Act
+            Answer refused = answer(client(HttpVersion.HTTP_1_1), port, "/pubpost/refused.txt", Map.of());
+
+            // Assert
+            assertAll("a 405 the asset origin answered",
+                    () -> assertEquals(405, refused.response().statusCode()),
+                    () -> assertEquals("POST", refused.header("Allow"),
+                            "GET is not added to what the origin named, and DELETE and PURGE are not admitted here"),
+                    () -> assertEquals(NO_STORE, refused.header(CACHE_CONTROL)));
         }
 
         @Test
