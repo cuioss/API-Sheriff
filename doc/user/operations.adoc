@@ -41,9 +41,11 @@ what it held in memory is gone afterwards:
   (link:bff-session.adoc[Server-Session BFF]).
 
 | Cookie-mode sessions (`oidc.session.mode: cookie`)
-| Survive when the sealing key comes from a key file. A generated sealing key is replaced at every
-  restart, which ends every session (link:bff-cookie.adoc#_key_material[Cookie-Based BFF -- Key
-  material]).
+| Stay readable when the sealing key comes from a key file. A generated sealing key is replaced at
+  every restart, which ends every session (link:bff-cookie.adoc#_key_material[Cookie-Based BFF -- Key
+  material]). A readable session can still end at its next refresh: a generated signing or proof key
+  is replaced at the restart too, and an identity provider may refuse a refresh that presents the
+  new key (link:bff-oidc-common.adoc[BFF OIDC -- Common Setup]).
 
 | Generated BFF signing keys
 | Replaced at every restart; keys named by a key file are kept
@@ -117,7 +119,9 @@ What keeps working depends on what the gateway already holds.
 | Surface | Behaviour during the outage
 
 | Public routes (`require: none`)
-| Served. They need nothing from the identity provider.
+| Served by an instance that receives the request. They need nothing from the identity provider,
+  but an instance whose readiness is `DOWN` (the rows below) is taken out of rotation by an
+  orchestrator that routes by readiness, public routes included.
 
 | Bearer routes, key set already loaded
 | Served. Tokens are verified against the loaded key set, and a failed background refresh keeps it

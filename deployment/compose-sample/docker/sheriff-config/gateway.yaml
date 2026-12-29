@@ -15,9 +15,9 @@ version: 1
 metadata:
   config_version: "compose-sample"
 
-# The methods this gateway will admit at all. A route refuses anything outside this list
-# (METHOD_NOT_ALLOWED, answered as the unrouted 404 while uniform_not_found is on). Narrow it
-# further for a real deployment: this list is what the demo endpoints need. The BFF legs the sample
+# The default method list. An anchor or an endpoint that declares allowed_methods replaces it; a route
+# refuses anything outside its effective list (METHOD_NOT_ALLOWED, answered as the unrouted 404
+# while uniform_not_found is on). Narrow it further for a real deployment: this list is what the demo endpoints need. The BFF legs the sample
 # drives — login, the callback, logout and the client JWKS — are GET, except the POST of the logout
 # confirmation page's button; the gateway answers its reserved paths before it selects a route, so
 # this list does not apply to them.

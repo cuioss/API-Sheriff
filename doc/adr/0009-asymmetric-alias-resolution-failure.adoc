@@ -23,7 +23,7 @@ The topology resolver runs before the configuration validator and turns configur
 *The decision:* resolution applies an asymmetric failure policy keyed to the alias class.
 
 * An unresolvable *enabled-endpoint `base_url`* alias aborts boot. `TopologyResolver` collects the failure and ends its pass with one `TopologyResolutionException` carrying every failure of the pass. Routing cannot proceed without the alias, and no validator rule owns this class.
-* An unresolvable *additional* alias is *skipped silently*. Resolution records only what resolves. A validator rule owns each: `EdgeRules.validatePassthroughAliasResolvable` the passthrough alias, `TerminalActionRules` the asset alias. Each reports it with every other configuration violation in one aggregated pass.
+* An unresolvable *additional* alias is *skipped silently*. Resolution records only what resolves. A validator rule owns each: `EdgeRules.validatePassthroughAliasResolvable` the passthrough alias, `TerminalActionRules` the asset alias. Each reports it with every other configuration violation in one aggregated pass. That pass runs only when resolution succeeded: when an enabled-endpoint alias is unresolvable in the same boot, an alias that is also an additional one included, the boot ends with the resolver's failures and the validator does not run, so an unresolvable additional alias is reported at the next boot.
 
 A disabled endpoint's alias is exempt from resolution. An unresolvable placeholder or a malformed URL is collected from either class, because no validator rule owns those.
 
@@ -49,7 +49,7 @@ Both alternatives force one uniform policy on two alias classes whose ownership 
 
 === Properties of the design
 
-* Every violation for additional aliases surfaces through one reporter, in a single pass with precise messages. The validator rule stays live.
+* Every violation for additional aliases surfaces through one reporter, in a single pass with precise messages, once no enabled-endpoint alias fails resolution. The validator rule stays live.
 * Routing-critical failures still fail at resolution, which keeps the boot-refusal property of link:0004-topology-indirection.adoc[ADR-0004] for the enabled-endpoint class.
 
 === Accepted costs

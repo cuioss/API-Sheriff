@@ -3206,16 +3206,20 @@ admission pool while it waits, and a refused one keeps its general permit only u
 release time, so a request that passes the trust boundary is still admitted once those are written. No thread is held while an answer waits
 (<<gw-07>>).
 
-*Residual risk -- under `block` or `delay`, the `429` of a blocked source discloses which host names
+*Residual risk -- under `block` or `delay`, the answer to a tripped source discloses which host names
 routes declare.* The uniform answer hides which paths name routes. It does not hide which `Host`
 values a route declares once `enumeration_detection.action` is `block` or `delay`. The detection
 ledger counts and judges a source per key of source and folded host: a `Host` that a route declares
 in `match.host` keeps a key of its own, and every other `Host` folds into one shared key
 (`SourceKeyResolver.foldHost`). The block-style `429`, and the delay, are looked up under exactly
-that key (`SourceGate.answersBlocked`). A source that tripped on undeclared hosts is therefore
-answered `429` for every `Host` no route declares, while its request with a declared `Host` has
-another key and goes on to route selection. The presence of the `429` is the signal: a `Host` value
-that still gets the ordinary answer is one a route declares. Two preconditions hold it: the operator
+that key (`SourceGate.answersBlocked`), while a request of the same source with a declared `Host`
+has another key and takes the ordinary answer. The signal differs by action. Under `block`, a source
+that tripped on undeclared hosts is answered `429` for every `Host` no route declares. Under
+`delay`, its answer for such a `Host` is held until `delay_millis` after admission, and a `429` is
+written only once its share of the held answers is used up; the signal is then the hold. In both, a
+`Host` value that still gets the ordinary answer at the ordinary time is one a route declares. One
+`429` is no such signal: a source the full ledger has no room to count is refused `429` whatever its
+`Host`. Two preconditions hold the disclosure: the operator
 set the action to `block` or `delay` -- under the shipped default `observe` no answer changes -- and
 at least one route declares `match.host`. The paths behind a disclosed host stay covered by the
 uniform `404`. No test asserts the differential; `SourceKeysTest` pins the fold it follows from
@@ -3258,6 +3262,11 @@ cacheability of the answers it authors, and the path forms it lets through:
   authenticated access, whatever its origin sent (<<gw-05>>); a redirect answered on a route whose
   auth requires a credential (<<gw-13>>); every response the gateway sets a cookie on, a relayed one
   included (<<bff-21>>); a portal page rendered for a session and every error page (<<html-03>>).
+  On a relayed response that `no-store` is the `Cache-Control` field alone: the cache-targeted
+  fields an upstream sent with it (`CDN-Cache-Control` and the other RFC 9213 fields,
+  `Surrogate-Control`, `Edge-Control`) are relayed as they came, and a cache that follows one of
+  them does not read `Cache-Control`. Only an answer the gateway writes in place of a failed relay
+  has them removed (`TerminalDispatch`).
 
 * *The delimiter spellings of the lure do not reach an upstream under the default profile.* A path
   parameter (`;`) is refused under `strict`, `paranoid` and `minimal`, and an encoded separator
@@ -3269,13 +3278,17 @@ of its own. What is not controlled is the common case: *a response relayed from 
 authenticated route keeps the upstream's `Cache-Control`* unless the gateway set a cookie on it. The
 gateway adds no `no-store` to it and no `Vary` on the credential, so a shared cache in front of the
 gateway that stores by path or extension can store an authenticated upstream answer whose origin did
-not mark it.
+not mark it. A second case is not controlled either: a relayed response the gateway sets a cookie on
+carries `no-store` next to whatever cache-targeted field the upstream sent, so a cache that follows
+that field can store it, session cookie included.
 The plain suffix form of the lure (`/account/profile/x.css`) is an ordinary path: the gateway routes
 and forwards it, and whether it returns the profile is the upstream's routing.
 
 *Deployment requirement.* A cache placed in front of the gateway must honour `Cache-Control`, must
-not cache by file extension, and must key on the credential or not cache authenticated routes at
-all; an upstream must mark its per-user answers `no-store` or `private`.
+not cache by file extension, must key on the credential or not cache authenticated routes at
+all, and must never store a response that carries `Set-Cookie`, whatever a cache-targeted field
+says; an upstream must mark its per-user answers `no-store` or `private` and send no cache-targeted
+field that allows storing them.
 
 *Assertion.* An authenticated asset answer, an authenticated redirect, a response on which the
 gateway sets a cookie and a session-bearing portal page each carry `Cache-Control: no-store`

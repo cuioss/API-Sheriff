@@ -168,10 +168,12 @@ every address: no route, and so no `protocol: grpc`, has been selected when it i
 Whether the `429` is written depends on the request's `Host`, because the ledger key is the source
 and the folded host. A source blocked under the undeclared-host key `*` is answered `429` for every
 `Host` no route declares. Its request with a `Host` that a route declares in `match.host` has
-another key and goes on to route selection. Under `delay` the same holds for the held answer and
-for the `429` of a used-up share. With `action: block` or `delay` and routes that declare
-`match.host`, the presence of the `429` or of the hold therefore shows such a source which host
-names are declared. Under the default `observe` no answer changes, so nothing is shown.
+another key and takes the ordinary answer. Under `delay` the answer for an undeclared `Host` is
+held instead, and a `429` is written only once the source's share of the held answers is used up.
+With `action: block` or `delay` and routes that declare `match.host`, the presence of the `429`
+under `block`, or of the hold under `delay`, therefore shows such a source which host names are
+declared. The `429` of a source the full ledger has no room to count does not depend on the `Host`
+and shows nothing. Under the default `observe` no answer changes, so nothing is shown.
 
 [[hand-rolled]]
 === Why the substrate is hand-rolled
