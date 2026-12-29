@@ -586,6 +586,12 @@ properties on the runner command line (a native runner does not honour `JAVA_TOO
 -Djavax.net.ssl.trustStoreType=PKCS12
 ----
 
+CAUTION: A command-line argument is readable in the host's process list and in `docker inspect`, so
+a trust-store password given this way is not a secret. Use a password that protects nothing else:
+the store holds certificates and no private key. The trust profile above keeps the password off the
+command line, because its `trust-store.p12.password` is read from the mounted properties file, which
+can take it from an environment variable (`${TRUSTSTORE_PASSWORD}`).
+
 A publicly-trusted IdP needs none of this -- the JDK's built-in truststore already trusts it.
 
 == Where to go next

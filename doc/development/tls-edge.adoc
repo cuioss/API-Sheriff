@@ -237,7 +237,7 @@ during the lookup as well.
 resolver is configured from the `quarkus.vertx.resolver.*` keys. The gateway sets no resolver option in
 code -- no `AddressResolverOptions` -- and `application.properties` sets no `quarkus.vertx.resolver.*`
 key, so the configuration in effect is the Quarkus default (`AddressResolverConfiguration` in
-`quarkus-vertx` 3.40.1) plus the host's resolver file:
+`quarkus-vertx`) plus the host's resolver file:
 
 * *query timeout* -- 5 s per DNS query (`quarkus.vertx.resolver.query-timeout`, default `5S`);
 * *queries per lookup* -- at most 4 (`quarkus.vertx.resolver.max-queries`, default `4`);

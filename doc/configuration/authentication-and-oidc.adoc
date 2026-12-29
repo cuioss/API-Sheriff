@@ -11,23 +11,26 @@ Part of the link:../configuration.adoc[Configuration Model]; the annotated link:
 
 == `auth`
 
-`endpoint.auth` is mandatory unless the endpoint's anchor declares an `auth` block (see
-link:../user/anchors.adoc#_anchors[Anchors]); it is the default posture for every route in the file.
-A route-level `auth` block replaces the endpoint default wholesale (no field merging). *Effective
-auth* is the nearest declared block -- route, else endpoint, else anchor (see
+`endpoint.auth` is the default posture for every route in the file. A route-level `auth` block
+replaces the endpoint default wholesale (no field merging). *Effective auth* is the nearest declared
+block -- route, else endpoint, else anchor (see
 link:../user/anchors.adoc#_policy_block_resolution[Policy-block resolution]); a route none of the
-three covers fails the boot. Keys: `require`, `token_relay` (<<_auth_token_relay>>),
+three covers fails the boot. `endpoint.auth` may therefore be omitted only when every route of the
+file declares its own `auth` block or the anchor it resolves declares one (see
+link:../user/anchors.adoc#_anchors[Anchors]). Keys: `require`, `token_relay` (<<_auth_token_relay>>),
 `session_fallback` (<<_auth_session_fallback>>) and `upstream_step_up`
 (<<_auth_upstream_step_up>>). Scopes are not part of the block: they are the
 additive link:#_endpoint_scopes[`endpoint.scopes`], so a route-level `auth` override never drops
-them. A weakening override (a lower `require`, e.g. a health route under a bearer endpoint) is legal
-and is called out in the boot log.
+them. A weakening override of an endpoint default (a lower `require`, e.g. a health route under a
+bearer endpoint) is legal. No log record singles it out: the boot log states each route's effective
+`auth.require` in its `ApiSheriff-3` posture line. An override that lowers an anchor's `bearer` or
+`session` floor to `none` fails the boot.
 
 [cols="1,3"]
 |===
 | Value | Behaviour
 
-| `require: none`  | No authentication (e.g. `/health`). Must be written explicitly at the endpoint (or route) level -- an endpoint file without an `auth` block, and without an anchor-provided one, fails the boot (see link:../user/endpoint-routes.adoc#_defaults_for_omitted_blocks[Defaults for omitted blocks]).
+| `require: none`  | No authentication (e.g. `/health`). Must be written explicitly at the route, endpoint or anchor level -- a route for which neither its own `auth` block, its endpoint's nor its anchor's supplies a posture fails the boot (see link:../user/endpoint-routes.adoc#_defaults_for_omitted_blocks[Defaults for omitted blocks]).
 | `require: bearer`| Offline-validate the incoming `Authorization: Bearer` against the issuers in link:#_token_validation[`token_validation`], then check the route's needed scope set, `oidc.scopes ∪ endpoint.scopes` (`endpoint.scopes` alone without an `oidc` block). A missing or invalid token is `401` with `WWW-Authenticate: Bearer`, answered as the unrouted `404` while `security_defaults.uniform_not_found` is on; the true event (`TOKEN_MISSING` / `TOKEN_INVALID`) stays in `sheriff_errors_total{event}` (see xref:security-and-edge-hardening.adoc#_uniform_not_found[The uniform 404 (`uniform_not_found`)]). A valid token missing any member is `403` with `WWW-Authenticate: Bearer error="insufficient_scope", scope="<missing>"` (missing scopes only) and the upstream is not contacted; an empty needed set skips the check. Because the set includes `oidc.scopes`, a BFF-mode gateway rejects a bearer token lacking them, a `client_credentials` token included. link:../variants/01-base-gateway.adoc[Variant 1].
 | `require: session`| Require a valid mediated OIDC session per the link:#_oidc[`oidc`] block and inject its token upstream (the BFF variants). An unauthenticated *navigation* request (accepts `text/html`) is redirected into the auth-code flow; any other unauthenticated request gets `401` `application/problem+json`. The distinction is content negotiation, not configuration. The route's needed scope set, `oidc.scopes ∪ endpoint.scopes`, is requested by a login started on the route and enforced on every request before anything is relayed -- refresh, widening or `403`, as defined under link:#_endpoint_scopes[`endpoint.scopes`]. With `token_relay: false` the session is still required and scope-checked, but no token is relayed.
 |===
@@ -182,8 +185,18 @@ link:../user/bff-session.adoc#scopes[Server-Session BFF -- Scopes].
 [[_token_validation]]
 == `token_validation`
 
-Offline bearer validation for `require: bearer` routes (link:../variants/01-base-gateway.adoc[Variant 1]).
-Required when any route's *effective* auth is `require: bearer`.
+The issuers the gateway's one token validator accepts. *The block is required in every
+`gateway.yaml`, whatever the routes declare*: the validator is built at startup, and a document
+without the block aborts the boot with `CONFIG_INVALID` (`token_validation is required to build the
+bearer-token validator`). The validator has two uses:
+
+* Offline bearer validation for `require: bearer` routes
+  (link:../variants/01-base-gateway.adoc[Variant 1]); such a route additionally requires at least one
+  issuer.
+* The BFF's validation of the access and ID tokens it obtains from its identity provider. *A gateway
+  with an `oidc` block must therefore list `oidc.issuer` among `token_validation.issuers`.* No boot
+  rule checks this: without that issuer the gateway starts, and every login fails at the callback
+  with `400`.
 
 [cols="1,3"]
 |===
@@ -302,8 +315,7 @@ can validate no token, so an IdP outage longer than the bound becomes a gateway 
 link:../security-threat-model.adoc#bff-07[BFF-07]).
 
 *BFF provider-metadata state, never gating.* With an active BFF runtime (`oidc.session.mode: server`
-or `cookie`) the payload carries two more data, on `UP` and `DOWN`, with or without
-`token_validation`:
+or `cookie`) the payload carries two more data, on `UP` and `DOWN`:
 
 * `oidc=<mode>` -- `oidc: server` or `oidc: cookie`, the mode of the active runtime.
 * `oidc_discovery` -- what the most recent resolution of the identity provider's metadata
@@ -779,6 +791,9 @@ link:#_oidc_client_authentication[Client authentication].
 | `logout.post_logout_redirect_uri`
 | The return leg from the IdP: a *gateway-owned* path, pre-registered at the IdP and compared by
   *exact string match*. After `state` verification the browser goes to `logout.final_redirect`.
+  Optional; the default is the origin of `redirect_uri` followed by `/`. With the key omitted that
+  value is sent to the IdP and no return endpoint is registered: the IdP's redirect reaches the
+  gateway root as an ordinary request, without the `state` verification.
 
 | `logout.final_redirect`
 | Optional; default `/`. Where the browser lands after a logout that ends at the gateway: the
@@ -973,7 +988,8 @@ link:#_oidc_client_authentication[Client authentication].
 
 | `session.refresh.enabled` / `leeway_seconds`
 | Transparent refresh (with rotation) when the access token is within `leeway_seconds` of expiry.
-  `enabled` defaults to `true` (also when the key or the `refresh` block is omitted). `false`
+  `leeway_seconds` defaults to `30`. `enabled` defaults to `true` (also when the key or the
+  `refresh` block is omitted). `false`
   retains no refresh token (nothing extra sealed in cookie mode) and builds no refresh coordinator:
   the session keeps its login's (or a widening's) access token until it ends, without refresh or
   expiry re-check, and a missing scope goes straight to widening or `403`.

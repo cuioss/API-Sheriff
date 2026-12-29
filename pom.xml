@@ -141,7 +141,7 @@
             </dependency>
             <!-- jackson-annotations is shared by BOTH Jackson lines: Quarkus's Jackson 2 and the
                  Jackson 3 (tools.jackson) that json-schema-validator brings. Jackson 3.2.x is built
-                 against annotations 2.22 (it references JsonApplyView), while quarkus-bom 3.40.x manages
+                 against annotations 2.22 (it references JsonApplyView), while quarkus-bom 4.0.2.1 manages
                  annotations at 2.21 - a mismatch the JVM never trips over but the native image does,
                  since it resolves every reference at build time. Annotations stay backward compatible,
                  so the newer of the two lines serves Quarkus's databind as well. This explicit entry

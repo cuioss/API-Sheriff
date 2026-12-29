@@ -8,7 +8,7 @@
      role="img" aria-labelledby="title desc"
      font-family="ui-sans-serif, -apple-system, system-ui, 'Segoe UI', sans-serif">
   <title id="title">API Sheriff compose sample topology — the deployment/compose-sample stack, not the integration-test stack and not a Kubernetes recommendation</title>
-  <desc id="desc">The topology of the production-shaped Docker Compose sample under deployment/compose-sample. One Docker host contains one bridge network, compose-sample_api-sheriff, holding exactly three containers. api-sheriff is the first-party gateway, running the published image by tag; it terminates TLS on 8443, serves its management interface on 9000, and mounts its configuration and certificate material read-only. keycloak is the external identity provider that issues the tokens the gateway validates; its admin console is published on host port 1443. demo-api is an external stand-in upstream serving a canned JSON document on 8080 and publishes no host port at all. A trust boundary separates the gateway from the two services reachable only inside the network: the gateway is the only container an operator on the host can reach for traffic. Two edges cross that boundary and carry crossing glyphs — the gateway's JWKS fetch to Keycloak over HTTPS 8443, and the proxied upstream request to demo-api over HTTP 8080.</desc>
+  <desc id="desc">The topology of the production-shaped Docker Compose sample under deployment/compose-sample. One Docker host contains one bridge network, compose-sample_api-sheriff, holding exactly three containers. api-sheriff is the first-party gateway, running the published image by tag; it terminates TLS on 8443, serves its management interface on 9000, and mounts its configuration and certificate material read-only. keycloak is the external identity provider that issues the tokens the gateway validates; it is published on the loopback interface at host port 1443, as is the gateway's management port 9000. demo-api is an external stand-in upstream serving a canned JSON document on 8080 and publishes no host port at all. A trust boundary separates the gateway from the two other services: the gateway is the only container an operator on the host can reach for upstream traffic. Three edges cross that boundary and carry crossing glyphs — the gateway's JWKS fetch and BFF back channel to Keycloak over HTTPS 8443, Keycloak's fetch of the gateway's client JWKS at /bff/jwks over HTTPS 8443, and the proxied upstream request to demo-api over HTTP 8080.</desc>
 
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5"
@@ -38,7 +38,7 @@
        ============================================================ -->
   <rect class="stroke" x="24" y="64" width="952" height="480" rx="8"/>
   <text x="36" y="88"  class="encl">docker host</text>
-  <text x="36" y="104" class="encl-sub">published to the host: gateway 8443 and 9000, Keycloak admin 1443 — demo-api publishes nothing</text>
+  <text x="36" y="104" class="encl-sub">published: gateway 8443; on loopback only: management 9000 and Keycloak 1443 — demo-api publishes nothing</text>
 
   <!-- ============================================================
        depth 2 — the one bridge network
@@ -50,7 +50,7 @@
        trust boundary
        ============================================================ -->
   <line class="trust" x1="470" y1="160" x2="470" y2="500"/>
-  <text x="482" y="152" class="trust-lbl">trust boundary — only the gateway is reachable from the host</text>
+  <text x="482" y="152" class="trust-lbl">trust boundary — upstream traffic enters through the gateway only</text>
 
   <!-- ============================================================
        ingress from the host into the gateway
@@ -84,7 +84,7 @@
   <text x="508" y="216" class="encl">keycloak</text>
   <text x="508" y="232" class="encl-sub">identity provider — token issuer</text>
   <text x="508" y="260" class="item">https :8443</text>
-  <text x="508" y="280" class="item">published 1443:8443</text>
+  <text x="508" y="280" class="item">published 127.0.0.1:1443</text>
 
   <!-- ============================================================
        depth 3 — external stand-in upstream
@@ -98,7 +98,12 @@
        edges — protocol + port labels in monospace, upright
        ============================================================ -->
 
-  <!-- JWKS fetch: crosses the trust boundary -->
+  <!-- client JWKS fetch, Keycloak to the gateway: crosses the trust boundary -->
+  <line class="arrow" x1="496" y1="216" x2="344" y2="216" marker-end="url(#arrow)"/>
+  <text x="408" y="208" class="edge-lbl">/bff/jwks :8443</text>
+  <circle class="trust-cross" cx="470" cy="216" r="3.5"/>
+
+  <!-- JWKS fetch and BFF back channel: crosses the trust boundary -->
   <line class="arrow" x1="344" y1="252" x2="496" y2="252" marker-end="url(#arrow)"/>
   <text x="420" y="244" class="edge-lbl">HTTPS :8443</text>
   <circle class="trust-cross" cx="470" cy="252" r="3.5"/>
@@ -112,5 +117,5 @@
   <!-- ============================================================
        footer caption
        ============================================================ -->
-  <text x="500" y="580" class="caption">The compose sample: three containers on one bridge network, reached only through the gateway.</text>
+  <text x="500" y="580" class="caption">The compose sample: three containers on one bridge network; demo-api is reached only through the gateway.</text>
 </svg>

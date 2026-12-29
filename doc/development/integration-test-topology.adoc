@@ -309,7 +309,7 @@ copy of the first leg while still going red on the verify-off instance, which is
 The route itself lives in the shared `sheriff-config/endpoints/untrusted.yaml` under the existing
 `api` anchor rather than at a top-level `/untrusted`. A new top-level path would need a new anchor,
 and ADR-0007 requires the anchor to be declared in every gateway document that resolves the route --
-which would mean editing all nine, two of which are the matched pair whose entire value rests on
+which would mean editing every one of them, two of which are the matched pair whose entire value rests on
 differing in exactly one scalar. Every other instance resolves the alias and simply never dials it.
 
 [#realm-clients]

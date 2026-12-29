@@ -84,7 +84,7 @@ An admission counter must count the resource it claims to count, for the whole t
 === Risks
 
 * A change that releases the general permit at upgrade time restores the under-counting with no signal beyond the admission-exhaustion regression coverage. That regression runs against the deployed container with a deliberately low cap, so it exercises the real accounting.
-* A relay that leaks its close signal leaks two permits. The latches bound double release, not non-release. Non-release stays bounded only by the transport's own idle reaping.
+* A relay that leaks its close signal leaks two permits. The latches bound double release, not non-release. Non-release stays bounded only by the relay's own idle timer: `WebSocketRelayStage` closes a relay no frame has crossed for the route's `idle_timeout_seconds`, 300 seconds when the route declares none, and that close releases both permits.
 
 == Links
 

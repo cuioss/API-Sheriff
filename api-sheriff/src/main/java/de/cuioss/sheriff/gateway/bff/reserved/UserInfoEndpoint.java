@@ -32,12 +32,12 @@ import de.cuioss.tools.logging.CuiLogger;
 import org.jspecify.annotations.Nullable;
 
 /**
- * The session/user-info reserved endpoint ({@code oidc.user_info.path}) — a sixth-minus-one
- * reserved gateway path (D11). It is registered exactly like the other reserved endpoints (exact
+ * The session/user-info reserved endpoint ({@code oidc.user_info.path}) — one of the gateway's
+ * reserved paths (D11). It is registered exactly like the other reserved endpoints (exact
  * match, on the OIDC host, resolved by the {@link ReservedPathRegistry} <em>before</em> the proxy
  * route table), and serves the browser a curated view of the caller's own identity and session
- * metadata. It is built <strong>above the session-resolution seam</strong> so a server-mode BFF
- * inherits it without additional wiring.
+ * metadata. It is built <strong>above the session-resolution seam</strong>, so both session modes
+ * serve it without additional wiring.
  * <p>
  * <strong>What it discloses.</strong> The default response is a curated identity subset — the
  * operator's {@linkplain ClaimAllowlistFilter#defaultView() default view} (typically {@code sub},
@@ -45,7 +45,7 @@ import org.jspecify.annotations.Nullable;
  * {@code auth_time}, and the authentication-context {@code acr}). A {@code claims} parameter selects
  * specific claims or, with {@link #FULL_VIEW}, the full allowlisted view. The claim source is the
  * <strong>validated ID-token claims</strong> (resolved through the {@link ClaimSource} seam) and the
- * server-held session metadata <strong>only</strong> — raw access / refresh / ID tokens never appear
+ * resolved session's metadata <strong>only</strong> — raw access / refresh / ID tokens never appear
  * in any view.
  * <p>
  * <strong>Claim contract — native JSON types.</strong> Every disclosed claim keeps the JSON type it
@@ -203,7 +203,7 @@ public final class UserInfoEndpoint {
     }
 
     /**
-     * Projects the server-held session metadata — never raw token material — into the disclosed view.
+     * Projects the resolved session's metadata — never raw token material — into the disclosed view.
      * The {@code sub} identity anchor and any identity claims are disclosed through the allowlisted
      * {@code claims} member; this member carries only the gateway's own session bookkeeping the
      * session owner is entitled to see.
@@ -269,7 +269,7 @@ public final class UserInfoEndpoint {
      * response body, and the fixed response headers ({@code Cache-Control: no-store} on every outcome,
      * plus the content type — {@code application/json} for a disclosed view, {@code
      * application/problem+json} for a {@code 401} / {@code 403} error). No token material ever appears
-     * in the body — only allowlisted claims and server-held session metadata.
+     * in the body — only allowlisted claims and the resolved session's metadata.
      *
      * @param status  the HTTP status the edge returns
      * @param body    the JSON response body (the identity view, or the RFC 9457 problem detail)

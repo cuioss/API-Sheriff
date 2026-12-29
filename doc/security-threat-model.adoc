@@ -29,13 +29,18 @@ control exists to answer and the *assertion* that proves it still does. Every ca
 entry's assertion is meant to become a test (unit, integration, or benchmark) so a
 regression re-opens a known-historical hole loudly. Status values:
 
-* *COVERED* -- an ADR, a library, or delivered code owns the control; the assertion has (or
-  will have) a test.
-* *PARTIAL* -- the control exists but the assertion is not fully pinned, or only one half of
-  an equivalence class is closed.
-* *GAP* -- nothing yet owns this control; the "Gaps to close" section collects these as
-  recommended hardening work (the original goal: learn from others' failures *before*
-  shipping the feature).
+* *COVERED* -- an ADR, a library, or delivered code owns the control, and the entry names the
+  test that proves its assertion. Where the control is a library's, the proof of the attack itself
+  is that library's own test suite, in another repository; the entry says so and names what this
+  repository asserts about the wiring. A clause no test proves is stated as such in the entry.
+
+* *PARTIAL* -- the control exists but the assertion is not fully pinned by a test, or only one half
+  of an equivalence class is closed.
+
+* *GAP* -- nothing yet owns this control. No entry carries this status at present; a newly triaged
+  failure class starts here, and the "Gaps to close" section lists it as hardening work (the
+  original goal: learn from others' failures *before* shipping the feature).
+
 * *ELIMINATED* -- the failure class does not apply because a design decision removed the
   surface entirely (recorded so an audit can confirm the surface stays removed).
 ====
@@ -118,7 +123,9 @@ the pinned version.
 *back-channel logout-token receiver and its `events`/`sub`/`sid`-required + `nonce`-forbidden
 checks* (no library support at all -- signature reuse only); *persistence* of the
 `FlowContext` (session-bound, single-use discard, return-URL -- the engine gives the DTO
-shape, not the store); the *concrete `TokenStore`* (server session vs encrypted cookie);
+shape, not the store); the *session persistence* (the gateway's own `SessionBinding` --
+`ServerSessionBinding` over a `SessionStore`, or `CookieSessionBinding` sealing the session into a
+cookie; the engine's `TokenStore` interface is not used);
 *scope enforcement* (the lib exposes `providesScopes()`/`getScopes()` but enforces nothing);
 and calling `CallbackParameters.parse(rawQuery)` on the *raw* query (the `of(Map)` path cannot
 re-detect duplicates); the *disposition* of a classified refresh failure and the per-session
@@ -315,8 +322,8 @@ endpoint `headers_allow: [Authorization]` on a `token_relay: false` route each f
 
 == STRIDE per boundary
 
-The threat categories that actually bite each boundary (empty cells omitted for brevity;
-"->" points at the catalogue entry that carries the control).
+The threat categories that actually bite each boundary (a category that does not bite a boundary
+is left out; "->" points at the catalogue entry that carries the control).
 
 [cols="1,4"]
 |===
@@ -335,7 +342,8 @@ The threat categories that actually bite each boundary (empty cells omitted for 
   a token naming an arbitrary key id driving a JWKS request to the identity provider ->
   <<gw-07-jwks-refresh,GW-07>>.
   *Info disclosure* via error paths -> <<gw-12>>; which addresses name routes, through the status,
-  headers or timing of a rejection -> <<gw-16>>.
+  headers or timing of a rejection -> <<gw-16>>. *Elevation* through an empty or fragmented SNI that
+  reaches a permissive TLS default, or past a client-certificate requirement -> <<gw-06>>.
 
 | B2 edge->pipeline
 | *Elevation* via path-confusion auth bypass -> <<gw-01>>. *Tampering* via header injection
@@ -350,12 +358,17 @@ The threat categories that actually bite each boundary (empty cells omitted for 
   an upstream weakening a gateway-owned response security header, or an anchor block dropping one
   -> <<gw-14>>; an upstream setting a cookie another upstream or the gateway then receives (cookie
   tossing) -> <<gw-15>>. *Info disclosure* of one upstream's cookies to another, or of the gateway's
-  session cookie to any upstream -> <<gw-15>>.
+  session cookie to any upstream -> <<gw-15>>; of an authenticated answer stored by a shared cache
+  -> <<gw-17>>. *Elevation* through an upstream challenge that makes the gateway replay a request or
+  start a step-up -> <<bff-22>>. *DoS* by an upstream that answers slowly or not at all ->
+  <<gw-07-slow-upstream,GW-07>>.
 
 | B4 gateway<->IdP
 | *Spoofing* tokens (alg confusion, `alg:none`, key confusion) -> <<bff-06>>. *Spoofing* the IdP
   itself on the JWKS or BFF back-channel (hostname or trust posture) -> <<gw-06>>. *Elevation*
-  via JWKS `jku`/`x5u` SSRF -> <<bff-07>>. *Tampering* IdP mix-up -> <<bff-05>>. *Info
+  via JWKS `jku`/`x5u` SSRF -> <<bff-07>>. *Spoofing* by IdP mix-up -> <<bff-05>>; with a stolen
+  or replayed refresh token -> <<bff-08>>. *Elevation* through an authorization code delivered to
+  another redirect URI -> <<bff-01>>. *Info
   disclosure* of secrets in error paths -> <<gw-12>>. *Spoofing* the gateway's own client identity
   (a stolen client key or secret, a substituted client key set) -> <<bff-18>>, <<bff-19>>.
   *Elevation* through a token the identity provider did not bind to the proof key -> <<bff-14>>.
@@ -369,14 +382,20 @@ The threat categories that actually bite each boundary (empty cells omitted for 
   cookie -> <<bff-10>>, <<bff-12>>. *Spoofing* with a guessed or planted session identifier, or with
   the cookie of a session that has ended -> <<bff-21>>. *Elevation* via `state`/code injection on the
   callback
-  -> <<bff-02>>, <<bff-03>>, <<bff-13>>. *Repudiation*/replay via missing `nonce` ->
-  <<bff-04>>; logout flaws -> <<bff-09>>.
+  -> <<bff-02>>, <<bff-03>>, <<bff-13>>. *Spoofing* by replaying an ID token whose `nonce` is not
+  checked -> <<bff-04>>; logout flaws -> <<bff-09>>. *Spoofing* by a cross-site WebSocket upgrade
+  that rides the session cookie -> <<gw-09>>. On the pages the gateway renders: *Tampering* by
+  script injection -> <<html-01>>; *Info disclosure* through a cached session page or an error page
+  -> <<html-03>>, <<html-05>>; *Spoofing* through a catalog link to another origin -> <<html-04>>.
 
 | B6 operator->config
 | *Tampering*/*Elevation* via env-substitution bypassing validation -> <<gw-11>>; secrets in
   logs -> <<gw-12>>. *DoS* via config-expansion -> <<gw-07>>. *Elevation* by relaxing an anchor's
-  policy from a nearer scope -> <<_residual_policy_block_replacement>>. Fail-closed boot is the
-  overarching control.
+  policy from a nearer scope -> <<_residual_policy_block_replacement>>; through an operator
+  template that reaches the engine -> <<html-02>>. *Tampering* with what is built and deployed --
+  a dependency, a build image, the base image -> <<gw-18>>. *Spoofing* / *DoS* through key or
+  certificate material that changes, or has expired, under a running gateway -> <<gw-19>>.
+  Fail-closed boot is the overarching control.
 
 | B7 network->management
 | *Info disclosure* / *Elevation* via an exposed control surface -> <<gw-10>>.
@@ -515,11 +534,20 @@ accepted query reaches the upstream byte for byte -- `;` aside -- and every refu
 not at all; `ForwardPolicyStageTest` denies and admits a percent-encoded spelling of a listed name, withholds a
 full-width-digit escape under both lists, and keeps interleaved repeated names in inbound order.
 
-*Status:* PARTIAL. Pipeline stage 1 validates the raw path and stages 2-3 act on the
-normalized path, and anchor prefixes are normalized before the disjointness check -- but the
-*invariant* is not stated explicitly anywhere, nor is the divergence tested. The assertion
-below is the outstanding hardening item (see Gaps). The query half above is delivered and tested and
-does not hold this entry at PARTIAL.
+*Status:* PARTIAL. The invariant is stated and owned: the pre-route floor records the single
+canonical path (link:architecture/README.adoc[Architecture]), `CanonicalPathGuard` refuses an
+encoded separator behind it, and route selection, authentication and the forward path read that
+recorded value. Three tests pin it. `CanonicalPathGuardTest` refuses `%2f`, `%2F`, `%5c` and `%5C`
+and leaves a path parameter to the path pipeline. `IdpFrontingCanonicalPathTest` pushes a corpus of
+dot-segment, encoded-separator, encoded-dot, doubled-slash, matrix-parameter, backslash,
+case-variant and double-encoded spellings through the production boot pipeline, the floor, the guard
+and route selection of the compose sample's `/auth`-fronted set, asserts that none is selected onto
+a route of the allowlisted endpoint, and goes red when the floor and the guard are bypassed.
+`GatewayEdgePathParameterTest` covers the path parameter over a live edge. What keeps the entry at
+PARTIAL is the breadth of the assertion below: the corpus runs against one shipped configuration
+under its one profile and stops at route selection, so no test drives the encoded-traversal and
+encoded-slash corpus over a live edge under every profile and counts the upstream requests (see
+Gaps). The query half above is delivered and tested and does not hold this entry at PARTIAL.
 
 *Assertion.* For every encoded-traversal / encoded-slash / mixed-encoding / trailing-slash
 variant of a protected path, under every profile, and for every matrix-param variant under a
@@ -998,8 +1026,9 @@ CISA Known-Exploited). The Capital-One-class metadata SSRF pattern.
 
 *Control.* The upstream is a *fixed, boot-resolved topology alias* -- never influenced by
 request content (link:adr/0004-topology-indirection.adoc[ADR-0004]). Resolved alias URLs are
-restricted to `http`/`https` at boot. Redirect following is disabled
-(`followRedirects(NEVER)` -- an SSRF-limiting default in the interim proxy, to be preserved).
+restricted to `http`/`https` at boot. No redirect is followed: the data-plane clients are never
+asked to follow one, so an upstream `3xx` is relayed to the client as the answer it is, and the
+asset-origin fetch is built with `followRedirects(NEVER)`.
 On the *control plane* (B4 -- OIDC discovery/JWKS/token), `token-sheriff-validation`'s
 `EgressPolicy` already blocks loopback/link-local/site-local/cloud-metadata targets on the
 initial fetch and every refresh (DNS-rebinding-safe), and it is widened only host by host, through
@@ -1040,10 +1069,15 @@ upstream can therefore neither redirect the fetch to an internal address nor be 
 client; its response metadata is additionally overridden by the gateway-owned asset envelope
 (fixed content type, stripped `Set-Cookie`, forced `no-store` for authenticated access).
 
-*Status:* COVERED (design). No request-controlled upstream exists; the scheme allowlist is
-enforced by the configuration validator; redirect-follow-off is a documented default; the
-upstream asset source reuses the same fixed-topology + scheme-allowlist + no-redirect controls
-(ADR-0014).
+*Status:* COVERED. No request-controlled upstream exists; that is a property of the design -- the
+route table holds the resolved upstream and no stage writes it -- and no test proves the absence.
+The parts that can fail are tested: `TopologyResolverTest` refuses a topology alias with a
+non-`http(s)` scheme; `RoutingAndResponseHeadersIT` receives an upstream redirect at the client,
+against the native image, with its `Location` rewritten or untouched and never followed;
+`UpstreamAssetSourceTest` asserts that the asset source returns an upstream `302` as it is, refuses
+a non-allowlisted scheme without a fetch, and bounds the response size and the timeout. The JWKS
+allowance is pinned by the tests the assertion names. The address checks of `EgressPolicy` itself
+are proven by token-sheriff's own suite, in its repository.
 
 *Assertion.* No request input (path, header, body) can change the resolved upstream host; a
 topology alias with a non-http(s) scheme fails boot; the data-plane client does not follow
@@ -1116,9 +1150,18 @@ calling that target's posture method, so a seventh leg of a mapped client family
 the way the sixth once sat unenumerated. The construction targets are a fixed map in the test, so a
 client built through an API the map does not name passes unchecked, and the change that introduces a
 new client family extends the map. The
-*fail-closed-on-empty-SNI* rule and *full-ClientHello reassembly before routing* remain unpinned (see
-Gaps), which is why this entry stays PARTIAL -- the verdict is unchanged and only its reason has
-narrowed, from three outstanding items to two.
+*fail-closed-on-empty-SNI* rule and *full-ClientHello reassembly before routing* are pinned at unit
+level: `ClientHelloSniParserTest` gives the same verdict for a ClientHello offered whole, byte by
+byte, record by record and split across one-byte records, asks for more data until the whole
+ClientHello has arrived, and fails closed -- an empty server name -- on an empty `host_name`, a
+non-ClientHello first record, a length that overruns its buffer and a ClientHello past the size
+bound; `SniFrontListenerTest` routes an SNI-less ClientHello and a non-matching SNI to the
+terminated listener and never to a passthrough backend. The *mTLS-require* boolean is
+behaviour-tested against the native image: `MtlsHandshakeIT` completes the handshake with a client
+certificate the `client_ca` trusts and sees it aborted for a client that presents none or one
+signed by a foreign CA. What keeps this entry at PARTIAL is the last clause of the assertion: the
+gateway applies no IDNA conversion to an SNI or to a `match.host`, and no test presents a punycode
+name (see Gaps).
 
 *The six TLS-terminating egress legs, re-derived from source.* Every claim in this entry is scoped
 by this enumeration, which is taken from the client-construction sites rather than copied from an
@@ -1160,8 +1203,13 @@ loopback health probe.
 
 *Assertion.* A fragmented/empty-SNI ClientHello does not reach a passthrough or a
 no-client-cert default -- it is terminated under the strict policy or rejected; enabling mTLS
-causes a real no-cert handshake to fail (behaviour test); a punycode host that normalizes to
-a passthrough SNI is caught by the same collision rule. On the egress leg, a terminated dial to an
+causes a real no-cert handshake to fail (behaviour test). An SNI is compared with the
+`passthrough_sni` hosts after lower-casing and the removal of one trailing dot, and with nothing
+else done to it: a punycode (`xn--`) name is an ASCII name like any other and matches only an entry
+spelled the same way, so no conversion exists that could fold two names into one. That last
+clause rests on the code (`SniFrontListener.normalizeSni`, and the case-insensitive comparison of
+the `match.host` collision rule in `EdgeRules`) and is not pinned by a test.
+On the egress leg, a terminated dial to an
 upstream whose certificate does not name the dialled host *fails the handshake by default*, and
 succeeds only on an instance that declares `egress_tls.upstream_verify_hostname: false` -- both
 directions asserted by a real dial rather than by reading the flag back. A third dial pins the
@@ -1364,8 +1412,9 @@ not the other leaves half the outbound surface on the platform bundle and half o
 *Control.* Report the effective store at boot rather than requiring it to be derived, and document
 the one supported route with the replacement hazard stated before the recipe.
 
-*Status:* DELIVERED as a reporting-and-documentation control, and it is worth being exact about what
-that does and does not buy. `ApiSheriff-17` names, per tier, the trust source actually in force --
+*Status of this control:* COVERED as a reporting-and-documentation control
+(`DefaultTrustSourceAuditTest`), and it is worth being exact about what that does and does not
+buy. `ApiSheriff-17` names, per tier, the trust source actually in force --
 the legs holding a raw JDK `TrustManager` and the legs resolving through the Quarkus TLS registry --
 and `ApiSheriff-122` fires alongside it whenever an operator-supplied store is in effect on either
 tier, stating the replacement hazard and naming which half was left behind when the two tiers
@@ -1513,6 +1562,41 @@ are the only bounds on it. A WebSocket dial whose client left is not cancelled: 
 connection until the upstream answers or the 10 s handshake bound ends it, outside both permit pools.
 The `Sec-WebSocket-Protocol` offer of the client reaches the upstream whatever the route's forward
 policy says of that header.
+
+[#gw-07-slow-upstream]
+*Threat -- a slow upstream (the outbound direction).* The slowloris pattern also works from behind:
+an upstream that accepts and then answers slowly, or not at all, holds an admission permit and an
+upstream connection for every request routed to it. An upstream is operator-configured, so this
+takes a compromised or failing upstream rather than an anonymous caller, but one such upstream can
+then hold the admission every route shares. The fixed bounds, none of them a configuration key:
+
+* *Before the response head.* The dial is bounded at 5 s and the TLS handshake at 4 s; a wait for an
+  upstream connection ends after 10 s as the upstream's `UPSTREAM_TIMEOUT`; the upstream guard ends
+  an attempt whose response head has not arrived after 30 s as `504`. Each of these counts as the
+  upstream's failure, so the route's circuit breaker opens at its threshold and the next dispatch is
+  refused unsent (<<gw-07-request-body,GW-07>>). A WebSocket upstream that never answers the
+  handshake is bounded at 10 s (<<gw-07-relay,GW-07>>).
+
+* *After the response head, on a gRPC route.* A call silent in both directions for five minutes is
+  ended (`ResponseStage.GrpcStreamIdleBound`).
+
+* *After the response head, on an HTTP route: not bounded by a gateway timer.* The guarded call has
+  returned when the head arrives. The gateway arms no deadline for the body of a relayed response
+  and sets no idle timeout on its upstream clients, so an upstream that sends its head and then
+  trickles its body keeps the exchange, its upstream connection and its admission permit for as long
+  as bytes keep flowing. The inbound idle timeout of the client's connection is the remaining bound,
+  and every relayed byte restarts it. The breaker does not see such a response: it has recorded the
+  attempt when the head arrived.
+
+*Status of this control:* PARTIAL. `UpstreamPoolSaturationTest` drives an upstream that accepts and
+never answers: the queued waits expire at the bound as the upstream's timeouts, the breaker opens
+and the next dispatch is refused unsent. `GrpcDispatchStageTest`
+(`upstreamHoldingAHalfClosedRequestIsTheGuardTimeoutAndOpensTheBreaker`) drives the guard's timeout
+on an upstream that holds a complete request. `WebSocketRelayContractTest`
+(`silentUpstreamIsATimeout`) drives the silent handshake. No test drives an HTTP upstream that
+stalls or trickles the body of a response after its head, and no control bounds it; an operator
+whose upstreams are not all trusted to answer bounds response time in front of or behind the
+gateway.
 
 [#gw-07-jwks-refresh]
 *A token naming an unknown key id drives at most one JWKS refresh per issuer per window.* The key id
@@ -2443,16 +2527,16 @@ A request that declares a body above the bound and breaks an earlier rule keeps 
 `426` or `400`, and on HTTP/1.x its connection is retired the same way, since that body is never read
 either: the answer carries `Connection: close`, a `426` `Connection: Upgrade, close`. On HTTP/2 a
 refusal ends only its own stream. A request URI that does not parse as a `java.net.URI` is refused
-`400`. With the `413` and that `400` the gate mirrors the full refusal set of the
-vertx-core 4.5.34 HTTP/1.1 upgrade path (`Http1xServerRequest.webSocket()`,
-`Http1xServerConnection.createHandshaker`) before any dial: Vert.x answers a handshake body above
+`400`. With the `413` and that `400` the gate mirrors the full refusal set of the HTTP/1.1 upgrade
+path of vertx-core (`Http1ServerRequest.webSocketHandshake`,
+`Http1ServerConnection.createHandshaker`) before any dial. Vert.x answers a handshake body above
 8192 bytes `413` and closes the connection, an unparseable request URI `400`, a method other than
 `GET` `405` and an unsupported version `426` -- all of which the gate now answers first -- and it
 refuses no `Host`, which it only concatenates into the WebSocket location. Its `400` to a first
 `Connection` line without the letters `upgrade` -- it reads no later `Connection` line -- is covered
 by the gate's stricter `426` for a first `Connection` line without the `upgrade` token, and the `400`
 it answers when the handshake it completes through Netty's `WebSocketServerHandshaker13` finds no
-`Upgrade` value equal to `websocket` (`ServerWebSocketImpl.doHandshake`) by the gate's `426` for the
+`Upgrade` value equal to `websocket` (`ServerWebSocketHandshaker.acceptHandshake`) by the gate's `426` for the
 same. The refusal returns the general admission permit and is written through
 `ResponseEnds.reject` with no problem document. Being decided after route selection and
 authentication, it carries what every response after route selection carries: the route's
@@ -2585,19 +2669,26 @@ this class with a second client-supplied file-path surface: the request-path rem
 `URLPathValidationPipeline` canonicalizes the untrusted remainder (rejecting encoded traversal,
 encoded slash, mixed/double encoding, `%00`, overlong UTF-8, backslash, and `..;/`), then the
 gateway confines the normalized path under the configured root/prefix and rejects any escape.
-Honouring the Gravitee lesson, a generator-driven traversal/encoding regression corpus
+Honouring the Gravitee lesson, an enumerated traversal/encoding regression corpus
 (`PathConfinementTest`) asserts the whole *class* is closed for the shared confinement, not one
 spelling.
 
 *Status:* COVERED. Part of the failure class is eliminated outright -- no SQL, no SAML, no
-management endpoints -- and the surfaces that do exist are owned by code: config-path handling
-and the secrets-on-raw-value rule are enforced by the configuration validator; the
-asset-serving file-path surface (ADR-0014) is confined by the shared `PathConfinement` and
-proven by the traversal/encoding corpus. The entry is COVERED rather than ELIMINATED because
-those surviving surfaces carry the live assertion below.
+management endpoints -- and the surfaces that do exist are owned by code. The loader builds no
+filesystem path from a configuration value: it reads `gateway.yaml` and the `endpoints/*.yaml`
+files of the configuration directory and nothing else, which is a property of its construction that
+no test asserts. The secrets-on-raw-value rule is the loader's, pinned by `ConfigLoaderTest`
+(`rejectsLiteralSecretValue`, `rejectsDefaultedSecretValue`,
+`bindingOrSchemaErrorNeverEchoesResolvedSecret`). The asset-serving file-path surface (ADR-0014) is
+confined by the shared `PathConfinement` and proven by the traversal/encoding corpus of
+`PathConfinementTest`, an enumerated set of vectors per attack class that runs whole on every
+build; the path pipeline underneath it is `cui-http`'s and is proven by that library's own suite,
+in its repository. The entry is COVERED rather than ELIMINATED because those
+surviving surfaces carry the live assertion below.
 
-*Assertion.* No SQL or SAML code path exists; config file resolution cannot escape the config
-directory via `..`/encoding; a full traversal corpus is rejected; asset file resolution -- for
+*Assertion.* No SQL or SAML code path exists; no configuration value names a file the loader then
+reads, so configuration loading has no path to escape; a full traversal corpus is rejected; asset
+file resolution -- for
 both the local-directory and upstream sources -- cannot escape the configured root/prefix via
 `..`/encoding, proven by the same full corpus (`PathConfinementTest`); the secrets rule is
 evaluated on the raw scalar (a literal secret is rejected even if it would substitute to a
@@ -2632,7 +2723,13 @@ a route opts out per route with `keep_identity_headers: true`
 (link:configuration/routing-and-forwarding.adoc#_identity_set[the identity set],
 link:adr/0037-The_gateway-owned_header_sets_are_enumerated_per_direction_and_bounded_by_knowledge.adoc[ADR-0037]).
 A gateway-originated answer carries no `Server`, no `X-Powered-By` and no version string, and every
-`application/problem+json` error shares one shape (`type`, `title`, `status`). The body's `type`
+`application/problem+json` error starts with the standard members `type`, `title` and `status`.
+Two answers add extension members behind them: the scope `403` of a session route (`missing_scopes`,
+`step_up_url`) and the `403` of an upstream-signalled step-up (`step_up_url`). An extension member
+never carries token material, a session identifier or raw request text, and no other answer -- the
+unrouted `404` and the opaque `500` included -- carries one
+(link:adr/0081-A_problem_json_extension_member_follows_the_standard_members_and_never_carries_token_material_a_session_identifier_or_raw_request_text.adoc[ADR-0081]).
+The body's `type`
 and `title` name the rejecting stage by design -- though a rejection raised before the trust
 boundary is answered to an untrusted caller as the routing `404` (GW-16) -- but neither
 the body nor its headers name the software or its version. The TLS and HTTP/2 fingerprint of the
@@ -2647,8 +2744,11 @@ trace/internal detail; a bind failure adjacent to a resolved secret never surfac
 secret; problem+json bodies carry the category only, an HTML error page carries no
 request-derived input beyond the unchanged status, and a gRPC trailers-only rejection's
 `grpc-message` carries the category slug only. A gateway error carries no `Server`, no
-`X-Powered-By` and no version string, and every `application/problem+json` error answers in one
-shape -- `type`, `title`, `status` (pinned by `ErrorContractIT`). An upstream's `Server` and `X-Powered-By` are absent from the
+`X-Powered-By` and no version string, and the `application/problem+json` errors without extension
+members answer in one shape -- `type`, `title`, `status` (pinned by `ErrorContractIT` for the
+unrouted `404`, the `404` of a disallowed method and of a missing bearer, and one `5xx`). The
+extension members are refused under a standard member's name and keep their order
+(`GatewayExceptionTest`). An upstream's `Server` and `X-Powered-By` are absent from the
 client response by default and present on a route that sets `keep_identity_headers: true`
 (pinned by `RoutingAndResponseHeadersIT`).
 
@@ -3106,6 +3206,22 @@ admission pool while it waits, and a refused one keeps its general permit only u
 release time, so a request that passes the trust boundary is still admitted once those are written. No thread is held while an answer waits
 (<<gw-07>>).
 
+*Residual risk -- under `block` or `delay`, the `429` of a blocked source discloses which host names
+routes declare.* The uniform answer hides which paths name routes. It does not hide which `Host`
+values a route declares once `enumeration_detection.action` is `block` or `delay`. The detection
+ledger counts and judges a source per key of source and folded host: a `Host` that a route declares
+in `match.host` keeps a key of its own, and every other `Host` folds into one shared key
+(`SourceKeyResolver.foldHost`). The block-style `429`, and the delay, are looked up under exactly
+that key (`SourceGate.answersBlocked`). A source that tripped on undeclared hosts is therefore
+answered `429` for every `Host` no route declares, while its request with a declared `Host` has
+another key and goes on to route selection. The presence of the `429` is the signal: a `Host` value
+that still gets the ordinary answer is one a route declares. Two preconditions hold it: the operator
+set the action to `block` or `delay` -- under the shipped default `observe` no answer changes -- and
+at least one route declares `match.host`. The paths behind a disclosed host stay covered by the
+uniform `404`. No test asserts the differential; `SourceKeysTest` pins the fold it follows from
+(link:adr/0076-One_per-source_detection_substrate_counts_pre-trust_rejections_and_answers_a_tripped_source.adoc[ADR-0076],
+link:user/edge-security.adoc#_enumeration_detection_operator_note[Edge security -- Scanning sources and enumeration detection]).
+
 *Assertion.* For a routed address and an unrouted address on the same gateway, a request with no
 token, a garbage token, a wrong method, an off-allowlist path, a route-scoped filter violation, an
 oversized declared body, or a cross-origin unsafe request on a session route receives the same
@@ -3121,6 +3237,174 @@ with no weight on the recon ledger; after the trust boundary it receives `500`. 
 caller-drivable pre-trust paths the floor measurement probes moves
 `sheriff_uniform_not_found_overruns_total` on the integration stack. With
 `security_defaults.uniform_not_found: false`, every case receives its honest code.
+
+[#gw-17]
+=== GW-17 -- Web cache deception: an authenticated answer stored by a shared cache
+
+A cache in front of the gateway -- a CDN, a caching reverse proxy -- stores an answer that was
+produced for one authenticated caller and serves it to the next. The classic lure is a path the
+cache treats as a static file and the origin treats as a dynamic page: `/account/profile.css`,
+`/account/profile;x.css` or `/account/profile%2Fx.css` is cached by its extension while the origin
+answers with the profile (CWE-525, CWE-524).
+
+*Evidence.* Omer Gil, "Web Cache Deception Attack" (Black Hat USA 2017); PortSwigger, "Gotta cache
+'em all" (2024), which systematizes the delimiter and normalization discrepancies between caches and
+origins. No gateway-product CVE is cited; the entry is recorded from the mechanism.
+
+*Control.* The gateway stores no response itself, so it is never the cache. What it owns is the
+cacheability of the answers it authors, and the path forms it lets through:
+
+* *Answers the gateway authors for an authenticated caller are `no-store`.* An asset served with
+  authenticated access, whatever its origin sent (<<gw-05>>); a redirect answered on a route whose
+  auth requires a credential (<<gw-13>>); every response the gateway sets a cookie on, a relayed one
+  included (<<bff-21>>); a portal page rendered for a session and every error page (<<html-03>>).
+
+* *The delimiter spellings of the lure do not reach an upstream under the default profile.* A path
+  parameter (`;`) is refused under `strict`, `paranoid` and `minimal`, and an encoded separator
+  (`%2f`, `%5c`) under every profile (<<gw-01>>). The upstream receives the canonical path the
+  gateway routed on, so the gateway adds no second reading of the path.
+
+*Status:* PARTIAL. The controls above are covered where they are recorded; this entry adds no test
+of its own. What is not controlled is the common case: *a response relayed from an upstream on an
+authenticated route keeps the upstream's `Cache-Control`* unless the gateway set a cookie on it. The
+gateway adds no `no-store` to it and no `Vary` on the credential, so a shared cache in front of the
+gateway that stores by path or extension can store an authenticated upstream answer whose origin did
+not mark it.
+The plain suffix form of the lure (`/account/profile/x.css`) is an ordinary path: the gateway routes
+and forwards it, and whether it returns the profile is the upstream's routing.
+
+*Deployment requirement.* A cache placed in front of the gateway must honour `Cache-Control`, must
+not cache by file extension, and must key on the credential or not cache authenticated routes at
+all; an upstream must mark its per-user answers `no-store` or `private`.
+
+*Assertion.* An authenticated asset answer, an authenticated redirect, a response on which the
+gateway sets a cookie and a session-bearing portal page each carry `Cache-Control: no-store`
+(`UpstreamAssetSourceTest`, `RoutingAndResponseHeadersIT`, `GatewayEdgeGatewayCookieTest`,
+`PortalEndpointTest`). A relayed response without a gateway cookie keeps the upstream's
+`Cache-Control` (`GatewayEdgeGatewayCookieTest`), which is the residual above stated as a test.
+
+[#gw-18]
+=== GW-18 -- Supply chain: the build inputs, the build image and the base image
+
+The gateway that runs is what the build produced. A dependency, a build plugin, a CI action, the
+image that compiles the native executable or the base image the executable is copied onto can each
+be replaced upstream, and the replacement ships inside a correctly built, correctly signed release.
+This boundary is crossed before any request arrives and is none of B1 to B7.
+
+*Evidence.* xz-utils CVE-2024-3094 (a backdoor in the release tarballs of a compression library,
+reaching `sshd` through a distribution's patch). `tj-actions/changed-files` CVE-2025-30066 (a
+compromised GitHub Action whose version tags were moved to a malicious commit, leaking CI secrets of
+the workflows that referenced the tag). The Codecov bash-uploader compromise of 2021 (a mutable
+script fetched at build time).
+
+*Control.* Every input that is referenced by a mutable name is pinned to content, and the released
+image is signed under one identity:
+
+* *Base image.* `Dockerfile.native` names the distroless base by tag *and* digest.
+* *Builder image.* `quarkus.native.builder-image` names the Mandrel builder that compiles the
+  released executable by tag and digest.
+
+* *CI actions and reusable workflows.* Every `uses:` in `.github/workflows` names a commit SHA, the
+  organization's reusable workflows included.
+
+* *Dependencies.* The parent POM and every dependency version are fixed in the POMs; Dependabot
+  proposes updates for Maven, GitHub Actions and the Docker references it reads -- the builder image
+  is not among them and is moved by the release procedure; a dependency-review workflow and a Trivy
+  scan of the repository and of the base image run on every pull request.
+
+* *The released image.* Each platform image is scanned before it is pushed, and a `HIGH` or
+  `CRITICAL` finding fails the release; an SBOM is produced per platform image; the image index and
+  both platform images are signed with Cosign under the release workflow's identity on `main`
+  (link:user/container-image.adoc#_verify_the_signature_before_deploying[Container image -- Verify
+  the signature before deploying]).
+
+*Status:* PARTIAL. `ShippedApplicationPropertiesTest` refuses a builder-image reference without a
+digest, and `KeycloakImagePinWiringTest` and `StubIdentityProviderWiringTest` hold the test-stack
+images to their pins. The signature, the gating scan and the SBOM are steps of the release workflow
+and are proven by a release run, not by a test of this repository. The remaining legs are not
+pinned by a test or not controlled at all:
+
+* *No test holds the base-image digest or the action SHAs.* Both are pins in files; a change that
+  replaced one with a tag would pass the build.
+
+* *Maven artifacts are pinned by version, not by content.* No checksum of a dependency or a plugin
+  is recorded in the repository, so a build trusts what the repository serves for that version. The
+  Maven wrapper names its distribution by URL without a checksum.
+
+* *The pull-request scan does not gate.* The Trivy steps of the pull-request lane report and never
+  fail the build; the gate is at the release, and it covers the image -- in substance the base
+  image's OS packages -- not the Java dependency tree
+  (link:user/container-image.adoc[Container image -- What the SBOM and the scan guarantee]).
+
+* *A digest pins a moment.* A pinned base image keeps its known vulnerabilities until the pin is
+  moved, which is a release step and not an automatic one.
+
+* *The signature proves origin, not content.* It states that the release workflow on `main` built
+  the image; it says nothing about what the inputs of that build contained.
+
+*Assertion.* The builder image is referenced as `<name>:<tag>@sha256:<digest>`
+(`ShippedApplicationPropertiesTest`). A released image verifies with `cosign verify` under the
+release workflow's identity, and a failed verification means the image must not be deployed.
+
+[#gw-19]
+=== GW-19 -- Key and certificate material that changes or expires under a running gateway (reload)
+
+A gateway that re-reads key material while it serves traffic has a window in which the material is
+whatever the file system holds: a half-written file, a certificate without its key, a trust bundle
+with an anchor added by whoever can write the mount. A gateway that never re-reads keeps serving a
+certificate that has expired or was withdrawn, and keeps trusting a root that was removed, until it
+is restarted. Either way the failure is silent unless something reports it.
+
+*Evidence.* The class is recorded from the mechanism. Hot reload of TLS material is a recurring
+source of proxy defects -- a reload that fails open to an earlier or a default certificate, or that
+swaps the trust store for connections already authorised under the old one -- and an expired
+certificate is among the most common causes of a self-inflicted outage.
+
+*Control.* The gateway has no reload path of its own: every piece of key and trust material is read
+once, at boot, and a defect in it fails the boot.
+
+* *Server certificate and key.* Bound by the deployment through the Quarkus TLS surface (ADR-0025).
+  The shipped configuration declares no reload period for any bucket that carries material; a
+  declared chain that does not load fails the boot.
+
+* *`client_ca`.* Read once when the terminated listener starts (`MtlsServerCustomizer`); mTLS
+  enabled without it fails the boot. Adding or removing a root takes effect at the next restart
+  (link:user/tls-edge.adoc[TLS edge -- Emergency trust-root replacement]).
+
+* *Egress trust profiles.* Resolved at boot through the fail-closed resolver (<<gw-06>>).
+* *The BFF keys.* The client-authentication key, the DPoP proof key and the cookie sealing key are
+  read from their files at boot, or generated at startup (<<bff-18>>, <<bff-12>>).
+
+* *Verification keys are the exception, by design.* An identity provider's JWKS is refreshed at
+  run time under the bounds of <<gw-07-jwks-refresh,GW-07>> and <<bff-07>>.
+
+Because nothing is re-read, there is no window in which the listener runs on half-replaced
+material, and replacing a file on the mount changes nothing until the operator restarts the
+gateway. A restart closes every open connection, so none established under the old material
+survives it.
+
+*Status:* PARTIAL. The boot half is tested: `MtlsServerCustomizerTest` asserts that enabled mTLS
+binds the `client_ca` anchor and fails the boot without one, and `EgressTrustProfileResolverTest`
+the boot refusals of the trust profiles. Three things are not:
+
+* *No test replaces material under a running gateway.* That a changed file is not picked up is a
+  property of the code -- nothing reads it a second time -- and is not asserted.
+
+* *Nothing checks or reports expiry.* The gateway reads no validity period, logs no warning before
+  a certificate expires and exposes no meter for it. An expired server certificate is noticed by its
+  clients, and an expired upstream or client certificate by the handshake that fails.
+
+* *A reload period set by the deployment is outside what this repository tests.* The Quarkus TLS
+  surface lets a deployment declare one for its own bucket. The gateway neither refuses nor reports
+  such a declaration, and no test here covers a listener whose material is reloaded -- neither that
+  a failed reload keeps the previous material nor how it combines with the SNI front listener and
+  the mTLS binding.
+
+*Deployment requirement.* Rotate by replacing the mounted material and restarting, monitor
+certificate expiry outside the gateway, and keep the mounts read-only to the gateway's user.
+
+*Assertion.* A gateway whose declared key or trust material is missing or unloadable does not
+start. Material replaced on the mount is not in effect before a restart and is in effect after it.
 
 == OAuth / OIDC / BFF failure catalogue
 
@@ -3150,10 +3434,17 @@ Register it statically, never templatize/wildcard it, canonicalize-and-reject
 `..`/`..;`/encoded traversal before matching. Engine constructs the authorization request;
 gateway config supplies the exact URI.
 
-*Status:* COVERED. Reserved-path exact-match registration; one fixed `oidc.redirect_uri`.
+*Status:* COVERED for the gateway's half: one fixed `oidc.redirect_uri`, and a callback path that
+matches by exact equality. `ReservedPathRegistryTest` asserts that the callback path resolves on the
+OIDC host exactly and that a prefix, a sibling and an extended path do not; `ReservedPathRulesTest`
+refuses a non-canonical reserved path at boot. Comparing the `redirect_uri` of an authorization
+request with the registered one is the authorization server's check, and matching a
+`post_logout_redirect_uri` is the engine's (`PostLogoutRedirectValidator`, proven by token-sheriff's
+own suite): no test of this repository sends a redirect-URI variant to either.
 
 *Assertion.* Wildcard/subdomain/path-prefix/`..;/` variants of the redirect URI are all
-rejected; only the exact registered URI is accepted.
+rejected; only the exact registered URI is accepted. At the gateway: only the exact callback path
+reaches the callback endpoint.
 
 [#bff-02]
 === BFF-02 -- `state` / CSRF on the callback
@@ -3230,7 +3521,14 @@ flow whose verifier the gateway did not store (the pending-authorization record 
 single-use codes, revoke-on-reuse. Engine performs the exchange; the record provides the
 verifier binding.
 
-*Status:* COVERED (engine + the pending-authorization record's verifier binding).
+*Status:* COVERED (engine + the pending-authorization record's verifier binding). The engine offers
+no `plain` method, and its challenge and exchange are proven by token-sheriff's own suite, in its
+repository. This repository asserts the wiring: `ScopedEngineFlowsTest` asserts that a pushed
+request carries exactly one `code_challenge`, the method `S256`, and the `state` and `nonce` of the
+persisted context; `CallbackEndpointTest` asserts that a callback whose binding cookie resolves no
+live record is refused before any exchange, and that the record is consumed exactly once. That a
+code redeemed twice fails and revokes the issued tokens is the authorization server's behaviour and
+is not tested here.
 
 *Assertion.* A token response with no matching stored verifier is rejected; `plain` PKCE is
 refused; a code redeemed twice fails and revokes issued tokens.
@@ -3249,7 +3547,11 @@ require present-and-equal, then discard (single use). `token-sheriff-validation`
 check; the record supplies the expected value.
 
 *Status:* COVERED (validation lib + the pending-authorization record supplying the expected
-value).
+value). The comparison is the engine's (`IdTokenValidationBridge`) and is proven by token-sheriff's
+own suite, in its repository; no test of this repository presents an ID token with a foreign
+`nonce`. This repository asserts the wiring: the pushed request carries the `nonce` of the persisted
+context exactly once (`ScopedEngineFlowsTest`), and the record that holds it is consumed by its
+first callback (`CallbackEndpointTest`).
 
 *Assertion.* An ID token whose `nonce` is absent or unequal to the stored value is rejected;
 replay of an ID token from another flow fails.
@@ -3273,7 +3575,11 @@ refused like a failed exchange -- `400`, or the refused completion page for a wi
 upstream step-up opened in a window of its own -- and no re-drive is started. If multi-IdP is ever added, per-IdP distinct redirect
 URIs + `iss` verification become mandatory.
 
-*Status:* ELIMINATED (single-IdP) + engine `iss` check on success and error responses.
+*Status:* ELIMINATED (single-IdP) + engine `iss` check on success and error responses. The check
+itself (`IssValidator`) is proven by token-sheriff's own suite. This repository asserts that the
+gateway hands an error response to it: `CallbackEndpointTest` refuses an error response that fails
+the issuer check with `400` and starts no re-drive on one, and `BffRuntimeProducerTest` drives the
+same pair on the assembled runtime, with the configured issuer as the control.
 
 *Assertion.* Only one issuer is configurable; a callback carrying a mismatched `iss` is
 rejected, whether it carries a `code` or an `error`.
@@ -3302,7 +3608,15 @@ audience/issuer and, if desired, a narrower per-issuer `alg` list.
 
 *Status:* COVERED (validation lib, fail-closed, incl. in-library psychic-signature guard;
 patched JVM is belt-and-braces). The wired issuer config sets `expectedAudience` from
-`token_validation.issuers[].audience`.
+`token_validation.issuers[].audience`. The attack tests -- `alg:none`, key confusion, the psychic
+signature, an embedded `jwk` -- are token-sheriff's (`PsychicSignatureAttackTest`,
+`JkuX5uAttackTest` and the rest of its suite), in its repository; none of them runs here. This
+repository asserts that its own configuration reaches the validator and that the validator is the
+one in the request path: `TokenValidatorProducerTest` refuses a token that lacks the declared
+audience and accepts the same token once the declared audience is one it carries, and refuses a
+token whose claims were changed under the old signature; against the native image,
+`EnumerationOracleIT` asserts that a garbage token and a token naming an unknown key id are
+rejected and that no crafted malformed token is answered `500`.
 
 *Assertion.* Tokens with `alg:none`, RS256->HS256 confusion, a `kid` that resolves outside
 the configured JWKS, wrong `aud`/`iss`, or expired -> all rejected; the running JVM is a
@@ -3322,8 +3636,10 @@ are ignored (they appear nowhere in its key resolution; embedded `jwk` is active
 `HttpJwksLoader` fetches only from the configured/discovered endpoint behind an `EgressPolicy`
 that blocks internal/metadata ranges on the initial fetch *and every background refresh*
 (DNS-rebinding-safe, GW-05 tie-in); it caches with a TTL, keeps a bounded rotation grace
-window, and `getKeyInfo(kid)` never triggers an on-demand fetch -- so a flood of unknown
-`kid`s cannot drive a fetch storm. Gateway residual: the egress policy is widened only host by host,
+window, and its `getKeyInfo(kid)` never triggers an on-demand fetch. The gateway's own loader adds
+one refresh on an unknown key id, at most one per issuer per window
+(<<gw-07-jwks-refresh,GW-07>>) -- so a flood of unknown `kid`s cannot drive a fetch storm. Gateway
+residual: the egress policy is widened only host by host,
 through the library's own `allowedEgressHost` seam, fed from the per-issuer
 `token_validation.issuers[].jwks.allowed_egress_hosts` list in `gateway.yaml` (see <<gw-05>>). When
 the list is absent or empty the gateway derives exactly one entry, the host of the issuer's own
@@ -3940,7 +4256,16 @@ top-level `null` claim omitted, parsed under the library's bounds (the token-str
 nesting and array-size bounds), so a token beyond them is refused whole rather than partly
 disclosed. Every claim then passes the operator's `allowed_claims` cap.
 
-*Status:* COVERED.
+*Status:* COVERED. `GatewayCookieContractTest` asserts the attributes of every cookie the gateway
+sets; `OidcSessionRulesTest` the boot refusal of a session cookie name without the `+__Host-+`
+guarantee; `CallbackEndpointTest` (`SuccessfulLogin.shouldMintFreshSessionIdPerLogin`) the fresh
+session id per login; `SealedSessionCookieCodecTest` that no token material appears in the emitted
+`Set-Cookie` header; `RpInitiatedLogoutTest` the `id_token_hint` of the end-session redirect;
+`SessionAuthenticationStageTest` that `token_relay: false` resolves the session and mediates no
+bearer; `ForwardingRulesTest` the boot refusal of `token_relay: false` with `Authorization` in
+`headers_allow`; `BffRuntimeProducerTest` that the user-info claim source reads a validated ID token
+only. That *no* response carries an access or refresh token is a statement over every answer the
+gateway writes, and no single test sweeps them all.
 
 *Assertion.* No response carries an access token or a refresh token to the browser in a readable
 form, and the ID token appears only as `id_token_hint` in the RP-initiated logout redirect; the
@@ -3971,7 +4296,12 @@ with the switch off; the event is metered either way. Lock CORS to the SPA origi
 Origin check (GW-09). A route that forwards the browser's own application cookies to its upstream
 carries a second instance of the same proof, scoped to that route (<<gw-15>>).
 
-*Status:* COVERED (fixed behaviour, no knob).
+*Status:* COVERED (fixed behaviour, no knob). `CsrfDefenceTest` pins the decision for a trusted, an
+untrusted and an absent `Origin` and for the `Sec-Fetch-Site` values;
+`GatewayEdgeUniformNotFoundTest` asserts over a live edge that the session CSRF refusal is the unrouted `404`, and
+`EnumerationOracleIT` probes the same refusal against the native image; `HeaderRulesTest` refuses a
+wildcard CORS origin combined with `allow_credentials`, and `SecurityHeadersStageTest` asserts that
+CORS headers are emitted for an allow-listed origin only.
 
 *Assertion.* An unsafe-method request with a foreign `Origin` -> the uniform `404` with
 `CSRF_REJECTED` metered, and `403` with `security_defaults.uniform_not_found: false`;
@@ -4002,7 +4332,12 @@ deployment: replicas of one deployment share the key and must read each other's 
 deployments that are to stay apart take two keys. A provided key file that holds a placeholder
 -- a repeated byte or block of up to 16 bytes, or a counting sequence -- is refused at boot.
 
-*Status:* COVERED.
+*Status:* COVERED. `SealedSessionCookieCodecTest` asserts that two seals of one payload differ, that
+a flipped ciphertext, nonce or tag byte, an unknown key id, a withdrawn key, another cookie name,
+another issuer and another client id each read as no session, that an oversized payload is refused
+at seal and never truncated, and that no key material reaches the exception message;
+`CookieKeyMaterialTest` refuses a placeholder key. The uniqueness of the nonce over the life of a
+key rests on the CSPRNG and is not something a test can prove.
 
 *Assertion.* Each seal uses a unique random nonce; a flipped byte in ciphertext/nonce/tag ->
 unauthenticated (never `500`); a cookie stamped with a key id the gateway does not hold, and
@@ -4030,7 +4365,12 @@ because the map already collapsed them. Single-use codes/revoke-on-reuse are the
 
 *Status:* COVERED (engine), with a mandatory usage rule: the callback endpoint calls
 `CallbackParameters.parse(rawQuery)`, never `of(Map)`. `CallbackEndpointTest` asserts that a
-callback repeating a parameter is rejected.
+callback repeating `code`, and one repeating `state`, are each rejected `400` without consuming the
+pending record, that the same callback completes once each parameter is named once, and that an
+unknown identity-provider error code is logged as `other` and never as the supplied value. The
+rejection of a repeated `iss` and the sanitising of `error_description` are the engine's
+(`CallbackParameters`, `InboundErrorNormalizer`), proven by token-sheriff's own suite and not
+repeated here.
 
 *Assertion.* A callback with duplicate `code`/`state` reaches `parse(rawQuery)` and is
 rejected; `state`/`iss` are verified before `code`; `error_description` is never reflected.
@@ -4136,8 +4476,14 @@ native image, the token forwarded upstream carries the `jkt` of the
 gateway's proof key and arrives as `Authorization: Bearer` with no proof beside it, for an EC and
 for an RSA proof key, and a token rotated by a refresh carries the same `jkt`
 (`BffFapiControlsIT`); in client-secret mode the token of the code exchange and the token of the
-refresh grant both carry that `jkt` (`BffClientSecretModeIT`). A *refused* response is not observed on the
-stack -- Keycloak binds every access token of these clients -- so the refusal is proven at unit level only.
+refresh grant both carry that `jkt` (`BffClientSecretModeIT`). Keycloak binds every access token of
+these clients, so a *refused* response is driven against a stub identity provider instead: against
+the native image, a login whose code exchange returns an access token without `cnf`, or with a
+`cnf.jkt` naming another key, ends at the callback with `400` and no session cookie, and the same
+answer naming the gateway's proof key completes the login (`BffUnboundTokenResponseIT`). The stub
+validates nothing the gateway sends, and the suite drives the code exchange of a login only: a
+response of type `Bearer`, an unbound answer to a refresh grant and one on a widening callback are
+proven at unit level only (`BffRuntimeProducerTest`).
 
 [#bff-15]
 === BFF-15 -- Scope over-request, under-check and session-wide scope growth
@@ -5429,8 +5775,9 @@ answers.
 == Validation matrix
 
 Every catalogue entry, its owning component, and its status. This is the release-gate
-checklist: each COVERED/PARTIAL row must have a passing test before 1.0; each GAP row is
-outstanding hardening work (next section).
+checklist: the entry behind each COVERED row names the test that proves it and states any clause no
+test proves; the entry behind each PARTIAL row names what is not pinned, and that is the
+outstanding hardening work (next section). No row is a GAP.
 
 [cols="1,3,1,1"]
 |===
@@ -5441,35 +5788,39 @@ outstanding hardening work (next section).
 | <<gw-03>> | Header CR/LF reject; `strict` refuses a query value decoding to CR/LF; per-direction gateway-owned never-forward sets; hop-by-hop cannot strip framing/trust | cui-http (CR/LF) + gateway (`SecurityProfile.STRICT`, `ConnectionHeaders`, ADR-0037) | PARTIAL
 | <<gw-04>> | TCP-peer forwarded gate over every resolver input, `X-Proxy*` included; regenerate; CIDR validation; breadth warned beyond one provisioned network (chosen `/16` / `/48` residual, same rules for an environment-supplied range); the whole forwarding-name equivalence class withheld under every forward mode; the provenance and URL-override class withheld for every peer, re-admittable only by a `headers_allow` naming it; no forwarded scheme, host, port or prefix honoured | cui-http resolver + ADR-0003 + ADR-0044 + gateway (peer gate, `ForwardPolicyStage` resolver-input mask, trust-all rejection, `ApiSheriff-102`, `ConnectionHeaders`) | COVERED
 | <<gw-05>> | Fixed topology upstream; scheme allowlist; egress-policy (control plane) with the JWKS allowance derived from the `jwks.url` host unless an authoritative explicit list is declared (accepted SSRF trade-off, certificate trust unchanged); upstream-asset reuse (no redirect, bounded) | ADR-0004 / ADR-0014 / ADR-0011 / token-sheriff `EgressPolicy` | COVERED
-| <<gw-06>> | Fail-closed SNI/mTLS; verify upstream certs by default; test behaviour not flag | ADR-0017 (front listener) + ADR-0040 (`egress_tls`: upstream verify behaviour-tested, trust profile fail-closed) + ADR-0041 (`jwks_verify_hostname` bound and behaviour-tested; `jwks.tls_profile` collision refused at boot on `http` sources) + ADR-0045 (`oidc_verify_hostname` / `oidc_tls_profile` bound and behaviour-tested on the BFF back-channel; collision refused at boot) + `EgressTlsPostureArchTest` (explicit posture on the mapped egress TLS clients) | PARTIAL
+| <<gw-06>> | Fail-closed SNI/mTLS; verify upstream certs by default; test behaviour not flag | ADR-0017 (front listener) + ADR-0040 (`egress_tls`: upstream verify behaviour-tested, trust profile fail-closed) + ADR-0041 (`jwks_verify_hostname` bound and behaviour-tested; `jwks.tls_profile` collision refused at boot on `http` sources) + ADR-0045 (`oidc_verify_hostname` / `oidc_tls_profile` bound and behaviour-tested on the BFF back-channel; collision refused at boot) + `EgressTlsPostureArchTest` (explicit posture on the mapped egress TLS clients) | PARTIAL (fail-closed SNI, ClientHello reassembly and the mTLS requirement pinned; no test presents a punycode SNI)
 | <<gw-07>> | Streaming + body cap; idle timeout; connection cap (`quarkus.http.limits.max-connections`); admission cap; YAML limits | Gateway (cui-http no streaming body) -- ADR-0006 | PARTIAL
 | <<gw-07-jwks-refresh>> | Unknown key id: at most one JWKS refresh per issuer per `jwks.unknown_kid_refresh_window_seconds` (`5`-`3600`, default `30`), claimed on arrival, never on a request thread; a refresh published only when its key ids include one that neither the loaded set nor a replaced one still inside its grace period held when the window was claimed, and the loaded set has not moved since (an equal, shrunk or empty set, one that only brings back the replaced set's keys, and one fetched while the loaded set moved, discarded); the replaced key set kept for `jwks.key_rotation_grace_period_seconds` (`0`-`3600`); window and grace deadline on a monotonic clock; `jwks.refresh_interval_seconds` (`60`-`86400`) bounds the background re-fetch; the opt-in `jwks.max_staleness_seconds` (`60`-`604800`, omitted = off) bounds how long a loaded key set stays usable while refreshes fail, a stale-degraded issuer rejected fail-closed and read not loaded by readiness (see <<bff-07>>); all four keys bounded at boot and refused on a `file` source; `ApiSheriff-136` limited to one record per window | Gateway (`RetryingJwksLoader`, `TokenValidatorProducer`) + configuration validator -- ADR-0063 | COVERED (an invented key id can bring forward the end of an older replaced key set's grace period on a real key-set change, at most once per issuer per window, accepted)
 | <<gw-07-upstream-ports>> | A gateway-closed HTTP/1.1 upstream connection is closed abortively (`SO_LINGER 0`) and holds no local port in `TIME_WAIT`; the gateway's reset after a complete response falls outside the guarded call and is not counted by the breaker; its `StreamResetException` leaves no `ERROR` record | Gateway (`EgressClients` upstream client, `DispatchStage`) -- ADR-0066 | COVERED (no test observes the gateway's `TIME_WAIT` sockets; the benchmark proof is a recorded run, not a standing guard; the abortive close is pinned for the early answer and the client abort, not for the request-body idle timeout or deadline)
 | <<gw-07-request-body>> | A body that stops ends after 10 s without progress (`408`); a body not ended 25 s after its attempt started ends there -- `408` before the response head, the relayed response ended after it -- neutral to the breaker, neither a failure nor a success, and never retried; the pool wait is not counted by the idle timeout but counts towards the deadline, and a deadline that passed while the body was not being read ends it once it is read again; until its upstream answers, a gRPC call whose next complete request message does not arrive within 10 s ends as the client's `INBOUND_BODY_ABORTED` (`client-idle`) and one whose client still holds its request stream open 25 s after its attempt handed the body over, never later than 29 s after the attempt started, ends as the client's `REQUEST_BODY_TIMEOUT`, rendered `DEADLINE_EXCEEDED`, both neutral to the breaker; a wait for an upstream connection is bounded at 10 s behind a wait queue bounded by `admission_cap`, a 5 s dial timeout and a 4 s TLS-handshake timeout, so a dispatched gRPC call has at least 19 s left before its cap when its attempt obtains its connection, and hands its body over in the callback that receives that connection, without a further wait; an attempt the full queue refuses ends unsent as the gateway's `UPSTREAM_POOL_SATURATED` (`503`), neutral to the breaker, and one whose wait reaches the 10 s ends unsent as the upstream's `UPSTREAM_TIMEOUT` (`504`, gRPC `DEADLINE_EXCEEDED`), counted by the breaker and never retried; a client that leaves ends its dispatch at once, neutral to the breaker, its queued wait keeping its slot until it is handed a connection, reset unsent, or the 10 s passes; every client-ended outcome is neutral to the gateway's own breaker (`UpstreamCircuitBreaker`), so it neither dilutes the closed window nor closes a half-open breaker; the guard's 30 s timeout is reached only as the upstream's, in two ways: by an upstream holding a complete, half-closed request, or by an upstream that stops taking data mid-request and takes no more within the 30 s -- while that backpressure pauses the request stream the message bound is not counted, and the pre-response deadline keeps counting but ends the call only once the upstream takes data again, then as the upstream's `UPSTREAM_TIMEOUT` (`UpstreamStalledRequest`), counted by the breaker, only when the upstream had held the stream paused without a break for at least the fixed 10 s stall threshold, and as the client's `REQUEST_BODY_TIMEOUT` after a shorter, flow-control pause -- so a client out-sending a healthy upstream cannot open its breaker; one silent in both directions for five minutes after its headers ends with `DEADLINE_EXCEEDED`; a refused or client-reset queued HTTP/2 upload returns its connection-window credit and its permit; every value a fixed constant | Gateway (`DispatchStage`, `GrpcDispatchStage`, `EgressClients`, `UpstreamCircuitBreaker`, `UpstreamGuards`, `EdgeHardeningOptions`, `ResponseStage`, `TerminalDispatch`, `RejectionReporter`, `ResponseEnds`) -- ADR-0060 | PARTIAL (no test observes the public `dispatchGrpc` handing its fixed five-minute stream-idle bound to the overload the tests drive)
 | <<gw-07-sni-front>> | SNI front listener: a connection without a complete ClientHello closed 10 s after accept; at most 1024 undecided connections, one beyond the cap closed at accept (pre-route buffers bounded at about 96 MiB); at most 256 of them per source -- an IPv4 address, the /64 prefix of an IPv6 address -- one beyond its source's share closed at accept; the dial window inside the cap, a routed connection keeping its slots until the backend dial settles, bounded by the resolver's name lookup (with the Quarkus resolver defaults in effect, at most 5 s x 4 queries x (search domains + 1)) plus a fixed 10 s connect timeout; at most 128 connections dialing one passthrough backend, one beyond that dial budget closed at the route decision undialed; every refusal counted on `sheriff_front_connections_refused_total{reason}` (`cap` / `source_share` / `dial_budget`) and logged as `WARN ApiSheriff-146` at most once per 60 s per reason; a per-connection incremental ClientHello parse; both relay legs closed after the derived relay idle timeout -- the longest of `quarkus.http.idle-timeout`, the gRPC stream-idle bound and the longest WebSocket idle timeout, plus 60 s; no gateway configuration key sets any of the front's bounds | Gateway (`SniFrontListener`, `ClientHelloSniParser`, `PassthroughRelay`, `TlsEdgeProducer`) | COVERED (no integration test exercises the cap, the dial budget or the relay idle timeout)
 | <<gw-07-relay-failure-reset>> | A relay that fails to start or fails after the hand-over resets the upstream exchange once before the client is answered, so a client that leaves mid-body cannot keep a pooled upstream connection leased | Gateway (`TerminalDispatch`) | COVERED (driven against an HTTP/1.1 upstream only)
+| <<gw-07-slow-upstream>> | A slow upstream: dial 5 s, TLS handshake 4 s, connection wait 10 s and a 30 s per-attempt bound on the response head, each counted by the breaker; a gRPC call silent in both directions ended after five minutes; a WebSocket handshake bounded at 10 s; every value a fixed constant | Gateway (`EgressClients`, `DispatchStage`, `UpstreamGuards`, `UpstreamCircuitBreaker`, `ResponseStage`) -- ADR-0060 | PARTIAL (no gateway timer bounds the body of a relayed HTTP response after its head; an upstream that trickles it holds its admission permit)
 | <<gw-08>> | Per-connection transport bounds pinned as fixed constants: at most 100 concurrent streams, a 16 KiB header-list bound announced on every data-plane listener (`CONTINUATION` included; a decoded list past it answered `431` with its stream reset, only a compressed block past 1.25 times it ending the connection), the Rapid-Reset guard at the transport default of 200 client resets per 30 s (never raised), the gateway's own `NO_ERROR` resets uncounted while the transport's other sent resets (`STREAM_CLOSED`, `REFUSED_STREAM`, the reset after a `431`) count against Netty's encoder-side limit; `HTTP2-Settings`, `Upgrade` and `Connection` never forwarded; h2->h1 framed by the declared length; the gRPC upstream leg inherits the inbound bounds | Gateway (`EdgeHardeningOptions`, `ConnectionHeaders`, `DispatchStage`) on the HTTP transport -- ADR-0060, ADR-0066 | COVERED
 | <<gw-09>> | WebSocket Origin validation on upgrade; allowlist mandatory at boot on bearer and session routes, and on a `require: none` route that re-admits `Authorization` through `forward.headers_allow` or forwards a cookie; session cookie `SameSite=Lax`; a request that is no valid opening handshake refused `405`/`426`/`400`/`413` before tracking, relay permit or dial; a failed client upgrade always answered -- `502` where Vert.x has not answered it itself | ADR-0015 + configuration validator + `OriginValidationStage` + `WebSocketUpgradeGate` + `WebSocketRelayStage` | COVERED
 | <<gw-10>> | No admin API / no scripting / no default creds | Design | ELIMINATED
-| <<gw-11>> | No SQL/SAML/mgmt endpoints; safe config-path + asset-path handling (canonicalize-then-confine + corpus) | Design / configuration validator / ADR-0014 (`PathConfinement`) | COVERED
+| <<gw-11>> | No SQL/SAML/mgmt endpoints; no file path built from a configuration value; secrets rule on the raw scalar; asset-path handling (canonicalize-then-confine + corpus) | Design / `ConfigLoader` / ADR-0014 (`PathConfinement`) | COVERED
 | <<gw-12>> | problem+json category-only; no secret in logs; upstream `Server` / `X-Powered-By` stripped by default with a per-route opt-out; no version string on gateway errors | cui-http + token-sheriff mappers + gateway error contract + `UpstreamIdentityHeaders` (ADR-0037) | PARTIAL
 | <<gw-13>> | Redirect target is fixed config; boot open-redirect review; explicit `allow_external` opt-in with boot WARN; answered after authentication; one path review shared by the redirect action, the rewritten upstream `Location` and the BFF return URL | Configuration validator + `RedirectStage` (ADR-0014) + `LocationPathReview` | COVERED
 | <<gw-14>> | Gateway-owned response headers `set` by default, `default` per-header opt-in; wholesale anchor replacement stated; pre-route responses keep the global block | `SecurityHeadersStage` + `ResponseStage` + configuration validator (ADR-0007) | COVERED
 | <<gw-15>> | Per-route `cookies` policy, default `none`; one gateway-cookie definition dropped in both directions under every policy; `allow: all` refused at the gateway scope; upstream `Set-Cookie` relayed by policy with `Domain` removed on the HTTP relay, gRPC headers and gRPC trailers; a same-origin check on every non-WebSocket cookie-forwarding route for unsafe requests carrying a forwarded cookie, `allowed_origins` mandatory on a cookie-forwarding WebSocket route | Gateway (`GatewayCookies`, `ForwardPolicyStage`, `UpstreamSetCookieFilter`, `ResponseStage`, `CsrfDefence`, `RouteTableBuilder`, `GatewayEdgeRoute`) + configuration validator (`CookieRules`, `ForwardingRules`) -- ADR-0037 | COVERED (cross-upstream exposure under `allow: all`, a `Path`-scoped upstream cookie and an upstream that opts out of the check accepted)
-| <<gw-16>> | Every rejection raised after route selection and before the trust boundary, and every unexpected internal failure there, rendered as the unrouted `404` -- status, body, `Content-Type` and header set identical, never trailers-only on gRPC; every unrouted `404` released on the floor's step grid, the release computed on the event loop when the answer is armed, on a Vert.x timer; held answers on a derived held-answer sub-budget, `503` on the floor's release time when it is full, one tripped source held to its share; the floor measured against twelve caller-drivable pre-trust paths, each answered as the unrouted `404` -- the bearer-token paths, the declared-length fast-reject, a route-scoped filter violation, a cookie-forwarding same-origin refusal and a `protocol: grpc` route among them -- and its overruns metered; the true event still metered; one switch `security_defaults.uniform_not_found`, on by default | Gateway (`UniformNotFound`, `ErrorResponseWriter`, `RejectionReporter`, `ResponseDelay`, `EdgeAdmission`, `PipelineRequest`, `AuthenticationStage`) -- ADR-0073 | COVERED (session and anonymous routes still disclose themselves through their own answers, the floor measured on the integration stack rather than on every deployment, and the held-answer `503` under a `404` flood, accepted)
-| <<bff-01>> | Exact-match redirect URI | Engine (logout) + AS (auth) + gateway reserved-path registration | COVERED
+| <<gw-16>> | Every rejection raised after route selection and before the trust boundary, and every unexpected internal failure there, rendered as the unrouted `404` -- status, body, `Content-Type` and header set identical, never trailers-only on gRPC; every unrouted `404` released on the floor's step grid, the release computed on the event loop when the answer is armed, on a Vert.x timer; held answers on a derived held-answer sub-budget, `503` on the floor's release time when it is full, one tripped source held to its share; the floor measured against twelve caller-drivable pre-trust paths, each answered as the unrouted `404` -- the bearer-token paths, the declared-length fast-reject, a route-scoped filter violation, a cookie-forwarding same-origin refusal and a `protocol: grpc` route among them -- and its overruns metered; the true event still metered; one switch `security_defaults.uniform_not_found`, on by default | Gateway (`UniformNotFound`, `ErrorResponseWriter`, `RejectionReporter`, `ResponseDelay`, `EdgeAdmission`, `PipelineRequest`, `AuthenticationStage`) -- ADR-0073 | COVERED (session and anonymous routes still disclose themselves through their own answers, the floor measured on the integration stack rather than on every deployment, and the held-answer `503` under a `404` flood, accepted; under `enumeration_detection.action` `block` or `delay` the `429` of a blocked source discloses which host names routes declare in `match.host`)
+| <<gw-17>> | Web cache deception: the gateway stores no response; the answers it authors for an authenticated caller, and every response it sets a cookie on, are `no-store`; the `;` and encoded-separator spellings of the lure are refused before an upstream sees them under the default profile | Gateway (`AssetResponseEnvelope`, `RedirectStage`, `ResponseStage`, `PortalResponseEnvelope`) + the canonical path of <<gw-01>> | PARTIAL (a relayed upstream response on an authenticated route keeps the upstream's `Cache-Control`; a cache in front of the gateway is the deployment's)
+| <<gw-18>> | Supply chain: base image and native builder image pinned by tag and digest; every workflow action pinned by commit SHA; released image scanned (gating, `HIGH` and `CRITICAL`), SBOM per platform image, index and platform images signed with Cosign under the release workflow's identity | Build (`Dockerfile.native`, `application.properties`, `.github/workflows`) -- ADR-0035, ADR-0070 | PARTIAL (Maven artifacts and the Maven wrapper pinned by version, not by checksum; no test holds the base-image digest or the action SHAs; the pull-request scan does not gate; a digest pin keeps its known vulnerabilities until it is moved)
+| <<gw-19>> | Key and certificate material: read once at boot, a defect fails the boot, no reload path in the gateway; a change takes effect at a restart, which closes every connection; verification keys (JWKS) refreshed under their own bounds | Gateway (`MtlsServerCustomizer`, `EgressTrustProfileResolver`, `ClientSigningKey`, `CookieKeyMaterial`) + deployment (ADR-0025) | PARTIAL (no test replaces material under a running gateway; expiry is neither checked nor reported; a reload period declared by the deployment is untested)
+| <<bff-01>> | Exact-match redirect URI | Engine (logout) + AS (auth) + gateway reserved-path registration | COVERED (the gateway's exact callback path; the redirect-URI comparison is the authorization server's and the engine's and is not tested here)
 | <<bff-02>> | Browser-bound `state`; single-use in both session modes (the record held in the server-side pending-authorization store, consumed on its first callback); same-origin return URL whose path passes the shared <<gw-13>> review, with the raw query kept and a boot-checked `default_return_url` | Engine `FlowContext` + gateway pending-authorization record (binding cookie, `InMemoryPendingAuthorizationStore`, `PendingAuthorizationRecord.sameOrigin` over `LocationPathReview`) | COVERED
-| <<bff-03>> | PKCE `S256`; verifier binding; single-use code | Engine `PkceChallenge` (S256-only) | COVERED
-| <<bff-04>> | `nonce` validated + single-use | Engine `IdTokenValidationBridge` + gateway pending-authorization record | COVERED
+| <<bff-03>> | PKCE `S256`; verifier binding; single-use code | Engine `PkceChallenge` (S256-only) + gateway pending-authorization record | COVERED (attack tests in token-sheriff; the wiring asserted here; code reuse is the authorization server's)
+| <<bff-04>> | `nonce` validated + single-use | Engine `IdTokenValidationBridge` + gateway pending-authorization record | COVERED (the comparison tested in token-sheriff; the wiring asserted here)
 | <<bff-05>> | Single-IdP; `iss` verification | Design + engine `IssValidator` | ELIMINATED
-| <<bff-06>> | Alg pinning; aud/iss/exp; psychic-sig guard | Validation lib (fail-closed, in-library) + ADR-0001 | COVERED
+| <<bff-06>> | Alg pinning; aud/iss/exp; psychic-sig guard | Validation lib (fail-closed, in-library) + ADR-0001 | COVERED (attack tests in token-sheriff; the audience wiring and the rejection path asserted here)
 | <<bff-07>> | Ignore `jku`/`x5u`; egress-guarded bounded JWKS fetch (the `jwks.url` host exempted, derived or declared -- see <<gw-05>>); readiness `DOWN` per issuer without a key set, a stale-degraded issuer (`jwks.max_staleness_seconds`, opt-in) counted not loaded; the library's truthful loader status reported unchanged; bounded fast retry | Validation lib (`EgressPolicy`, loader status, `maxStaleness`) + gateway (`TokenValidatorProducer` egress allowance, `RetryingJwksLoader`, `GatewayReadinessCheck`) | COVERED
 | <<bff-08>> | RT reuse detection by IdP strict rotation; per-kind refresh-failure dispositions; per-session single-flight | IdP (strict rotation, shipped in the integration and compose-sample realms) + engine `RefreshFlow.classify` + gateway `TokenRefreshCoordinator` -- ADR-0046 | COVERED (server: replay unreachable, IdP revocation via refresh) / COVERED (cookie: replay rejected by the IdP; duplicate-refresh residual accepted)
-| <<bff-09>> | Logout: exact post-logout URI + state (engine); back-channel token checks including `typ`, `exp`, `jti` and single use (gateway); RP-initiated logout acts only on a top-level document navigation from a trusted origin (no speculative-load marker, which is a `Sec-Purpose` of any value or, with `Sec-Purpose` absent, a `prefetch` value, in any case, of the legacy `Purpose` or `X-Moz` header; `Sec-Fetch-Mode` `navigate` and `Sec-Fetch-Dest` `document` when present; and a trusted `Origin`, else `Sec-Fetch-Site` `same-origin`) judged by the session CSRF defence before any session lookup, otherwise a `no-store`, framing-forbidden confirmation page whose form `POST`s back; the gateway session ended before the provider redirect is built, and without it where none can be built; RP-initiated logout revokes the session's refresh token (RFC 7009) after the local destruction, a failed revocation never stopping the logout and latched per reason as `ApiSheriff-147`, a session without a refresh token sending nothing; in server mode a termination is not undone by an in-flight refresh or widening write | Engine (RP-initiated, `RevocationClient`) + gateway (back-channel receiver, `LogoutTokenValidator`, `LogoutTokenReplayGuard`, `LogoutEndpoint`, `CsrfDefence.provesTrustedDocumentNavigation`, `RpInitiatedLogout`, `BffRuntimeProducer.revokeOnLogout`, `SessionBinding` updating write over the conditional `SessionStore` write) -- ADR-0018, ADR-0080 | COVERED (server; not revoked: the access token, anything on the back-channel path, any token at a provider without a `revocation_endpoint`, and the refresh token of a failed revocation, where the logout proceeds and `ApiSheriff-147` records the failure; a session without a refresh token sends no request; a logout link on another trusted origin lands on the confirmation page, accepted) / PARTIAL-accepted (cookie: a response in flight can outlast the logout)
-| <<bff-10>> | Tokens never in browser; `__Host-` cookie, with a non-`__Host-` `session.cookie_name` refused at boot; fixation; `token_relay: false` keeps the token from the origin, `Authorization` re-admission refused at boot | Engine `TokenStore` SPI + gateway session cookie + configuration validator | COVERED
+| <<bff-09>> | Logout: exact post-logout URI + state (engine); back-channel token checks including `typ`, `exp`, `jti` and single use (gateway); RP-initiated logout acts only on a top-level document navigation from a trusted origin (no speculative-load marker, which is a `Sec-Purpose` of any value or, with `Sec-Purpose` absent, a `prefetch` value, in any case, of the legacy `Purpose` or `X-Moz` header; `Sec-Fetch-Mode` `navigate` and `Sec-Fetch-Dest` `document` when present; and a trusted `Origin`, else `Sec-Fetch-Site` `same-origin`) judged by the session CSRF defence before any session lookup, otherwise a `no-store`, framing-forbidden confirmation page whose form `POST`s back; the gateway session ended before the provider redirect is built, and without it where none can be built; RP-initiated logout revokes the session's refresh token (RFC 7009) after the local destruction, a failed revocation never stopping the logout and latched per reason as `ApiSheriff-147`, a session without a refresh token sending nothing; in server mode a termination is not undone by an in-flight refresh or widening write | Engine (RP-initiated, `RevocationClient`) + gateway (back-channel receiver, `LogoutTokenValidator`, `LogoutTokenReplayGuard`, `LogoutEndpoint`, `CsrfDefence.provesTrustedDocumentNavigation`, `RpInitiatedLogout`, `BffRuntimeProducer.revokeOnLogout`, `SessionBinding` updating write over the conditional `SessionStore` write) -- ADR-0018, ADR-0080 | COVERED (server; not revoked: the access token, anything on the back-channel path, any token at a provider without a `revocation_endpoint`, and the refresh token of a failed revocation, where the logout proceeds and `ApiSheriff-147` records the failure; a session without a refresh token sends no request; a logout link on another trusted origin lands on the confirmation page, accepted) / PARTIAL (cookie: a response in flight can outlast the logout, accepted)
+| <<bff-10>> | Tokens never in browser; `__Host-` cookie, with a non-`__Host-` `session.cookie_name` refused at boot; fixation; `token_relay: false` keeps the token from the origin, `Authorization` re-admission refused at boot | Gateway `SessionBinding` (`ServerSessionBinding`, `CookieSessionBinding`) + gateway session cookie + configuration validator | COVERED
 | <<bff-11>> | CSRF on cookie-authed API (Origin/Sec-Fetch-Site) | Gateway (fixed behaviour, no knob) | COVERED
-| <<bff-12>> | AES-GCM random nonce; key-id AAD; rotation; size budget | Gateway `TokenStore` implementation (`SealedSessionCookieCodec`) | COVERED
-| <<bff-13>> | Reject duplicate callback params (HPP) | Engine `CallbackParameters.parse(rawQuery)` -- gateway usage rule | COVERED
+| <<bff-12>> | AES-GCM random nonce; key-id AAD; rotation; size budget | Gateway (`SealedSessionCookieCodec`, `CookieKeyMaterial`) | COVERED
+| <<bff-13>> | Reject duplicate callback params (HPP) | Engine `CallbackParameters.parse(rawQuery)` -- gateway usage rule | COVERED (duplicate `code` and `state` asserted here; duplicate `iss` and error sanitising in token-sheriff)
 | <<bff-14>> | DPoP: a proof on every token leg; a token response not bound to the gateway's proof key is refused (login and widening callback `400`, either refresh leg ends the session); the binding ends at the gateway -- upstream `cnf` contract, own bearer routes accept a bound token without a proof | Engine `SenderConstraint` and `TokenEndpointClient` (0.9.9) + gateway `BffRuntimeProducer` -- ADR-0058 | PARTIAL (no proof check at the point of use, accepted)
 | <<bff-15>> | One boot-derived `neededScopes` per route: login requests it, bearer `403 insufficient_scope` checks it, a session route compares it on every request and refreshes, widens or refuses `403`, a near-expiry refresh requests the active set | Gateway (`RouteTableBuilder`, `AuthenticationStage`, `SessionAuthenticationStage`, `ReturnTargetScopes`, `ScopedEngineFlows`, `TokenRefreshCoordinator`) -- ADR-0083, ADR-0057 | PARTIAL (session-wide scope growth accepted)
 | <<bff-16>> | `session_fallback` branch chosen from `Authorization` presence only; no session fallback on a failed bearer; CSRF on the session branch only; one resolver for CSRF and authentication | Gateway (`AuthBranch`, `AuthenticationStage`, `GatewayEdgeRoute`) + configuration validator -- ADR-0055 | COVERED
@@ -5477,7 +5828,7 @@ outstanding hardening work (next section).
 | <<bff-18>> | `private_key_jwt` by default, algorithm derived from the key; key files read by the gateway and refused at boot on any defect, generated keys in process memory only; `oidc.client_secret` an operator choice announced at every boot and refused together with a client-authentication key file | Engine `PrivateKeyJwtAuth` + gateway `ClientSigningKey` / `BffRuntimeProducer` + configuration validator -- ADR-0058 | COVERED (key mode) / accepted residual (client-secret mode: the profile's client-authentication requirement is not met)
 | <<bff-19>> | Client key set published without a credential on every host: one public key, no input read, `GET` only; `404` and still reserved in client-secret mode; a colliding `jwks_path` refused at boot | Gateway (`ClientJwksEndpoint`, `ReservedPathRegistry`) + configuration validator -- ADR-0058 | COVERED (TLS on the path, the registered URL and a generated key behind several replicas are deployment residuals, accepted)
 | <<bff-20>> | Every authorization request pushed -- login, session widening and RFC 9470 step-up re-drive; redirect carries `client_id` and `request_uri` only; no front-channel fallback; a failed push refuses the login or the widening `502` before any state is stored, recorded once per reason; the pending-login store removes expired records first, caps each source -- a trusted proxy's chain that resolves no client keyed on that proxy's unresolved source -- at 256 live records with its own oldest removed, and refuses a new login `503` with `Retry-After: 30` when full of live records, never removing another source's; every own-oldest removal counted as `PENDING_AUTHORIZATION_OWN_OLDEST_EVICTED` on `sheriff_session_events_total` and logged `ApiSheriff-154` once per eviction episode, a refusal `ApiSheriff-145` once per saturation episode | Engine `AuthorizationCodeFlow.authorizePushed` and `ParClient` (0.9.10) + gateway `ScopedEngineFlows`, `InMemoryPendingAuthorizationStore`, `PendingQuotaKeys`, `BffRuntimeProducer` -- ADR-0058, ADR-0085 | PARTIAL (anonymous login initiation drives an outbound request bounded only by the admission cap; a shared source shares one quota; enough sources fill the store and new logins are refused `503`; accepted)
-| <<bff-21>> | Cookie value is a random handle, never the session id; a login adopts no presented value; server-mode handle re-issued on a widening; absolute and idle deadline enforced at resolution in both modes, extended only by a request let through to a session route; cookie-mode last access in a separately keyed authenticated cookie bound to its session; expired sessions swept; cookies cleared with the attributes they were set with; no gateway cookie reaches an upstream; bounded work per presented cookie; a login ends the presented session; a bound of sessions per subject; `no-store` on every response the gateway sets a cookie on; no upstream `Set-Cookie` for a gateway cookie; a WebSocket relay closed with its session | Gateway (`ServerSessionBinding`, `InMemorySessionStore`, `SessionCookieCodec`, `CookieSessionBinding`, `SessionActivityCookieCodec`, `CookieKeyMaterial`, `SessionAuthenticationStage`, `CallbackEndpoint`, `LogoutEndpoint`, `BffRuntimeProducer`, `ConnectionHeaders`, `PipelineRequest`, `UpstreamSetCookieFilter`, `ResponseStage`, `SessionRelayRegistry`, `WebSocketRelayStage`) + configuration validator -- ADR-0018 | COVERED (not asserted by a test: `no-store` on a gateway-rendered page that sets a cookie, which no page does today; cookie mode: a cookie sealed before a step-up or a widening stays usable at its earlier level, accepted)
+| <<bff-21>> | Cookie value is a random handle, never the session id; a login adopts no presented value; server-mode handle re-issued on a widening; absolute and idle deadline enforced at resolution in both modes, extended only by a request let through to a session route; cookie-mode last access in a separately keyed authenticated cookie bound to its session; expired sessions swept; cookies cleared with the attributes they were set with; no gateway cookie reaches an upstream; bounded work per presented cookie; a login ends the presented session; a bound of sessions per subject; `no-store` on every response the gateway sets a cookie on; no upstream `Set-Cookie` for a gateway cookie; a WebSocket relay closed with its session | Gateway (`ServerSessionBinding`, `InMemorySessionStore`, `SessionCookieCodec`, `CookieSessionBinding`, `SessionActivityCookieCodec`, `CookieKeyMaterial`, `SessionAuthenticationStage`, `CallbackEndpoint`, `LogoutEndpoint`, `BffRuntimeProducer`, `ConnectionHeaders`, `PipelineRequest`, `UpstreamSetCookieFilter`, `ResponseStage`, `SessionRelayRegistry`, `WebSocketRelayStage`) + configuration validator -- ADR-0018 | COVERED (cookie mode: a cookie sealed before a step-up or a widening stays usable at its earlier level, accepted)
 | <<bff-22>> | Upstream-signalled step-up: replay only of a bodyless `GET`/`HEAD`, once, only `Authorization` changed, nothing buffered; upstream scope names grammar- and length-bounded, only percent-encoded in a gateway-built `step_up_url`, never logged; step-up start needs a same-origin navigation proof and a live session; an `acr` step-up's new ID token checked by the engine's `StepUpResultVerifier` against the demanded `acr_values` and `max_age` before anything is merged (`ApiSheriff-131`, `step-up-not-satisfied`); merge into the live session after the subject check, refusal leaves it unchanged; completion page nonce CSP, `frame-ancestors 'self'`, `frame_deny` overridden for it only; the leg adds at most one refresh, replay and step-up answer to a request, beside any refresh the session stage made before dispatch | Gateway (`UpstreamChallenge`, `UpstreamStepUp`, `TerminalDispatch`, `StepUpEndpoint`, `CsrfDefence`, `StepUpCompletionPage`, `CallbackEndpoint`, `ReservedPathHandler`) + configuration validator (`UpstreamStepUpRules`) -- ADR-0086 | PARTIAL (replay safety rests on the upstream; narrowed-active-set replay proven end to end against a scripted identity provider, not against Keycloak, its cookie-mode `Set-Cookie` at unit level only; a body byte during the replay leaves its upstream attempt bounded by the guard's 30 s timeout; accepted)
 | <<html-01>> | Structural HTML escaping of every rendered value; `notice` a closed vocabulary, never echoed; username from validated claims only; portal CSP without `'unsafe-inline'` | `PortalRenderer` (standalone engine) + `PortalNotice` + `SecurityHeadersStage.applyPortalHeaders` -- ADR-0053 | COVERED
 | <<html-02>> | Standalone engine without namespaces, locator or reflection; `if`/`for`/`let`/`when` only; `raw`/`safe`/namespaced expressions refused at boot (`ApiSheriff-202`) | `PortalRenderer` + `PortalProducer` -- ADR-0053 | COVERED (operator markup trusted, accepted)
@@ -5489,50 +5840,52 @@ outstanding hardening work (next section).
 
 == Gaps to close
 
-The GAP/PARTIAL rows are where a *documented, real-world* failure class is not yet nailed
-down. Closing them is the whole point of this exercise. Each is a small, additive change:
+The PARTIAL rows are where a *documented, real-world* failure class is not yet nailed down; no row
+is a GAP. The items below are the ones with a concrete, additive step; a PARTIAL row that is not
+listed states in its own entry what keeps it there.
 
-. *GW-01 -- make the single-canonical-path invariant explicit and tested.* cui-http
-  already hands back a canonical path; the gateway's job is to route, verb-gate, auth-select,
-  `allowed_paths`-match, and forward on *that same* value (never the raw URI), plus decide the
-  encoded-slash policy for every profile (cui-http leaves it open under its `lenient` preset). The
-  matrix `;` parameter is no longer part of this gap: cui-http 3.4 refuses it under `strict`,
-  `paranoid` and a gateway-wide `minimal`, `GatewayEdgePathParameterTest` proves it over a live edge,
-  and under a gateway-wide `lenient` the bypass is an accepted, documented residual risk. Assertion: an
-  encoded-traversal/encoded-slash corpus proves no authorize-as-public /
-  dispatch-to-protected divergence (upstream count = 0). Dominant gateway CVE class; the
-  direct fix for the code-review raw-vs-normalized finding.
+. *GW-01 -- drive the path corpus over a live edge, under every profile.* The single canonical path
+  is recorded by the pre-route floor and read by route selection, authentication and the forward
+  path, and `IdpFrontingCanonicalPathTest` proves over the compose sample's shipped set that no
+  spelling of an unlisted path is selected onto an allowlisted route. Outstanding: the
+  encoded-traversal / encoded-slash / mixed-encoding corpus against a protected route beside a public
+  one, under each profile, with the upstream request count asserted as 0 -- the shape
+  `GatewayEdgePathParameterTest` already has for the path parameter, whose `lenient` bypass is an
+  accepted, documented residual risk.
+
 . *GW-02 -- pin the upstream reset against an HTTP/2 upstream.* Every framing clause is pinned
   over HTTP/1.1 and HTTP/2; the reset of an upstream request whose inbound body failed is driven
   against an HTTP/1.1 upstream only.
-. *GW-06 -- fail-closed SNI + behaviour tests.* Make explicit: empty/fragmented SNI
-  takes the strict policy or rejects (never a permissive default); the full ClientHello is
-  reassembled before SNI routing; every security-gating boolean has a *behaviour* test (a real
-  handshake fails when it must), not just a flag-read. The upstream-verify boolean is *done* --
-  `egress_tls.upstream_verify_hostname` is proven by a matched pair of gateway instances plus an
-  untrusted-upstream leg that pins the relaxation's scope
-  (link:adr/0040-Upstream_hostname_verification_is_a_global_egress-TLS_knob_bound_at_client_construction.adoc[ADR-0040]).
-  `egress_tls.jwks_verify_hostname` is likewise *done* -- read by the token-validator producer and
-  proven by the same three-legged shape at unit level, with its collision against an
-  `http`-sourced issuer's per-issuer `jwks.tls_profile` refused at boot
-  (link:adr/0041-The_JWKS_hostname-verification_knob_is_the_librarys_own_passthrough_and_its_sslContext_collision_is_refused_at_boot.adoc[ADR-0041]).
-  `egress_tls.oidc_verify_hostname` is *done* on the same terms for the BFF back-channel, with its
-  `oidc_tls_profile` collision refused at boot
-  (link:adr/0045-The_BFF_OIDC_back-channel_posture_is_pinned_through_the_librarys_own_passthrough_under_peer_egress-TLS_keys.adoc[ADR-0045]),
+
+. *GW-06 -- pin the SNI comparison against a punycode name.* The fail-closed SNI rule, the
+  ClientHello reassembly and every security-gating boolean of this entry -- the mTLS requirement and
+  the three hostname-verification keys -- carry a behaviour test
+  (link:adr/0040-Upstream_hostname_verification_is_a_global_egress-TLS_knob_bound_at_client_construction.adoc[ADR-0040],
+  link:adr/0041-The_JWKS_hostname-verification_knob_is_the_librarys_own_passthrough_and_its_sslContext_collision_is_refused_at_boot.adoc[ADR-0041],
+  link:adr/0045-The_BFF_OIDC_back-channel_posture_is_pinned_through_the_librarys_own_passthrough_under_peer_egress-TLS_keys.adoc[ADR-0045]),
   and every egress TLS client is held to an explicit posture by a standing fitness function.
-  What remains under this heading is the mTLS-require boolean and the two SNI rules above.
-. *BFF-13 -- pin the callback parsing *usage rule* with a test.* The engine already rejects
-  HPP and the gateway already calls `CallbackParameters.parse(rawQuery)` on the raw query
-  (never the duplicate-blind `of(Map)`), and `CallbackEndpointTest` asserts that a
-  duplicate-`code` and a duplicate-`state` callback are rejected. Scope enforcement is likewise the gateway's -- the
-  validation lib exposes `providesScopes()` but enforces nothing; the gateway's bearer and session
-  checks and their accepted residuals are recorded under <<bff-15>>.
+  Outstanding: a test that presents an `xn--` SNI beside a `passthrough_sni` entry and a `match.host`
+  and shows that only the identically spelled name matches.
+
+. *GW-07 -- bound the body of a relayed HTTP response.* An upstream that sends its head and then
+  trickles its body is bounded by no gateway timer (<<gw-07-slow-upstream,GW-07>>).
+
+. *GW-17 -- decide the cacheability of a relayed authenticated response.* The gateway marks its own
+  authenticated answers `no-store` and leaves a relayed one as the upstream sent it.
+
+. *GW-18 -- hold the remaining pins with a test, and pin Maven inputs by content.* The base-image
+  digest and the action SHAs are pins no test holds; Maven artifacts and the Maven wrapper are
+  pinned by version only.
+
+. *GW-19 -- report certificate expiry, and state the gateway's position on a deployment-declared
+  reload period.* Neither is checked or reported today.
+
 . *Cross-cutting -- adopt this document as a release gate.* A security-audit sweep validates
   that every COVERED/PARTIAL assertion has a passing test and every GAP is closed or
   explicitly risk-accepted; consider a short ADR recording "CVE-derived validation baseline
   is a 1.0 release gate".
 
-None of these change the architecture; they are hardening assertions on features that already
+None of these change the architecture; most are hardening assertions on features that already
 exist (mostly *wiring* audited library controls correctly), sourced from failures other
 gateways and OAuth stacks actually shipped.
 

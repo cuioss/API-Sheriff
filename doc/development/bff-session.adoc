@@ -458,9 +458,10 @@ were not observed on a running stack:
   one request.
 * *No tie between the authentication method and the sender constraint.* The engine's
   `ClientConfiguration` ties no authentication method to the sender constraint.
-* *The engine accepts an unbound token response.* In both modes the engine accepts a token response
-  of type `Bearer` as well as `DPoP`, and it compares neither the token type nor `cnf` with the
-  constraint it sent. This is an engine gap. The gateway closes it itself in decision 19.
+* *The binding check is the engine's.* In both modes, under the DPoP sender constraint, the engine's
+  `TokenEndpointClient` refuses a token response whose type is not `DPoP` and a JWT access token
+  whose `cnf.jkt` is not the proof key's thumbprint (decision 19). The gateway carries no check of
+  its own, and an access token that is not a JWT skips the `cnf.jkt` comparison.
 * *The gateway's own validation ignores `cnf`.* The validation pipeline runs DPoP checks only for an
   issuer that carries a DPoP configuration, and the gateway configures none. The same fact means
   that the gateway's bearer routes accept a bound token presented without a proof.
@@ -486,9 +487,9 @@ were not observed on a running stack:
   and the signature algorithms was not verified by reading.
 * *No key-file permission check.* The file is read without one. The gateway image runs as its own
   user and bind mounts differ per platform, so the documentation asks for a restricted mount.
-* *Test fixtures.* The unit-level identity-provider fixture serves TLS from test dependencies that
-  are already declared. If it cannot be made to complete a verified dial with those, that is
-  reported as a finding and no dependency is added.
+* *Test fixtures.* The unit-level identity-provider fixture, `testsupport.StubIdentityProvider`,
+  serves TLS from test dependencies that are already declared: it issues a throwaway root and a
+  leaf for the loopback address, so a produced runtime completes a verified dial against it.
 
 Not established, and not observable from the stack as designed: whether Keycloak's token endpoint
 ever issues `DPoP-Nonce`; whether Keycloak's FAPI 2.0 client profiles enforce the issuer-only
@@ -584,10 +585,10 @@ The build commands and the pre-commit process are the ones in the repository `AG
 `bff.*` suites in the `api-sheriff` module tests cover each handler and codec directly, without a
 container.
 
-Because the runtime is assembled by `BffRuntimeProducer` only when a global `oidc` block with
-`session.mode=server` and a `redirect_uri` is configured, a bearer-only test fixture gets the
-*inert* runtime and never touches the engine -- add a server-mode `oidc` fixture when a test needs
-the active path.
+Because the runtime is assembled by `BffRuntimeProducer` only when a global `oidc` block with a
+recognised `session.mode` (`server` or `cookie`) and a `redirect_uri` is configured, a bearer-only
+test fixture gets the *inert* runtime and never touches the engine -- add an `oidc` fixture with a
+session mode when a test needs the active path.
 
 Two test-support types matter for this code:
 

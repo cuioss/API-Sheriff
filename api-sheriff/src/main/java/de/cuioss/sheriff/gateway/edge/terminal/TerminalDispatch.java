@@ -458,7 +458,7 @@ public final class TerminalDispatch {
      * {@code 426} or {@code 400} alike — carries the {@code close} connection option, and the connection
      * is closed once the answer has been written, since the unread body behind it would frame the next
      * request. The two header rules, the {@code 413} and the unparseable request URI mirror the remaining
-     * refusals of the vertx-core 4.5.34 HTTP/1.1 upgrade path, so a request the gate admits is not
+     * refusals of the vertx-core HTTP/1.1 upgrade path, so a request the gate admits is not
      * refused by the HTTP stack after the upstream was dialed. A refusal releases the general admission
      * permit through the shared guard and is logged at {@code DEBUG} with the route id and the answered
      * status, and no request data. Without

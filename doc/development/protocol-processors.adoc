@@ -112,13 +112,13 @@ A `Content-Length` that is no decimal number, and a second `Content-Length` line
 the stage-1 framing gate refuses both `400` on every method, whatever the opt-in, before route
 selection. The gate refuses them `413` as well, since neither can be shown to stay within the bound,
 but behind the framing gate that branch is defence in depth. With these rules the gate mirrors the
-refusals of the vertx-core 4.5.34 HTTP/1.1 upgrade path (`Http1xServerRequest.webSocket()` buffers at
+refusals of the vertx-core HTTP/1.1 upgrade path (`Http1ServerRequest.webSocketHandshake` buffers at
 most 8192 body bytes and answers `413` with a connection close beyond it;
-`Http1xServerConnection.createHandshaker` reads only the first `Connection` line and answers `400`
+`Http1ServerConnection.createHandshaker` reads only the first `Connection` line and answers `400`
 when it lacks `upgrade`, `405` to another method, `400` for an unparseable request URI and `426` for
 an unsupported version, and refuses no `Host`; the handshake it then completes through Netty's
 `WebSocketServerHandshaker13` fails when no `Upgrade` value is `websocket`, and
-`ServerWebSocketImpl.doHandshake` answers that failure `400`), so a request the gate accepts is not
+`ServerWebSocketHandshaker.acceptHandshake` answers that failure `400`), so a request the gate accepts is not
 refused by the HTTP stack after the upstream was dialled. The rules decide the status in that order;
 the declared length decides the connection on its own. Every refusal of an HTTP/1.x request declaring a
 body above the bound -- the `413`, or an earlier `405`, `426` or `400` -- is a `Verdict.Refused` with

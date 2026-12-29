@@ -57,7 +57,7 @@ An expansion-bomb guard must sit at the pipeline stage where the engine counts t
 
 === Properties of the design
 
-* The alias-bomb defence is armed, not merely configured. The nesting cap holds on both paths. `MAX_CONFIG_FILE_BYTES` (512 KiB) bounds every file before either pass, so it is what bounds a document and its longest string. `MAX_YAML_STRING_LENGTH` (1 MiB) sits above it: SnakeYAML applies that constant as a code-point budget over the whole stream on both paths, Jackson as its per-string limit on the bind path, and neither can trip on an accepted snapshot.
+* The alias-bomb defence is armed, not merely configured. The nesting cap holds on both paths. `MAX_CONFIG_FILE_BYTES` (512 KiB) bounds every file `ConfigLoader` reads before either pass, so it is what bounds a document and its longest string. `MAX_YAML_STRING_LENGTH` (1 MiB) sits above it: SnakeYAML applies that constant as a code-point budget over the whole stream on both paths, Jackson as its per-string limit on the bind path, and neither can trip on an accepted snapshot.
 * The guard fires before any binding work, so a hostile document never reaches substitution, schema validation or model construction.
 * The pre-pass opens no deserialization surface.
 * A tripped limit joins the aggregate boot refusal, which keeps the "report all violations in one pass" contract.
@@ -65,7 +65,8 @@ An expansion-bomb guard must sit at the pipeline stage where the engine counts t
 === Accepted costs
 
 * Each document is parsed twice at boot. Configuration volume is small and one-shot, so the cost is immaterial.
-* The two limit sites must stay in sync. Both read the shared `MAX_YAML_*` constants, and the duplication is intrinsic to the split.
+* The two limit sites in `ConfigLoader` must stay in sync. Both read that class's `MAX_YAML_*` constants, and the duplication is intrinsic to the split.
+* `NeutralPolicyConfigSource` is a third reader of `gateway.yaml`, and it runs before `ConfigLoader`. It loads the file through SnakeYAML's `Yaml.load` under its own copies of the three `MAX_YAML_*` constants, which hold the same values and nothing keeps equal. It takes no `MAX_CONFIG_FILE_BYTES` snapshot: the 1 MiB code-point limit is what bounds that read. `Yaml.load` runs the `Composer`, so the alias and nesting caps hold on that read.
 
 === Risks
 
@@ -78,3 +79,4 @@ An expansion-bomb guard must sit at the pipeline stage where the engine counts t
 * link:0009-asymmetric-alias-resolution-failure.adoc[ADR-0009]: topology alias resolution, a distinct concept from the YAML anchors and aliases this record governs
 * link:../configuration.adoc[Configuration Reference]: the refuse-to-start boot contract
 * `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/load/ConfigLoader.java`: `withinExpansionLimits` and `hardenedYamlFactory`
+* `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/config/NeutralPolicyConfigSource.java`: `hardenedLoaderOptions`, the limits of the third read

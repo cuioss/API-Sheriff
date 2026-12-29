@@ -171,8 +171,8 @@ image::../resources/diagrams/protocol-handling.svg[Protocol handling for HTTP an
   emitted as *trailers-only* gRPC responses
   (link:observability-and-errors.adoc#_grpc_error_contract[gRPC Rejections]).
 
-* *GraphQL.* Routed and forwarded as standard HTTP across all proxyable verbs, applying body-size
-  caps and path/header checks without parsing GraphQL ASTs.
+* *GraphQL.* Routed and forwarded exactly as an `http` route, on the methods the route admits,
+  applying the body-size cap and the path/header checks without parsing GraphQL ASTs.
 
 Connections whose SNI is listed in `tls.passthrough_sni` are relayed at L4 and never reach the route
 table (link:tls-and-inbound-security.adoc#_tls_edge_accept_time_sni_split[TLS Edge]).

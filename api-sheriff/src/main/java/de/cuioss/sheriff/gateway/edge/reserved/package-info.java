@@ -14,9 +14,9 @@
  * limitations under the License.
  */
 /**
- * The gateway's own reserved paths: the OIDC reserved paths of the server-mode BFF runtime and the
- * application portal, answered ahead of the route table, and the bounded event-loop read of the one
- * body-carrying reserved POST (back-channel logout).
+ * The gateway's own reserved paths: the OIDC reserved paths of the BFF runtime, in either session
+ * mode, and the application portal, answered ahead of the route table, and the bounded event-loop
+ * read of the one body-carrying reserved POST (back-channel logout).
  * <p>
  * <strong>Contents.</strong> The {@link de.cuioss.sheriff.gateway.edge.reserved.ReservedBodyReader}
  * that reads the back-channel logout body under its byte ceiling and deadline, and the

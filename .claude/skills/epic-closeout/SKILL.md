@@ -48,9 +48,9 @@ Five preconditions, all of them before any write:
    directory it returns exists.
 2. **The epic's plans have all landed and been reconciled.** A close-out that runs while a plan is
    still in flight disposes of defects the plan is about to change, and sweeps a ledger that is
-   about to gain rows. Read `$EPIC/status.json` and `$EPIC/epic.md`; check `$EPIC/plans/` against
-   `$EPIC/archive/plans-shipped/` and `$EPIC/archive/plans-struck/`, and `$EPIC/inbox/` for an
-   undrained OUTBOX. **Any plan not yet in a terminal state stops the close-out.**
+   about to gain rows. Read `$EPIC/status.json` and `$EPIC/epic.md`; check the status of every row in
+   `$EPIC/queue/` (a landed plan's row and spec sit in `$EPIC/queue/archive/` and
+   `$EPIC/plans/archive/`), and `$EPIC/inbox/` for an undrained OUTBOX. **Any plan not yet in a terminal state stops the close-out.**
 3. **The operator has asked for it, on this epic.** Say which slug you are about to close out and
    what the sweep will touch — the successor epics' trees included — before touching anything.
 4. **The epic's close-out state document exists and has been read** — conventionally
@@ -183,9 +183,8 @@ survives:
 $EPIC/archive/lessons-consumed/{lesson-id}.md
 ```
 
-A fourth sibling alongside `archive/bundle-handoffs/`, `archive/plans-shipped/` and
-`archive/plans-struck/`, following the same principle those three already embody — **this tree
-relocates, it does not destroy.**
+A sibling of `archive/bundle-handoffs/`, following the principle the orchestrator's own
+`plans/archive/` and `queue/archive/` embody — **this tree relocates, it does not destroy.**
 
 **Per lesson, in this order — persist, then remove:**
 

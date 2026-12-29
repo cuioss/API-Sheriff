@@ -489,8 +489,8 @@ closes it.
 
 The defect was in the fixtures, and it was one call: they bound their ephemeral server with the
 single-argument `listen(0)` overload while the client in the same fixture dialled `127.0.0.1`. Within
-the guarded set, 22 sites across 9 files now bind through `LoopbackHost.ADDRESS` in
-`de.cuioss.sheriff.gateway.testsupport`. That is the guarded scope, not a tree-wide total: four named
+the guarded set, every ephemeral listener binds through `LoopbackHost.ADDRESS` in
+`de.cuioss.sheriff.gateway.testsupport`. That is the guarded scope, not the whole tree: four named
 sites in `TlsEdgeProducerTest` deliberately still bind the wildcard, because the TLS edge that class
 exercises is the production listener, which binds the wildcard.
 

@@ -537,9 +537,10 @@ link:compose-sample.adoc#_reading_the_container_health_signal[Reading the contai
 
 The knob that *does* break it is the management *port*: the probe targets `9000` as a compiled-in
 constant, so a deployment moving `QUARKUS_MANAGEMENT_PORT` makes the baked check fail closed -- never
-healthy -- until the image is rebuilt against the new port. Overriding the `HEALTHCHECK` does not
-help, because the override still runs the same executable and that binary probes the constant it was
-built with.
+healthy -- until the image is rebuilt against the new port. Overriding the `HEALTHCHECK` with the
+image's own `--health-probe` does not help, because that binary probes the constant it was built
+with; an override helps only as an exec-form command that runs a probe you mount yourself against the
+new port (link:tls-edge.adoc#_the_port_is_not_in_gateway_yaml[TLS Edge -- The port is not in `gateway.yaml`]).
 
 == Where the rest of this lives
 

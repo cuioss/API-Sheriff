@@ -209,6 +209,7 @@ that starts need not be the one that was verified. A deployment pinned to one pl
 docker run -d --name api-sheriff \
   --cap-drop=ALL \
   --security-opt=no-new-privileges \
+  --ulimit nofile=16384:16384 \
   -p 8443:8443 -p 127.0.0.1:9000:9000 \
   -v /etc/api-sheriff/config:/app/sheriff-config:ro \
   -v /etc/api-sheriff/certs:/app/certificates:ro \
@@ -222,13 +223,15 @@ docker run -d --name api-sheriff \
 
 The recipe above is the *terminating* deployment -- Quarkus itself terminates TLS on 8443. If your
 `gateway.yaml` declares `tls.passthrough_sni`, the SNI front listener takes 8443 and the terminated
-listener must move, or the two collide on the same port at start-up. Add one variable:
+listener must move, or the two collide on the same port at start-up. Add one variable, and raise the
+descriptor limit, because each terminated connection then holds three descriptors:
 
 [source,bash]
 ----
 docker run -d --name api-sheriff \
   --cap-drop=ALL \
   --security-opt=no-new-privileges \
+  --ulimit nofile=32768:32768 \
   -p 8443:8443 -p 127.0.0.1:9000:9000 \
   -v /etc/api-sheriff/config:/app/sheriff-config:ro \
   -v /etc/api-sheriff/certs:/app/certificates:ro \
@@ -250,10 +253,27 @@ because the artifact needs neither: it runs as `nonroot`, binds only the unprivi
 9000, and, being distroless, contains no setuid binary that a privilege escalation could reach.
 Dropping both is free here, so there is no reason to run without them.
 
+`--ulimit nofile` gives the process the file descriptors its connection cap needs. `Dockerfile.native`
+declares no limit, so without the flag the container runs under whatever the container runtime
+grants, and under a lower limit the process runs out of descriptors before the cap is reached. The
+values are the minimum at the default caps -- 16384 for the terminating recipe, 32768 under
+`tls.passthrough_sni` -- and the rule behind them is the _Descriptor sizing_ of the connection cap in
+link:edge-security.adoc#_edge_hardening_defaults[Edge security -- edge hardening defaults]; a raised
+`edge_hardening.admission_cap` needs more.
+
 Two further controls are worth adding once validated against your deployment, and are left out of
 the recipe above only because their correct values are deployment-specific: a read-only root
 filesystem (`--read-only` plus a writable `--tmpfs /tmp`) and explicit memory and CPU limits
 (`--memory`, `--cpus`). Both belong in any production orchestration manifest.
+
+[IMPORTANT]
+====
+*Neither recipe makes the gateway safe to expose directly.* The gateway sets no deadline on the
+arrival of a request head, and its connection cap has no per-source share: one source that completes
+its TLS handshakes and then sends no request head can hold every connection slot. Run the container
+behind a front proxy or load balancer that enforces its own request-head timeout -- see
+link:edge-security.adoc#_request_head_deadline[A front proxy times out the request head].
+====
 
 *The container reports its own health.* Both recipes above inherit the image's `HEALTHCHECK` without
 naming it, so `docker ps` shows the gateway as `(health: starting)` for the first twenty seconds and
@@ -276,10 +296,11 @@ no runtime one.
 One override interacts with it. The baked probe targets port `9000` as a compiled-in constant --
 deliberately, so that it reads no configuration and can answer before the application has read any.
 Setting `QUARKUS_MANAGEMENT_PORT` to something else therefore moves the management interface without
-moving the probe, and the container will never report healthy however well it is serving. The only
-remedy is an image rebuilt against the new port. Overriding the `HEALTHCHECK` does not reach it,
-because the override still names the one executable the image carries and that binary probes the
-constant it was built with.
+moving the probe, and the container will never report healthy however well it is serving.
+Overriding the `HEALTHCHECK` with the image's own `--health-probe` does not help, because that
+binary probes the constant it was built with. Rebuild the image against the new port, or override the
+health check with an exec-form command that runs a probe you mount yourself against the new port
+(link:tls-edge.adoc#_the_port_is_not_in_gateway_yaml[TLS Edge -- The port is not in `gateway.yaml`]).
 
 The full deployment-bound knob set -- which values the deployment owns and which `gateway.yaml`
 owns -- is enumerated in link:environment-variable-overrides.adoc[Environment-variable overrides].

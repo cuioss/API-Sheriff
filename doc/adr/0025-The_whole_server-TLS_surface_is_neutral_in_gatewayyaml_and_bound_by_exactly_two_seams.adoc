@@ -17,8 +17,8 @@
 
 // Authoring discipline (see manage-adr SKILL.md → "Authoring Discipline"):
 // ADRs are durable architectural statements, not incident write-ups. No PR numbers,
-// commit SHAs, dates, or lesson IDs anywhere in the body. CLAUDE.md's "current state
-// only" rule applies — describe the architecture, not the chronology.
+// commit SHAs, dates, or lesson IDs anywhere in the body. The "current state only" rule of
+// doc/development/adr-writing.adoc applies — describe the architecture, not the chronology.
 
 == Status
 
@@ -230,7 +230,7 @@ A configuration surface earns its neutrality by being *bound*, and it earns its 
 
 * link:0011-gatewayyaml_exposes_JWKS_trust_and_egress_as_neutral_names_bound_by_the_deployment.adoc[ADR-0011]: the neutral-name ruling this decision extends
 * link:0017-Accept-time_SNI_split_at_a_dedicated_front_listener_passthrough_relays_opaquely_at_L4_everything_else_terminates_internally.adoc[ADR-0017]: the split whose port ownership keeps the terminated listener's port deployment-bound, and whose front listener terminates nothing
-* link:0005-module-structure.adoc[ADR-0005]: the framework-bound edge seam
+* link:0005-module-structure.adoc[ADR-0005]: the framework-bound edge seam the two seams were placed behind. Superseded by link:0062-Platform_mechanisms_are_preferred_over_hand-rolled_equivalents_and_the_framework-agnostic_core_rule_is_retired.adoc[ADR-0062], which retires the framework-agnostic core rule and its gate
 * link:../configuration.adoc[Configuration reference]: the `tls` and `management` field contracts and the per-key verdict table
 * link:../architecture/tls-and-inbound-security.adoc#_server_tls_policy_binding[Architecture]: the two binding seams and the ordering constraint that the projecting source runs before CDI
 * link:../user/tls-edge.adoc[TLS edge operator guide]: the neutral TLS policy keys and the plain-HTTP management opt-out

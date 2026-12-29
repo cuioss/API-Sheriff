@@ -44,6 +44,10 @@ Each record gets exactly one verdict:
 A *superseded* record is kept and marked: its status names the record that supersedes it. It is
 never edited into the history of the new decision.
 
+A record that supersedes only part of another says so in its own `== Status` section and leaves the
+`supersedes` metadata empty: that field names records superseded as a whole. The status of the
+other record states which part stays accepted and which record supersedes the rest.
+
 The status states the shipped state. A `Proposed` record whose decision the code implements is
 flipped to `Accepted`.
 
@@ -147,6 +151,19 @@ Records follow a writing rule in the spirit of ASD-STE100 (Simplified Technical 
 
 The rule shortens how a record says things. It never removes a "why not X" step: each rejected
 alternative keeps its reason, however long the reason is.
+
+[[_current_state_only]]
+=== Current state only
+
+A record describes the architecture, not the chronology of how it was reached. The comment block
+under the metadata of a record refers to this rule.
+
+* The record carries no pull-request number, no issue number of this repository, no commit id, no
+  workflow run id, no date and no lesson id. This holds for the status and for every heading too.
+* An amendment section states what holds now and why. Its heading names the subject, not the day.
+* A fact that was measured on one version of a library is written as measured, for example
+  "measured on quarkus-vertx-http 3.40.1". It is not written as a property of the version the build
+  uses now.
 
 [[_term_list]]
 == Term List

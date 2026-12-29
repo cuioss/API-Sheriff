@@ -166,7 +166,7 @@ configuration. Each has its own design section:
 | ADR | Decision
 
 | link:adr/0001-java25-runtime-baseline.adoc[ADR-0001]
-| Compile and run on Java 25 (LTS) for the full virtual-thread benefit; CI covers Java 25 and 26.
+| Compile and run on Java 25 (LTS) for the full virtual-thread benefit; CI builds on Java 25 and on every newer release `.github/project.yml` lists.
 
 | link:adr/0003-forwarded-headers.adoc[ADR-0003]
 | Accept both `Forwarded` and `X-Forwarded-*`, normalise them behind a trusted-proxy allowlist, emit `X-Forwarded-*` by default.
@@ -184,7 +184,7 @@ configuration. Each has its own design section:
 | Anchors: disjoint path namespaces in `gateway.yaml` carrying an inherited, non-weakenable policy floor, erased into the route table at boot.
 
 | link:adr/0008-data-plane-transport.adoc[ADR-0008]
-| Data plane on the Vert.x `HttpClient` shared per upstream tuple; per-route SmallRye Fault Tolerance; no gateway-side response cache; `cui-http` client is control-plane only.
+| Data plane on the Vert.x `HttpClient` shared per upstream tuple; SmallRye Fault Tolerance retry and timeout around the gateway's own fixed circuit breaker (ADR-0064); no gateway-side response cache; `cui-http` client is control-plane only.
 
 | link:adr/0009-asymmetric-alias-resolution-failure.adoc[ADR-0009]
 | An unresolvable enabled-endpoint alias aborts boot; an unresolvable `passthrough_sni` alias is skipped; the validator is the single reporter.
@@ -237,8 +237,9 @@ configuration. Each has its own design section:
 
 NOTE: Each record's own `== Status` section is authoritative for its status. This index is *not exhaustive* -- most records in link:adr/[`doc/adr/`] have no row here.
 Treat the directory as the authoritative list and this table as a curated entry point; a record without a
-row is not a withdrawn decision. Ordinals are never reused, so a gap in the numbering is a
-record that was moved into developer documentation or merged into another record.
+row is not a withdrawn decision. Ordinals are never reused. Ordinals 2, 12, 21, 22, 30, 31, 56 and
+65 are not in use: each was issued, and its record was later removed from `doc/adr/`. Seven of them
+were moved into developer documentation and one was merged into another record.
 
 == Reading Order
 

@@ -72,7 +72,7 @@ A CDI bean has a different lifecycle. It exists in every mode, so the store and 
 
 === How far CDI is adopted
 
-At the commit this decision was made on (`90a89a5d`), 16 production files carried a CDI annotation that defines a bean, a producer, an injection point or an observer, and 8 of them were in the `tls` package. Two further files imported a CDI type without being a bean: `GatewayValidator` declared a qualifier, and `AuthenticationStage` took a `jakarta.inject.Provider`.
+When this decision was made, 16 production files carried a CDI annotation that defines a bean, a producer, an injection point or an observer, and 8 of them were in the `tls` package. Two further files imported a CDI type without being a bean: `GatewayValidator` declared a qualifier, and `AuthenticationStage` took a `jakarta.inject.Provider`.
 
 The decision adds one bean, `GatewayJson`, and converts nothing else. The session store and the session binding stay producer-built for the reason above, and the pre-boot configuration path stays hand-built for the reason in the table.
 

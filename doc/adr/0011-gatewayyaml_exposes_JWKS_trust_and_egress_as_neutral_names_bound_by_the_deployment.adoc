@@ -17,8 +17,8 @@
 
 // Authoring discipline (see manage-adr SKILL.md → "Authoring Discipline"):
 // ADRs are durable architectural statements, not incident write-ups. No PR numbers,
-// commit SHAs, dates, or lesson IDs anywhere in the body. CLAUDE.md's "current state
-// only" rule applies — describe the architecture, not the chronology.
+// commit SHAs, dates, or lesson IDs anywhere in the body. The "current state only" rule of
+// doc/development/adr-writing.adoc applies — describe the architecture, not the chronology.
 
 == Status
 
@@ -155,6 +155,6 @@ The unifying principle: the gateway configuration is the product's configuration
 * link:../security-threat-model.adoc[Security threat model]: GW-05 and BFF-07, which record the egress guard, the derived allowance and its accepted trade-off
 * link:../technical_aspects.adoc#_upstream_security_default_changes[Technical aspects, adopting upstream security-default changes]: the policy on upstream security defaults, which the derived allowance does not engage
 * link:0063-An_unknown_key_id_triggers_one_bounded_JWKS_refresh_per_issuer_and_the_refresh_cadence_is_configurable.adoc[ADR-0063]: the bounded refresh on an unknown key id and the two refresh keys
-* link:0005-module-structure.adoc[ADR-0005]: the framework-bound edge seam that keeps runtime-specific assembly at the boundary
+* link:0005-module-structure.adoc[ADR-0005]: the framework-bound edge seam this record placed the runtime-specific assembly behind. Superseded by link:0062-Platform_mechanisms_are_preferred_over_hand-rolled_equivalents_and_the_framework-agnostic_core_rule_is_retired.adoc[ADR-0062], which retires the framework-agnostic core rule and its gate
 * `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/auth/TokenValidatorProducer.java`: the egress allowance and the loader configuration
 * `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/auth/JwksTrustProfileResolver.java`: the single trust-profile seam

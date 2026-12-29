@@ -17,8 +17,8 @@
 
 // Authoring discipline (see manage-adr SKILL.md → "Authoring Discipline"):
 // ADRs are durable architectural statements, not incident write-ups. No PR numbers,
-// commit SHAs, dates, or lesson IDs anywhere in the body. CLAUDE.md's "current state
-// only" rule applies — describe the architecture, not the chronology.
+// commit SHAs, dates, or lesson IDs anywhere in the body. The "current state only" rule of
+// doc/development/adr-writing.adoc applies — describe the architecture, not the chronology.
 
 == Status
 
@@ -122,8 +122,8 @@ outside the gateway.
 === Risks
 
 * *The step-up leg still requests the static `oidc.scopes`.* An RFC 9470 re-drive requests `oidc.scopes` rather than the session's active set, as under
-  ADR-0048. The session-side lookup that re-drive uses is unwired, so no live path narrows a session through it, and the step-up pending record states the
-  static set it requested.
+  ADR-0048. The step-up path's upstream-signalled trigger reaches that re-drive (ADR-0086), so a session widened beyond `oidc.scopes` is narrowed back to
+  them by such a step-up. The step-up pending record states the static set it requested.
 * *Granted scopes accumulate across endpoints.* Unchanged from ADR-0048: a session carries every scope granted to it, and per-endpoint token narrowing is
   out of scope.
 

@@ -51,7 +51,7 @@ An earlier proposed form of this record separated the compile target from the ru
 
 * Every build, CI and native stage needs JDK 25 or newer, and no Java 21 fallback leg exists. A contributor on an older JDK must upgrade.
 * Native-image builds depend on a Mandrel or GraalVM distribution for the JDK 25 line on the target platform. Verify that it is published before pinning, and re-verify when the Mandrel pin advances.
-* A forward-compatibility leg can go red on a JDK the project does not ship on. Treat such a failure as a signal, pin or skip it with a tracked issue, and keep the leg present. It is not a release blocker.
+* A forward-compatibility leg can go red on a JDK the project does not ship on. No leg of the matrix is allowed to fail, so a red newer leg fails the build as a red 25 leg does. The remedy is a fix, or the removal of that version from `maven-build.java-versions` until the fix exists.
 
 === When this is revisited
 

@@ -150,9 +150,9 @@ Each refusal has no body; like every response on the route, it carries the route
 refreshed session cookie. The rules are checked in a fixed order -- the method,
 the HTTP version, the upgrade headers, repeated handshake fields, the WebSocket version, the key, the
 declared body length, the request URI -- and the first one broken decides the answer. The last two,
-and the exact form the upgrade headers must take, mirror what the gateway's HTTP stack
-(vertx-core 4.5.34) would itself refuse in a handshake, so a request the gateway lets through is not
-refused by the stack after the upstream was dialled. A
+and the exact form the upgrade headers must take, mirror what the gateway's HTTP stack would itself
+refuse in a handshake, so a request the gateway lets through is not refused by the stack after the
+upstream was dialled. A
 WebSocket can only be opened over HTTP/1.1, so a client that negotiated HTTP/2 with the gateway has to
 offer HTTP/1.1 for its WebSocket connections.
 
