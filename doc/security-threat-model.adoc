@@ -1550,10 +1550,9 @@ A relay is as exposed as its slowest side. Each case below is bounded in the edg
 
 *Residual.* An HTTP/2 client whose TCP connection takes nothing holds the reset of its stream unsent
 as well. Its stream is ended in the gateway and the upstream exchange is released, but the connection
-itself stays until the listener's idle timeout closes it. The same holds for the connection of a
-WebSocket peer that reads nothing: the relay ends at its idle timeout and its permits come back, while
-the close frame written to that peer waits for a flush, so its connection stays until the peer takes
-it or the listener's idle timeout closes it.
+itself stays until the listener's idle timeout closes it. For a WebSocket peer that reads nothing,
+the relay ends at its idle timeout and its permits come back; the close frame written to that peer
+waits for a flush, and the relay closes what is left of the connection ten seconds after it ended.
 
 The read-stall bound is a fixed 30 s and is not metered: the cut-off is written to the debug log only.
 A client that drains its queue once in every 30 s is served for as long as it keeps that up, and

@@ -1178,12 +1178,15 @@ public final class TerminalDispatch {
      * {@link #LATE_BODY_REFUSAL_KEY} keeps {@link #failRelay} from ending it afterwards.
      * <p>
      * <strong>A body still arriving at the request-body deadline, or read again after it passed</strong>
-     * ({@link EventType#REQUEST_BODY_TIMEOUT}): the relay is ended through the one end rule, and the status
-     * the upstream sent stands. The reset of the upstream request that follows this callback fails the
-     * relay, and {@link #failRelay} ends the client response through {@link ResponseEnds#endResponse} — on
-     * HTTP/2 the stream is then reset with {@code NO_ERROR}. A client response whose head has not been
-     * written yet — the upstream sent its head but no body byte had been relayed, or the relay had not
-     * started — is ended with the upstream's status and no body, never answered {@code 502}: the event
+     * ({@link EventType#REQUEST_BODY_TIMEOUT}): the status the upstream sent stands. The reset of the
+     * upstream request that follows this callback fails the relay, and what {@link #failRelay} does then
+     * depends on the head. A client response whose head is already written cannot be completed and is
+     * aborted ({@link ResponseEnds#abortTruncatedResponse}) — an HTTP/1.x connection is closed, an HTTP/2
+     * stream is reset with {@code CANCEL} — and never ended as a whole answer. A client response whose
+     * head has not been written yet — the upstream sent its head but no body byte had been relayed, or
+     * the relay had not started — is ended with the upstream's status and no body through
+     * {@link ResponseEnds#endResponse}, on HTTP/2 followed by a {@code NO_ERROR} reset, never answered
+     * {@code 502}: the event
      * stashed under {@link #LATE_BODY_REFUSAL_KEY}, recorded here before the reset, tells
      * {@code failRelay} so. The body behind it was not read, so an HTTP/1.x connection is recorded as
      * retired here, before that reset, in the synchronized retired set only
