@@ -216,6 +216,20 @@ class EdgeAdmissionTest {
         }
 
         @Test
+        @DisplayName("a clock reading equal to the never-warned marker still opens one window only")
+        void clockAtTheMarkerValueOpensOneWindow() {
+            nanos.set(Long.MIN_VALUE);
+            IntStream.range(0, SMALL_CAP).forEach(_ -> assertTrue(small.tryAdmit(), "precondition: the cap admits"));
+            small.tryAdmit();
+
+            nanos.incrementAndGet();
+            small.tryAdmit();
+
+            assertEquals(1L, warnCount(EdgeAdmission.Refusal.CAP),
+                    "the refusal one nanosecond after a warning written at Long.MIN_VALUE is inside its window");
+        }
+
+        @Test
         @DisplayName("an admitted request writes no refusal record")
         void admittedRequestWritesNoRefusalRecord() {
             boolean admitted = small.tryAdmit();

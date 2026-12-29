@@ -306,7 +306,9 @@ link:../configuration/tls-and-egress.adoc#_management[Configuration -- `manageme
   `"<no-route>"`: a request the admission cap or the shutdown drain refuses `503` (`5xx`; logged as
   `WARN ApiSheriff-156`, at most once per 60 s per reason), and a request of a blocked source answered
   `429` (`4xx`; also on `sheriff_errors_total` as `SOURCE_BLOCKED`). A connection that a framing
-  rejection retired is closed without an answer and is not a request on this series.
+  rejection retired is closed without an answer and is not a request on this series. Neither is an
+  established WebSocket relay: the upgrade takes the connection over, so no HTTP response ends and
+  nothing is counted or timed for it; a refused upgrade is answered over HTTP and is counted.
 
 | `sheriff_request_duration_seconds{route}`
 | Request latency timer and histogram per route. The two refusals before admission are timed too,

@@ -43,7 +43,8 @@ import org.junit.jupiter.api.Test;
  * must say why. Only listing blocks are read: prose may quote the unbound form to warn against it.
  * A publication is read in the spellings Docker and Compose accept: {@code -p} and {@code --publish},
  * with a space, an equals sign or nothing before the value, with or without quotes and a
- * {@code /tcp} suffix, a bare container port, and an entry of a Compose {@code ports:} list.
+ * {@code /tcp} suffix, a bare container port, and an entry of a Compose {@code ports:} list, with or
+ * without a trailing comment.
  * <p>
  * <strong>What it does not see.</strong> A recipe that exposes the port without naming it:
  * {@code -P} / {@code --publish-all}, {@code --network host}, a port range that contains 9000, a value
@@ -69,13 +70,13 @@ class ContainerRecipeContractTest {
     private static final Pattern PUBLISH_OPTION = Pattern
             .compile("(?<![\\w-])(?:--publish|-p)(?:\\s+|=)?([\"']?[\\w.:\\[\\]/]+[\"']?)");
     /** An entry of a Compose {@code ports:} list in its short form. */
-    private static final Pattern COMPOSE_PORT_ENTRY = Pattern.compile("^\\s*-\\s+([\"']?[\\d.:\\[\\]/a-z]+[\"']?)\\s*$");
+    private static final Pattern COMPOSE_PORT_ENTRY = Pattern
+            .compile("^\\s*-\\s+([\"']?[\\d.:\\[\\]/a-z]+[\"']?)\\s*(?:#.*)?$");
     private static final String MANAGEMENT_PORT = "9000";
     private static final List<String> LOOPBACK_BINDS = List.of("127.0.0.1:", "[::1]:");
     private static final String LISTING_DELIMITER = "----";
     private static final String NO_USER = "<none>";
     private static final Pattern USER_INSTRUCTION = Pattern.compile("(?i)^\\s*USER\\s+(\\S+)\\s*$");
-    private static final Pattern FROM_INSTRUCTION = Pattern.compile("(?i)^\\s*FROM\\s+.*$");
     private static final Pattern NUMERIC_NON_ROOT_USER = Pattern.compile("[1-9][0-9]*(:[0-9]+)?");
 
     /** The documents whose recipes publish the management port today; each must still be read. */
@@ -128,6 +129,7 @@ class ContainerRecipeContractTest {
                 "    ports:",
                 "      - \"9009:9000\"",
                 "      - \"127.0.0.1:9000:9000\"",
+                "      - \"9011:9000\" # management",
                 "      - 8443:8443",
                 LISTING_DELIMITER,
                 "prose quoting `-p 9010:9000` outside a listing block");
@@ -136,7 +138,7 @@ class ContainerRecipeContractTest {
 
         assertEquals(List.of("9000:9000", "127.0.0.1:9000:9000", "9443:9000", "0.0.0.0:9000:9000", "9001:9000",
                         "9002:9000", "9003:9000", "9004:9000", "9000", "9005:9000", "9006:9000", "[::]:9007:9000",
-                        "[::1]:9008:9000", "9009:9000", "127.0.0.1:9000:9000"), found,
+                        "[::1]:9008:9000", "9009:9000", "127.0.0.1:9000:9000", "9011:9000"), found,
                 "every publication of container port 9000 in the listing block, and nothing else: not port "
                         + "90000, not host port 9000 mapped to another container port, not the prose line");
     }
@@ -261,7 +263,7 @@ class ContainerRecipeContractTest {
         String user = NO_USER;
         for (String line : dockerfileLines) {
             Matcher instruction = USER_INSTRUCTION.matcher(line);
-            if (FROM_INSTRUCTION.matcher(line).matches()) {
+            if (line.strip().regionMatches(true, 0, "FROM ", 0, 5)) {
                 user = NO_USER;
             } else if (instruction.matches()) {
                 user = instruction.group(1);

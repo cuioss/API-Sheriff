@@ -431,8 +431,14 @@ jobs:
       # job summary, so each leg of a release records which builder it compiled with.
       - name: Record the native builder image
         run: |
-          BUILDER="$(sed -n 's/^quarkus\.native\.builder-image[[:space:]]*=[[:space:]]*//p' api-sheriff/src/main/resources/application.properties)"
-          if [ "$(printf '%s\n' "$BUILDER" | wc -l)" -ne 1 ] || ! printf '%s\n' "$BUILDER" | grep -Eq '^[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$'; then
+          PROPERTIES=api-sheriff/src/main/resources/application.properties
+          DECLARED="$(grep -c '^[[:space:]]*quarkus\.native\.builder-image[[:space:]]*[=:]' "$PROPERTIES" || true)"
+          if [ "$DECLARED" -ne 1 ]; then
+            echo "::error::quarkus.native.builder-image is declared ${DECLARED} times in ${PROPERTIES}; it must be declared once."
+            exit 1
+          fi
+          BUILDER="$(sed -n 's/^[[:space:]]*quarkus\.native\.builder-image[[:space:]]*[=:][[:space:]]*//p' "$PROPERTIES")"
+          if ! printf '%s\n' "$BUILDER" | grep -Eq '^[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$'; then
             echo "::error::quarkus.native.builder-image is '${BUILDER}': it must be one reference pinned by tag and digest."
             exit 1
           fi

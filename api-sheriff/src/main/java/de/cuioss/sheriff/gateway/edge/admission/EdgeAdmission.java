@@ -256,7 +256,9 @@ public final class EdgeAdmission {
         long now = nanoClock.getAsLong();
         long last = lastWarn.get();
         boolean windowOpen = last == NEVER_WARNED || now - last >= REFUSAL_WARN_INTERVAL.toNanos();
-        if (windowOpen && lastWarn.compareAndSet(last, now)) {
+        // A clock reading equal to the marker is stored one nanosecond later, so the marker never
+        // stands for a warning that was written.
+        if (windowOpen && lastWarn.compareAndSet(last, now == NEVER_WARNED ? now + 1 : now)) {
             LOGGER.warn(ApiSheriffLogMessages.WARN.ADMISSION_REFUSED, refusal.token(), refusal.description(),
                     Long.toString(REFUSAL_WARN_INTERVAL.toSeconds()));
         } else {

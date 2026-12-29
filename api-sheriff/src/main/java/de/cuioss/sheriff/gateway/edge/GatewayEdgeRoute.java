@@ -635,7 +635,7 @@ public class GatewayEdgeRoute {
             // itself closes the connection, and no further request of it is handled in between.
             connectionRetirement.recordRetirement(ctx);
             // Refused before admission, so the end handler below is never installed for it: the request
-            // is counted here, or sheriff_requests_total would not hold every request the edge answered.
+            // is counted here, or sheriff_requests_total would miss a request the edge answered over HTTP.
             rejectionReporter.recordRequestMetrics(ctx, arrivedNanos);
             return;
         }

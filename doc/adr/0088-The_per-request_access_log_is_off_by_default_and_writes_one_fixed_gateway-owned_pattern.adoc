@@ -25,7 +25,8 @@ That holds for the gateway's own meters and for nothing else Quarkus would add: 
 one catch-all route, so it is switched off in the shipped `application.properties`
 (`quarkus.micrometer.binder.http-server.enabled=false`). "Every request" includes the two the edge
 refuses before admission, the `503` of a full admission cap or a drain and the `429` of a blocked
-source; both are counted under the `<no-route>` route.
+source; both are counted under the `<no-route>` route. It does not include an established WebSocket
+relay, whose upgrade ends no HTTP response.
 Operators asked for the per-request record an access log gives. Quarkus ships one: the HTTP layer
 writes a line per request when `quarkus.http.access-log.enabled` is `true`, in the format
 `quarkus.http.access-log.pattern` names.

@@ -82,7 +82,9 @@ import org.jspecify.annotations.Nullable;
  * {@link EventType#SOURCE_BLOCKED}, like every other categorized rejection, with the
  * {@value #NO_ROUTE} route label — it is refused before route selection. It is counted on
  * {@value #REQUESTS_TOTAL} as well, and so is a request refused at admission, both under the
- * {@value #NO_ROUTE} route: {@value #REQUESTS_TOTAL} holds every request the edge answered.
+ * {@value #NO_ROUTE} route: {@value #REQUESTS_TOTAL} holds every request the edge answered with an
+ * HTTP response. An established WebSocket relay is the one exception: the upgrade takes the connection
+ * over, the HTTP response never ends, and the relay is not counted on this series.
  * Route cardinality is bounded (route id is a config-fixed label; unmatched requests share the
  * fixed {@value #NO_ROUTE} value) and every other label draws from a fixed set — the
  * {@code method} label of {@value #REQUESTS_TOTAL} is an {@link HttpMethod} enum name or the single

@@ -59,6 +59,19 @@ class ComposeSampleVariantGuardWiringTest {
                     + "(?:(?!</execution>).)*?<skip>false</skip>",
             Pattern.DOTALL);
 
+    /** A further profile activated by another value of the property, as a later variant would add it. */
+    private static final String SECOND_VARIANT_PROFILE = """
+            <profile>
+                <id>compose-sample-variant-two</id>
+                <activation>
+                    <property>
+                        <name>compose-sample.variant</name>
+                        <value>plain-http</value>
+                    </property>
+                </activation>
+            </profile>
+            """;
+
     /** The guard as the POM writes it; the divergence cases replace it. */
     private static final String SHIPPED_GUARD = "<regex>base|auth-fronted</regex>";
 
@@ -86,6 +99,9 @@ class ComposeSampleVariantGuardWiringTest {
                         "a guard that refuses the default would fail every plain run"),
                 () -> assertEquals(1, guardFailures(pom.replace("<skip>false</skip>", "<skip>true</skip>")).size(),
                         "a skipped guard refuses nothing"),
+                () -> assertEquals(1, guardFailures(pom.replace("</profiles>", SECOND_VARIANT_PROFILE + "</profiles>"))
+                        .size(), "a second value-activated variant the guard does not accept"),
+                () -> assertNotEquals(pom, pom.replace("</profiles>", ""), "control: the POM has a profiles section"),
                 () -> assertFalse(guardFailures(pom.replace("<requireProperty>", "<requireOther>")).isEmpty(),
                         "a missing guard is reported"),
                 () -> assertNotEquals(pom, pom.replace(SHIPPED_GUARD, ""),
@@ -99,12 +115,17 @@ class ComposeSampleVariantGuardWiringTest {
         Matcher guard = GUARD.matcher(pom);
         Matcher fallback = DEFAULT_VALUE.matcher(pom);
         Matcher activation = ACTIVATION_VALUE.matcher(pom);
-        if (!guard.find() || !fallback.find() || !activation.find()) {
+        Set<String> activating = new TreeSet<>();
+        while (activation.find()) {
+            activating.add(activation.group(1));
+        }
+        if (!guard.find() || !fallback.find() || activating.isEmpty()) {
             return List.of("the requireProperty rule for " + VARIANT_PROPERTY + ", the default of the property or "
                     + "the value-activated profile is missing");
         }
         Set<String> accepted = new TreeSet<>(List.of(guard.group(1).split("\\|")));
-        Set<String> runnable = new TreeSet<>(List.of(fallback.group(1), activation.group(1)));
+        Set<String> runnable = new TreeSet<>(activating);
+        runnable.add(fallback.group(1));
         if (!accepted.equals(runnable)) {
             return List.of("the guard accepts " + accepted + " but the default and the variant profile make "
                     + runnable + " runnable");
