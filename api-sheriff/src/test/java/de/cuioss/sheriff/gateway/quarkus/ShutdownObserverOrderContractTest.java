@@ -22,9 +22,9 @@ import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.List;
 
+
 import de.cuioss.sheriff.gateway.edge.GatewayEdgeRoute;
 import de.cuioss.sheriff.gateway.tls.TlsEdgeProducer;
-
 import io.quarkus.runtime.ShutdownEvent;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.event.Observes;

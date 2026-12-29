@@ -27,6 +27,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
+
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -134,8 +135,8 @@ class ContainerRecipeContractTest {
         List<String> found = managementPublications(block);
 
         assertEquals(List.of("9000:9000", "127.0.0.1:9000:9000", "9443:9000", "0.0.0.0:9000:9000", "9001:9000",
-                "9002:9000", "9003:9000", "9004:9000", "9000", "9005:9000", "9006:9000", "[::]:9007:9000",
-                "[::1]:9008:9000", "9009:9000", "127.0.0.1:9000:9000"), found,
+                        "9002:9000", "9003:9000", "9004:9000", "9000", "9005:9000", "9006:9000", "[::]:9007:9000",
+                        "[::1]:9008:9000", "9009:9000", "127.0.0.1:9000:9000"), found,
                 "every publication of container port 9000 in the listing block, and nothing else: not port "
                         + "90000, not host port 9000 mapped to another container port, not the prose line");
     }

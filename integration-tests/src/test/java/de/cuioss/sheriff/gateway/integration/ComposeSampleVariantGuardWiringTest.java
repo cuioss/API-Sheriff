@@ -79,10 +79,10 @@ class ComposeSampleVariantGuardWiringTest {
 
         assertAll(
                 () -> assertEquals(1, guardFailures(pom.replace(SHIPPED_GUARD,
-                        "<regex>base|auth-fronted|plain-http</regex>")).size(),
+                                "<regex>base|auth-fronted|plain-http</regex>")).size(),
                         "a value the guard accepts and no profile runs"),
                 () -> assertEquals(1, guardFailures(pom.replace(SHIPPED_GUARD,
-                        "<regex>auth-fronted</regex>")).size(),
+                                "<regex>auth-fronted</regex>")).size(),
                         "a guard that refuses the default would fail every plain run"),
                 () -> assertEquals(1, guardFailures(pom.replace("<skip>false</skip>", "<skip>true</skip>")).size(),
                         "a skipped guard refuses nothing"),

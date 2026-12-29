@@ -19,7 +19,6 @@ import java.net.http.HttpClient;
 
 
 import de.cuioss.sheriff.token.client.config.ClientConfiguration;
-
 import io.vertx.core.Vertx;
 
 /**
