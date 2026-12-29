@@ -3,12 +3,12 @@
 > Part of the [release skill](../SKILL.md).
 
 Nothing here changes what a step requires; it records how the tools behave, so a step is not lost to a
-quirk that has been met before. Every item was met while cutting 0.2.5 and 0.2.6.
+quirk that has been met before.
 
 ## Builds go through the executor
 
-Maven is invoked only through the plan-marshall executor, never as `mvn` or `./mvnw` (`CLAUDE.md` § Build
-Commands). For the release that means:
+Maven is invoked only through the plan-marshall executor, never as `mvn` or `./mvnw` (`CLAUDE.md`,
+_Maven Runs Through the Executor_). For the release that means:
 
 - **A long build is daemon-routed and returns `status: running` with a job id after about 300 seconds.**
   That is *not* a verdict, and neither is an exit code of `0` next to it. Re-attach with a foreground,
@@ -39,7 +39,7 @@ Commands). For the release that means:
 ## Review bots and threads
 
 Every PR the release produces except the version-bump PR is reviewed by CodeRabbit (which gates the
-merge) and Sourcery (which does not). The rules of `CLAUDE.md` § Git Workflow apply: **every comment gets a
+merge) and Sourcery (which does not). The rules of `AGENTS.md`, _Git Workflow_, apply: **every comment gets a
 reply, every resolvable thread is resolved, nothing is merged over an unanswered one.**
 
 - List what is open: `python3 .plan/execute-script.py plan-marshall:tools-integration-ci:ci pr comments --pr-number <n> --unresolved-only`.
@@ -50,8 +50,8 @@ reply, every resolvable thread is resolved, nothing is merged over an unanswered
   then `resolveReviewThread(input:{threadId:$t})`. Verify the claim a comment makes against the code
   before answering — a correct comment is fixed and the reply names the commit; a wrong one is answered
   with the evidence.
-- **`skip-bot-review` does not silence Sourcery.** It commented on the version-bump PRs of both cuts
-  (the force-push race in the release job, the missing concurrency group). Those are the accepted
+- **`skip-bot-review` does not silence Sourcery.** It comments on version-bump PRs, for example on the
+  force-push race in the release job or the missing concurrency group. Those are the accepted
   residual risks ADR-0035 records; answer with that, resolve, and do not change the workflow inside a
   release.
 - **CodeRabbit's free-review limit.** A PR can get a `Review limit reached … next included review

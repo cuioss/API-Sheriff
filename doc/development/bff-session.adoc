@@ -580,7 +580,7 @@ shown stays marked as unobserved and carries no verdict.
 
 == Build and test
 
-The build commands and the pre-commit process are the ones in the repository `CLAUDE.md`. The
+The build commands and the pre-commit process are the ones in the repository `AGENTS.md`. The
 `bff.*` suites in the `api-sheriff` module tests cover each handler and codec directly, without a
 container.
 

@@ -32,7 +32,7 @@ which skips bot review):
 1. `python3 .claude/skills/release/check-image-pins.py --repo . --write`
 2. Read the diff. The script rewrites references, not prose: search the tree for every old version
    number and update the comments and documents that state it. ADRs record history and stay.
-3. Run the pre-commit process of `CLAUDE.md`, then
+3. Run both gates of `AGENTS.md`, _Before Every Commit_, then
    `python3 .plan/execute-script.py plan-marshall:build-maven:maven run --command-args "verify -Pintegration-tests -pl integration-tests -am"`.
 4. Prove what that run does not start: build `benchmarks/Dockerfile.k6-dashboard`, start the
    comparison lane if the APISIX pin moved, and run the compose sample (`-Pcompose-sample`) if one of
