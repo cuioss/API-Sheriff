@@ -41,6 +41,9 @@ Findings carried: 15 (1 HIGH, 7 MEDIUM, 6 LOW, 1 INFO). This is a deliberately l
    - QR-241 (INFO) [verdict: unsettled] — Minor points (ROUTE-20) — placeholder entry with no concrete claim — at n/a
    - Skills: pm-dev-java:java-core, pm-dev-java:java-quarkus, pm-dev-java:java-security, pm-documents:ref-asciidoc, pm-documents:ref-documentation
    - Persona: security-expert
+4. Residue of the PLAN-01 landing (#761, d55b4f9d), found by reading the merged code; confirm each point by a run before the fix. (a) BLOCKER candidate, reopens QR-006 and QR-060: edge/relay/WebSocketRelayStage.java resumeOnceDrained (about line 880) switches channel auto-read on for BOTH channels on every resume, also for a channel the relay never switched off, which may override the flow control of Vert.x for a paused connection; show with a test that runs a second hold and resume cycle with frames still queued whether the pending frames grow without bound, and restore auto-read only where the relay turned it off. (b) MAJOR: closeBoth (about line 963) switches reading on for both channels and never resumes the paused legs; a relay that ends while held back (idle timeout, upstream close, session end) against a peer that keeps sending and reads nothing may never complete its close; test a close while held. (c) MAJOR, QR-043 not fixed: edge/upstream/EgressClients.java spreads HTTP/2 streams to a further connection only past 100 concurrent streams, so a caller that opens and cancels calls in sequence still puts every RST_STREAM on one connection; fix it or correct the Javadoc of clientOptionsFor and the threat model to what holds, with a test of the cancel sequence. (d) QR-233 remainder: doc/adr/0077 and edge/admission/package-info.java. (e) QR-108 remainder: detection/SourceLedgerTest.java and edge/GatewayEdgeHeldAnswerBudgetTest.java. (f) statements that overstate: doc/security-threat-model.adoc on the bound of a WebSocket peer that does not read, and the class Javadoc of EgressClients (every client has a bounded wait queue; the WebSocket dialer has none).
+   - Skills: pm-dev-java:java-core, pm-dev-java:java-quarkus, pm-dev-java:java-security
+   - Persona: security-expert
 
 **Done when:**
 
@@ -50,6 +53,7 @@ Findings carried: 15 (1 HIGH, 7 MEDIUM, 6 LOW, 1 INFO). This is a deliberately l
 - `verify -Ppre-commit` and `verify` are green through the executor, and the tree carries no unattributed gate churn.
 - The pull request's open Sonar read at the head lists zero new-code issues and zero hotspots left to review, with the rules left open named. A failed read is recorded as `unknown`, never as `0`.
 - The landing message lists every finding id of this spec with one of: fixed (commit), not reproducible (evidence), deferred (reason and owner).
+- For deliverable 4: each of the points (a), (b) and (c) is either shown not to occur by a test that would fail if it did, named in the landing message, or fixed with a test that fails without the fix; (d), (e) and (f) are corrected; the landing message states the outcome per point.
 
 ## Standing Constraints
 
@@ -66,10 +70,15 @@ Findings carried: 15 (1 HIGH, 7 MEDIUM, 6 LOW, 1 INFO). This is a deliberately l
 ## Claim Labels
 
 - OBSERVED: QR-015 — When the upstream dies mid-body, the gateway ends the client response normally, so a cut-off answer looks complete (chunked) or the client hangs (Content-Length) — confirmed by the adversarial verification of the review at `1547a67d`; read at `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/terminal/TerminalDispatch.java` § `QR-015`
+  - verdict: corroborated | checked_at: d55b4f9d | by: quality-report-2026-12/cleanup | rescoped: n/a | evidence: archive/quality-report/findings.adoc § QR-015 carries Verdict Confirmed; that it still reproduces at the head is the HYPOTHESIS claim of this spec
 - OBSERVED: all 15 findings listed under Deliverables carry a verification verdict (confirmed, corrected, known or unsettled, flagged per item where not confirmed) recorded at `1547a67d` — read at `.plan/orchestrator/quality-report-2026-12/archive/quality-report/findings.adoc` § `QR-NNN` and `.plan/orchestrator/quality-report-2026-12/archive/quality-report/method-and-coverage.adoc`
+  - verdict: corroborated | checked_at: d55b4f9d | by: quality-report-2026-12/cleanup | rescoped: n/a | evidence: 15 finding ids under Deliverables (claim: 15); each has an entry in archive/quality-report/findings.adoc, whose header records every item as verified (missing: none)
 - OBSERVED: `f77c0834` differs from `1547a67d` only by the eight report files, which have since been moved into this epic's `archive/quality-report/` — read at `git diff --stat 1547a67d f77c0834`
+  - verdict: corroborated | checked_at: d55b4f9d | by: quality-report-2026-12/cleanup | rescoped: n/a | evidence: git diff --stat 1547a67d f77c0834: 8 files, all under doc/quality-report/
 - HYPOTHESIS: each finding still reproduces at the head the plan starts from — confirm/refute at the first file and symbol each finding names in its Deliverables line (verify-at-outline)
+  - verdict: unverifiable | checked_at: d55b4f9d | by: quality-report-2026-12/cleanup | rescoped: n/a | evidence: not read finding by finding; 6 of 16 files cited under Deliverables changed between f77c0834 and d55b4f9d (#758, #760, #761): ErrorResponseWriter.java, ResponseStage.java, TerminalDispatch.java, security-threat-model.adoc, endpoint-routes.adoc, portal.adoc; the lane confirms each finding before it builds on it
 - HYPOTHESIS: the recommendation recorded for each finding is the right fix — confirm/refute at `.plan/orchestrator/quality-report-2026-12/archive/quality-report/findings.adoc` § `QR-NNN` Recommendation against the implementing source (verify-at-outline)
+  - verdict: unverifiable | checked_at: d55b4f9d | by: quality-report-2026-12/cleanup | rescoped: n/a | evidence: a recommendation is confirmed by the fix and its test, which the plan writes; nothing to read before
 
 ## Expected Surface
 
@@ -101,6 +110,14 @@ Findings carried: 15 (1 HIGH, 7 MEDIUM, 6 LOW, 1 INFO). This is a deliberately l
 - OBSERVED: `doc/user/endpoint-routes.adoc`
 - OBSERVED: `doc/user/portal.adoc`
 - HYPOTHESIS: `doc/LogMessages.adoc` [append]
+- OBSERVED: `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/relay/WebSocketRelayStage.java`
+- OBSERVED: `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/upstream/EgressClients.java`
+- OBSERVED: `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/admission/package-info.java`
+- OBSERVED: `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/edge/relay/`
+- OBSERVED: `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/edge/upstream/EgressClientsTest.java`
+- OBSERVED: `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/detection/SourceLedgerTest.java`
+- OBSERVED: `api-sheriff/src/test/java/de/cuioss/sheriff/gateway/edge/GatewayEdgeHeldAnswerBudgetTest.java`
+- OBSERVED: `doc/adr/0077-The_unenforced_rate_limit_key_is_kept_parsed_and_warned_at_boot.adoc`
 
 ## Dependencies and Sequencing
 

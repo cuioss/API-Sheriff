@@ -66,6 +66,7 @@ Findings carried: 13 (3 MEDIUM, 6 LOW, 4 INFO). This is a deliberately large pla
 - OBSERVED: all 13 findings listed under Deliverables carry a verification verdict (confirmed, corrected, known or unsettled, flagged per item where not confirmed) recorded at `1547a67d` — read at `.plan/orchestrator/quality-report-2026-12/archive/quality-report/findings.adoc` § `QR-NNN` and `.plan/orchestrator/quality-report-2026-12/archive/quality-report/method-and-coverage.adoc`
 - OBSERVED: `f77c0834` differs from `1547a67d` only by the eight report files, which have since been moved into this epic's `archive/quality-report/` — read at `git diff --stat 1547a67d f77c0834`
 - HYPOTHESIS: each finding still reproduces at the head the plan starts from — confirm/refute at the first file and symbol each finding names in its Deliverables line (verify-at-outline)
+  - verdict: corroborated | checked_at: 1f97badf | by: quality-report-2026-12/analyze | rescoped: n/a | evidence: all 13 findings reproduced at the base: the lane read each at file and line (landing message, Hypotheses), and the removed lines of 3167dab4 show the code premises
 - HYPOTHESIS: the recommendation recorded for each finding is the right fix — confirm/refute at `.plan/orchestrator/quality-report-2026-12/archive/quality-report/findings.adoc` § `QR-NNN` Recommendation against the implementing source (verify-at-outline)
 
 ## Expected Surface

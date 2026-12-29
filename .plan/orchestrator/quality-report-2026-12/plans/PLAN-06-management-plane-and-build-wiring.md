@@ -71,10 +71,15 @@ Findings carried: 17 (1 HIGH, 5 MEDIUM, 9 LOW, 2 INFO). This is a deliberately l
 ## Claim Labels
 
 - OBSERVED: QR-010 — The always-on Quarkus http.server.requests meter publishes the raw request path and full query string as the `uri` label on the unauthenticated management port — confirmed by the adversarial verification of the review at `1547a67d`; read at `api-sheriff/src/main/resources/application.properties` § `QR-010`
+  - verdict: corroborated | checked_at: d55b4f9d | by: quality-report-2026-12/cleanup | rescoped: n/a | evidence: archive/quality-report/findings.adoc § QR-010 carries Verdict Confirmed; that it still reproduces at the head is the HYPOTHESIS claim of this spec
 - OBSERVED: all 17 findings listed under Deliverables carry a verification verdict (confirmed, corrected, known or unsettled, flagged per item where not confirmed) recorded at `1547a67d` — read at `.plan/orchestrator/quality-report-2026-12/archive/quality-report/findings.adoc` § `QR-NNN` and `.plan/orchestrator/quality-report-2026-12/archive/quality-report/method-and-coverage.adoc`
+  - verdict: corroborated | checked_at: d55b4f9d | by: quality-report-2026-12/cleanup | rescoped: n/a | evidence: 17 finding ids under Deliverables (claim: 17); each has an entry in archive/quality-report/findings.adoc, whose header records every item as verified (missing: none)
 - OBSERVED: `f77c0834` differs from `1547a67d` only by the eight report files, which have since been moved into this epic's `archive/quality-report/` — read at `git diff --stat 1547a67d f77c0834`
+  - verdict: corroborated | checked_at: d55b4f9d | by: quality-report-2026-12/cleanup | rescoped: n/a | evidence: git diff --stat 1547a67d f77c0834: 8 files, all under doc/quality-report/
 - HYPOTHESIS: each finding still reproduces at the head the plan starts from — confirm/refute at the first file and symbol each finding names in its Deliverables line (verify-at-outline)
+  - verdict: unverifiable | checked_at: d55b4f9d | by: quality-report-2026-12/cleanup | rescoped: n/a | evidence: not read finding by finding; 7 of 25 files cited under Deliverables changed between f77c0834 and d55b4f9d (#758, #760, #761): benchmark.yml, config-validation.yml, release.yml, GatewayEdgeRoute.java, EdgeAdmission.java, observability-and-errors.adoc, docker-compose.yml; the lane confirms each finding before it builds on it
 - HYPOTHESIS: the recommendation recorded for each finding is the right fix — confirm/refute at `.plan/orchestrator/quality-report-2026-12/archive/quality-report/findings.adoc` § `QR-NNN` Recommendation against the implementing source (verify-at-outline)
+  - verdict: unverifiable | checked_at: d55b4f9d | by: quality-report-2026-12/cleanup | rescoped: n/a | evidence: a recommendation is confirmed by the fix and its test, which the plan writes; nothing to read before
 
 ## Expected Surface
 
