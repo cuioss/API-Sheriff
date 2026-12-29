@@ -197,15 +197,22 @@ class EdgeAdmissionTest {
         @DisplayName("a refusal while draining is logged with the draining reason, in a window of its own")
         void drainingRefusalHasAWindowOfItsOwn() {
             IntStream.range(0, SMALL_CAP).forEach(_ -> assertTrue(small.tryAdmit(), "precondition: the cap admits"));
-            small.tryAdmit();
-            EdgeAdmission draining = new EdgeAdmission(SMALL, new Semaphore(SMALL_CAP), nanos::get);
-            assertTimeoutPreemptively(PROMPT, draining::drain, "a drain with nothing in flight returns at once");
+            boolean refusedAtTheCap = !small.tryAdmit();
+            IntStream.range(0, SMALL_CAP)
+                    .forEach(_ -> small.releaseAdmission(small.armReleaseGuards(routingContext())));
+            assertTimeoutPreemptively(PROMPT, small::drain, "a drain with nothing in flight returns at once");
 
-            boolean refused = !draining.tryAdmit();
+            boolean refusedWhileDraining = !small.tryAdmit();
+            boolean refusedAgain = !small.tryAdmit();
 
-            assertTrue(refused, "a request after the drain is refused");
-            LogAsserts.assertSingleLogMessagePresent(TestLogLevel.WARN, refusedRecord(EdgeAdmission.Refusal.DRAINING));
-            LogAsserts.assertSingleLogMessagePresent(TestLogLevel.WARN, refusedRecord(EdgeAdmission.Refusal.CAP));
+            assertAll("one edge refusing for both reasons inside one window",
+                    () -> assertTrue(refusedAtTheCap, "the request beyond the cap is refused"),
+                    () -> assertTrue(refusedWhileDraining, "a request after the drain is refused"),
+                    () -> assertTrue(refusedAgain, "and so is the next"),
+                    () -> assertEquals(1L, warnCount(EdgeAdmission.Refusal.CAP), "the cap refusal is logged once"),
+                    () -> assertEquals(1L, warnCount(EdgeAdmission.Refusal.DRAINING),
+                            "the first draining refusal is logged although the cap's window is still open, "
+                                    + "and the second one is not"));
         }
 
         @Test

@@ -99,8 +99,9 @@ class NoStoredOptionalArchTest {
     private static final String PROTECTED_PACKAGES = BASE_PACKAGE + "..";
 
     /**
-     * Packages the rules must reach, as a floor for the non-vacuity guard: the root package itself and
-     * three sub-packages an earlier, enumerated form of this guard left out.
+     * Packages the rules must reach, as a floor for the non-vacuity guard: the root package and the
+     * three sub-packages an earlier, enumerated form of this guard left out ({@code detection},
+     * {@code http}, {@code portal}), and two it did name ({@code edge}, {@code config}).
      */
     private static final List<String> MUST_BE_REACHED = List.of(BASE_PACKAGE, BASE_PACKAGE + ".detection",
             BASE_PACKAGE + ".http", BASE_PACKAGE + ".portal", BASE_PACKAGE + ".edge", BASE_PACKAGE + ".config");

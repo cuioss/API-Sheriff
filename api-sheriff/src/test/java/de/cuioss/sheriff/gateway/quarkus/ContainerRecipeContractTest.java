@@ -40,10 +40,19 @@ import org.junit.jupiter.api.Test;
  * metric to whoever reaches the host. Every such publication in a listing block of {@code README.adoc}
  * and of the documents under {@code doc/} must therefore name the loopback address, and the image guide
  * must say why. Only listing blocks are read: prose may quote the unbound form to warn against it.
+ * A publication is read in the spellings Docker and Compose accept: {@code -p} and {@code --publish},
+ * with a space, an equals sign or nothing before the value, with or without quotes and a
+ * {@code /tcp} suffix, a bare container port, and an entry of a Compose {@code ports:} list.
+ * <p>
+ * <strong>What it does not see.</strong> A recipe that exposes the port without naming it:
+ * {@code -P} / {@code --publish-all}, {@code --network host}, a port range that contains 9000, a value
+ * continued on the next line, a Kubernetes {@code hostPort}, and anything outside a {@code ----} listing
+ * block or outside an AsciiDoc document. None is used by a document today.
  * <p>
  * <strong>The image user.</strong> Kubernetes refuses an image whose {@code USER} is a name under
  * {@code securityContext.runAsNonRoot: true}, so every Dockerfile under {@code src/main/docker} must
- * declare a numeric user that is not root.
+ * declare a numeric user that is not root. The instruction is read without regard to case or
+ * indentation, and from the last build stage alone: an earlier stage's user does not carry over.
  * <p>
  * The paths are resolved from the module's base directory, which is Surefire's working directory, as
  * {@link BuildParentContractTest} does.
@@ -55,11 +64,17 @@ class ContainerRecipeContractTest {
     private static final Path IMAGE_GUIDE = REACTOR_ROOT.resolve("doc/user/container-image.adoc");
     private static final Path DOCKERFILES = Path.of("src/main/docker");
 
-    /** A {@code -p} publication of container port 9000, capturing everything before that port. */
-    private static final Pattern MANAGEMENT_PUBLICATION = Pattern.compile("-p\\s+(\\S*):9000(?![0-9])");
-    private static final String LOOPBACK_BIND = "127.0.0.1:";
+    /** The value of a {@code -p} or {@code --publish} option, quotes included. */
+    private static final Pattern PUBLISH_OPTION = Pattern
+            .compile("(?<![\\w-])(?:--publish|-p)(?:\\s+|=)?([\"']?[\\w.:\\[\\]/]+[\"']?)");
+    /** An entry of a Compose {@code ports:} list in its short form. */
+    private static final Pattern COMPOSE_PORT_ENTRY = Pattern.compile("^\\s*-\\s+([\"']?[\\d.:\\[\\]/a-z]+[\"']?)\\s*$");
+    private static final String MANAGEMENT_PORT = "9000";
+    private static final List<String> LOOPBACK_BINDS = List.of("127.0.0.1:", "[::1]:");
     private static final String LISTING_DELIMITER = "----";
-    private static final Pattern USER_INSTRUCTION = Pattern.compile("^USER\\s+(\\S+)\\s*$");
+    private static final String NO_USER = "<none>";
+    private static final Pattern USER_INSTRUCTION = Pattern.compile("(?i)^\\s*USER\\s+(\\S+)\\s*$");
+    private static final Pattern FROM_INSTRUCTION = Pattern.compile("(?i)^\\s*FROM\\s+.*$");
     private static final Pattern NUMERIC_NON_ROOT_USER = Pattern.compile("[1-9][0-9]*(:[0-9]+)?");
 
     /** The documents whose recipes publish the management port today; each must still be read. */
@@ -102,25 +117,42 @@ class ContainerRecipeContractTest {
     }
 
     @Test
-    @DisplayName("The publication check accepts a loopback bind and rejects every other form")
-    void publicationCheckControl() {
+    @DisplayName("The publication check finds every spelling of a published port 9000 in a listing block")
+    void publicationSpellingControl() {
         List<String> block = List.of(LISTING_DELIMITER,
                 "docker run -p 8443:8443 -p 9000:9000 \\",
                 "  -p 127.0.0.1:9000:9000 -p 9443:9000 -p 0.0.0.0:9000:9000 -p 19000:90000 \\",
+                "  --publish 9001:9000 --publish=9002:9000 -p9003:9000 -p=9004:9000 -p 9000 \\",
+                "  -p \"9005:9000\" -p 9006:9000/tcp -p [::]:9007:9000 -p [::1]:9008:9000 -p 9000:8080",
+                "    ports:",
+                "      - \"9009:9000\"",
+                "      - \"127.0.0.1:9000:9000\"",
+                "      - 8443:8443",
                 LISTING_DELIMITER,
-                "prose quoting `-p 9001:9000` outside a listing block");
+                "prose quoting `-p 9010:9000` outside a listing block");
 
         List<String> found = managementPublications(block);
 
+        assertEquals(List.of("9000:9000", "127.0.0.1:9000:9000", "9443:9000", "0.0.0.0:9000:9000", "9001:9000",
+                "9002:9000", "9003:9000", "9004:9000", "9000", "9005:9000", "9006:9000", "[::]:9007:9000",
+                "[::1]:9008:9000", "9009:9000", "127.0.0.1:9000:9000"), found,
+                "every publication of container port 9000 in the listing block, and nothing else: not port "
+                        + "90000, not host port 9000 mapped to another container port, not the prose line");
+    }
+
+    @Test
+    @DisplayName("The loopback check accepts a loopback address alone")
+    void loopbackControl() {
         assertAll(
-                () -> assertEquals(List.of("-p 9000:9000", "-p 127.0.0.1:9000:9000", "-p 9443:9000",
-                                "-p 0.0.0.0:9000:9000"), found,
-                        "every publication of container port 9000 in the listing block, and nothing else"),
-                () -> assertTrue(isLoopbackBound("-p 127.0.0.1:9000:9000")),
-                () -> assertTrue(isLoopbackBound("-p 127.0.0.1:9443:9000")),
-                () -> assertFalse(isLoopbackBound("-p 9000:9000"), "no host address means every interface"),
-                () -> assertFalse(isLoopbackBound("-p 9443:9000")),
-                () -> assertFalse(isLoopbackBound("-p 0.0.0.0:9000:9000")));
+                () -> assertTrue(isLoopbackBound("127.0.0.1:9000:9000")),
+                () -> assertTrue(isLoopbackBound("127.0.0.1:9443:9000")),
+                () -> assertTrue(isLoopbackBound("[::1]:9000:9000")),
+                () -> assertFalse(isLoopbackBound("9000:9000"), "no host address means every interface"),
+                () -> assertFalse(isLoopbackBound("9000"), "a bare container port is published on every interface"),
+                () -> assertFalse(isLoopbackBound("9443:9000")),
+                () -> assertFalse(isLoopbackBound("0.0.0.0:9000:9000")),
+                () -> assertFalse(isLoopbackBound("[::]:9000:9000")),
+                () -> assertFalse(isLoopbackBound("127.0.0.10:9000:9000"), "another address that starts alike"));
     }
 
     @Test
@@ -130,8 +162,7 @@ class ContainerRecipeContractTest {
         List<String> refused = new ArrayList<>();
         try (Stream<Path> files = Files.list(DOCKERFILES)) {
             for (Path dockerfile : files.filter(file -> file.getFileName().toString().startsWith("Dockerfile")).toList()) {
-                List<String> users = usersOf(Files.readAllLines(dockerfile, StandardCharsets.UTF_8));
-                String last = users.isEmpty() ? "<none>" : users.getLast();
+                String last = finalUserOf(Files.readAllLines(dockerfile, StandardCharsets.UTF_8));
                 declared.add(dockerfile.getFileName() + ": " + last);
                 if (!isNumericNonRootUser(last)) {
                     refused.add(dockerfile.getFileName() + ": USER " + last);
@@ -157,9 +188,16 @@ class ContainerRecipeContractTest {
                 () -> assertFalse(isNumericNonRootUser("nonroot:nonroot")),
                 () -> assertFalse(isNumericNonRootUser("0"), "uid 0 is root"),
                 () -> assertFalse(isNumericNonRootUser("0:0")),
-                () -> assertFalse(isNumericNonRootUser("<none>")),
-                () -> assertEquals(List.of("1001", "65532:65532"),
-                        usersOf(List.of("FROM base", "# USER root", "USER 1001", "COPY a b", "USER 65532:65532"))));
+                () -> assertFalse(isNumericNonRootUser(NO_USER)),
+                () -> assertFalse(isNumericNonRootUser("${UID}"), "a variable cannot be proven non-root"),
+                () -> assertEquals("65532:65532",
+                        finalUserOf(List.of("FROM base", "# USER root", "USER 1001", "COPY a b", "USER 65532:65532"))),
+                () -> assertEquals("root", finalUserOf(List.of("FROM base", "USER 1001", "user root")),
+                        "the instruction is read whatever its case"),
+                () -> assertEquals("0", finalUserOf(List.of("FROM base", "USER 1001", "  USER 0")),
+                        "and whatever its indentation"),
+                () -> assertEquals(NO_USER, finalUserOf(List.of("FROM build AS build", "USER 1001", "from runtime", "COPY a b")),
+                        "the user of an earlier stage does not carry over to the last one"));
     }
 
     /** README.adoc and every AsciiDoc document under doc/, the ADRs included. */
@@ -172,7 +210,7 @@ class ContainerRecipeContractTest {
         return documents;
     }
 
-    /** Every publication of container port 9000 on a line inside a listing block. */
+    /** The value of every publication of container port 9000 on a line inside a listing block. */
     private static List<String> managementPublications(List<String> lines) {
         List<String> publications = new ArrayList<>();
         boolean inListing = false;
@@ -180,26 +218,55 @@ class ContainerRecipeContractTest {
             if (LISTING_DELIMITER.equals(line.strip())) {
                 inListing = !inListing;
             } else if (inListing) {
-                Matcher publication = MANAGEMENT_PUBLICATION.matcher(line);
-                while (publication.find()) {
-                    publications.add(publication.group());
-                }
+                publishedValuesOf(line).stream()
+                        .filter(ContainerRecipeContractTest::publishesTheManagementPort)
+                        .forEach(publications::add);
             }
         }
         return publications;
     }
 
-    private static boolean isLoopbackBound(String publication) {
-        Matcher parsed = MANAGEMENT_PUBLICATION.matcher(publication);
-        return parsed.matches() && parsed.group(1).startsWith(LOOPBACK_BIND);
+    /** The port mappings one line declares, as an option of {@code docker run} or as a Compose list entry. */
+    private static List<String> publishedValuesOf(String line) {
+        List<String> values = new ArrayList<>();
+        Matcher option = PUBLISH_OPTION.matcher(line);
+        while (option.find()) {
+            values.add(unquoted(option.group(1)));
+        }
+        Matcher entry = COMPOSE_PORT_ENTRY.matcher(line);
+        if (entry.matches()) {
+            values.add(unquoted(entry.group(1)));
+        }
+        return values;
     }
 
-    private static List<String> usersOf(List<String> dockerfileLines) {
-        return dockerfileLines.stream()
-                .map(USER_INSTRUCTION::matcher)
-                .filter(Matcher::matches)
-                .map(user -> user.group(1))
-                .toList();
+    private static String unquoted(String value) {
+        String bare = value.replace("\"", "").replace("'", "");
+        int protocol = bare.indexOf('/');
+        return protocol < 0 ? bare : bare.substring(0, protocol);
+    }
+
+    /** Whether the container port of a mapping, its last part, is the management port. */
+    private static boolean publishesTheManagementPort(String mapping) {
+        return MANAGEMENT_PORT.equals(mapping.substring(mapping.lastIndexOf(':') + 1));
+    }
+
+    private static boolean isLoopbackBound(String mapping) {
+        return LOOPBACK_BINDS.stream().anyMatch(mapping::startsWith);
+    }
+
+    /** The last {@code USER} of the last build stage, or {@link #NO_USER} when that stage declares none. */
+    private static String finalUserOf(List<String> dockerfileLines) {
+        String user = NO_USER;
+        for (String line : dockerfileLines) {
+            Matcher instruction = USER_INSTRUCTION.matcher(line);
+            if (FROM_INSTRUCTION.matcher(line).matches()) {
+                user = NO_USER;
+            } else if (instruction.matches()) {
+                user = instruction.group(1);
+            }
+        }
+        return user;
     }
 
     private static boolean isNumericNonRootUser(String user) {

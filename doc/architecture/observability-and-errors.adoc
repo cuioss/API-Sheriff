@@ -309,7 +309,9 @@ link:../configuration/tls-and-egress.adoc#_management[Configuration -- `manageme
   rejection retired is closed without an answer and is not a request on this series.
 
 | `sheriff_request_duration_seconds{route}`
-| Request latency timer and histogram per route.
+| Request latency timer and histogram per route. The two refusals before admission are timed too,
+  under `"<no-route>"`, and take almost no time: during a flood they pull that route's latency down,
+  so read `"<no-route>"` latency together with its `4xx` and `5xx` counts.
 
 | `sheriff_errors_total{route,category,event}`
 | Counter of rejected/failed requests sourced from the event system (`category` is the

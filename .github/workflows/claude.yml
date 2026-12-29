@@ -14,14 +14,6 @@ on:
 permissions:
   contents: read
 
-# One run per issue or pull request at a time. A second mention on the same thread waits for the
-# first instead of running beside it; it is not cancelled, because a run may be half way through a
-# reply. GitHub keeps one waiting run per group, so of several mentions that queue up behind a
-# running one, the latest is the one that runs.
-concurrency:
-  group: claude-${{ github.event.issue.number || github.event.pull_request.number }}
-  cancel-in-progress: false
-
 jobs:
   claude:
     # Two conditions, both required. The mention, and the author: the job starts only for an author
@@ -41,6 +33,15 @@ jobs:
         (github.event_name == 'issues' && (contains(github.event.issue.body, '@claude') || contains(github.event.issue.title, '@claude')) &&
           contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.issue.author_association))
       )
+    # One run per issue or pull request at a time: a second mention on the same thread waits for
+    # the first instead of running beside it, and is not cancelled, because a run may be half way
+    # through a reply. The group is declared on the job and not on the workflow on purpose. A
+    # workflow-level group is entered by every comment on the thread before the condition above is
+    # read, and GitHub keeps only one waiting run per group: any later comment, a review bot's
+    # included, would then replace a waiting mention with a run that is skipped.
+    concurrency:
+      group: claude-${{ github.event.issue.number || github.event.pull_request.number }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       contents: read

@@ -110,6 +110,9 @@ class ShippedApplicationPropertiesTest {
     private static final Pattern DIGEST_PINNED_REFERENCE = Pattern
             .compile("[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}");
 
+    /** The file types the gateway ships as a native resource: its schemas and the portal page. */
+    private static final List<String> SHIPPED_RESOURCE_TYPES = List.of(".json", ".html");
+
     /** Classpath locations of key material, at the root and below it, in the usual spellings. */
     private static final List<String> KEY_MATERIAL_RESOURCES = List.of(
             "server.p12", "certificates/server.p12", "a/b/keystore.p12",
@@ -324,7 +327,22 @@ class ShippedApplicationPropertiesTest {
                 () -> assertFalse(includes.isBlank(), "control: the key is declared, so the list read is the shipped one"),
                 () -> assertEquals(List.of(), matched, "a glob that matches key material would bake any such file "
                         + "on the classpath into the native image, against the guarantee that the image carries "
-                        + "no certificate"));
+                        + "no certificate"),
+                () -> assertEquals(List.of(), globsOfOtherTypes(includes), "every glob must end in one of the "
+                        + "file types the gateway ships as a resource, " + SHIPPED_RESOURCE_TYPES + ": a list of "
+                        + "forbidden spellings cannot name every key-store type, a list of allowed ones can"));
+    }
+
+    @Test
+    @DisplayName("The type check accepts the shipped file types alone")
+    void resourceTypeControl() {
+        assertAll(
+                () -> assertEquals(List.of(), globsOfOtherTypes("schema/*.json,portal/*.html")),
+                () -> assertEquals(List.of("tls/*.p12", "certs/**", "**/*.P12", "keys/*.der", "**/*"),
+                        globsOfOtherTypes("schema/*.json,tls/*.p12,certs/**, **/*.P12 ,keys/*.der,**/*"),
+                        "another key-store type, another case and a glob without a file type are all reported"),
+                () -> assertEquals(List.of("a.json.key"), globsOfOtherTypes("a.json.key"),
+                        "the type is the end of the glob, not a part of it"));
     }
 
     @Test
@@ -398,6 +416,15 @@ class ShippedApplicationPropertiesTest {
                 () -> assertTrue(anyGlobMatches("schema/*.json,portal/*.html", BUILT_IN_PORTAL_TEMPLATE)),
                 () -> assertFalse(anyGlobMatches("**/*.p12,schema/*.json,templates/*.html", BUILT_IN_PORTAL_TEMPLATE)),
                 () -> assertFalse(anyGlobMatches("", BUILT_IN_PORTAL_TEMPLATE)));
+    }
+
+    /** The globs of a comma-separated include list that do not end in a shipped resource type. */
+    private static List<String> globsOfOtherTypes(String commaSeparatedGlobs) {
+        return Arrays.stream(commaSeparatedGlobs.split(","))
+                .map(String::strip)
+                .filter(glob -> !glob.isEmpty())
+                .filter(glob -> SHIPPED_RESOURCE_TYPES.stream().noneMatch(glob::endsWith))
+                .toList();
     }
 
     private static boolean anyGlobMatches(String commaSeparatedGlobs, String resource) {

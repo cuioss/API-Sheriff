@@ -424,6 +424,21 @@ jobs:
           fi
           echo "Smoke-probe path confirmed: MANAGEMENT_CONTEXT_PATH='${MANAGEMENT_CONTEXT_PATH}' matches the acting quarkus.management.root-path in ${SHIPPED_PROPERTIES}."
 
+      # THE COMPILER IS A RELEASE INPUT. With quarkus.native.container-build=true the executable is
+      # compiled inside the builder image application.properties names, so that reference decides what
+      # the signed image contains just as the base image does. It is read from the checked-out file,
+      # the same file the build below reads, refused unless it is pinned by digest, and written to the
+      # job summary, so each leg of a release records which builder it compiled with.
+      - name: Record the native builder image
+        run: |
+          BUILDER="$(sed -n 's/^quarkus\.native\.builder-image[[:space:]]*=[[:space:]]*//p' api-sheriff/src/main/resources/application.properties)"
+          if [ "$(printf '%s\n' "$BUILDER" | wc -l)" -ne 1 ] || ! printf '%s\n' "$BUILDER" | grep -Eq '^[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$'; then
+            echo "::error::quarkus.native.builder-image is '${BUILDER}': it must be one reference pinned by tag and digest."
+            exit 1
+          fi
+          echo "Native builder image (${RUNNER_ARCH}): \`${BUILDER}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "Native builder image: ${BUILDER}"
+
       # ONE IMAGE BUILD PER ARCHITECTURE, AND STILL NO SECOND BUILD.
       # integration-tests/pom.xml binds `docker compose build api-sheriff` to pre-integration-test,
       # so the harness always builds the image — on this leg's runner, for this leg's architecture.
@@ -441,21 +456,6 @@ jobs:
       # performs no `docker build` of its own. APP_REVISION carries the built commit resolved above,
       # so org.opencontainers.image.revision names the very commit the `sha-` tag names on both
       # platform images alike. On a dry run the two are dryrun-<run_id> and the dispatching commit.
-      # THE COMPILER IS A RELEASE INPUT. With quarkus.native.container-build=true the executable is
-      # compiled inside the builder image application.properties names, so that reference decides what
-      # the signed image contains just as the base image does. It is read from the checked-out file,
-      # the same file the build below reads, refused unless it is pinned by digest, and written to the
-      # job summary, so each leg of a release records which builder it compiled with.
-      - name: Record the native builder image
-        run: |
-          BUILDER="$(sed -n 's/^quarkus\.native\.builder-image[[:space:]]*=[[:space:]]*//p' api-sheriff/src/main/resources/application.properties)"
-          if ! printf '%s\n' "$BUILDER" | grep -Eq '^[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$'; then
-            echo "::error::quarkus.native.builder-image is '${BUILDER}': it must be one reference pinned by tag and digest."
-            exit 1
-          fi
-          echo "Native builder image (${RUNNER_ARCH}): \`${BUILDER}\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "Native builder image: ${BUILDER}"
-
       - name: Run the integration-test suite (builds the image)
         env:
           APP_VERSION: ${{ steps.target.outputs.version }}
@@ -760,7 +760,7 @@ jobs:
           CERTS="${GITHUB_WORKSPACE}/integration-tests/src/main/docker/certificates"
           CONFIG="${GITHUB_WORKSPACE}/integration-tests/src/main/docker/sheriff-config"
           SIGNING_KEYS="${GITHUB_WORKSPACE}/integration-tests/src/main/docker/signing-keys"
-          docker run -d --name api-sheriff-smoke -p 19000:9000 \
+          docker run -d --name api-sheriff-smoke -p 127.0.0.1:19000:9000 \
             -v "${CERTS}:/app/certificates:ro" \
             -v "${CONFIG}:/app/sheriff-config:ro" \
             -v "${SIGNING_KEYS}:/app/signing-keys:ro" \

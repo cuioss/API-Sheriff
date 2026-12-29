@@ -55,8 +55,12 @@ class ComposeSampleVariantGuardWiringTest {
     private static final Pattern GUARD = Pattern.compile(
             "<requireProperty>\\s*<property>compose-sample\\.variant</property>\\s*<regex>([^<]+)</regex>");
     private static final Pattern GUARD_NOT_SKIPPED = Pattern.compile(
-            "<id>refuse-unknown-compose-sample-variant</id>\\s*<phase>validate</phase>.*?<skip>false</skip>",
+            "<id>refuse-unknown-compose-sample-variant</id>\\s*<phase>validate</phase>"
+                    + "(?:(?!</execution>).)*?<skip>false</skip>",
             Pattern.DOTALL);
+
+    /** The guard as the POM writes it; the divergence cases replace it. */
+    private static final String SHIPPED_GUARD = "<regex>base|auth-fronted</regex>";
 
     @Test
     @DisplayName("the guard's accepted values are the property default and the variant profile's activation value")
@@ -74,17 +78,17 @@ class ComposeSampleVariantGuardWiringTest {
         String pom = Files.readString(DEPLOYMENT_POM);
 
         assertAll(
-                () -> assertEquals(1, guardFailures(pom.replace("<regex>base|auth-fronted</regex>",
+                () -> assertEquals(1, guardFailures(pom.replace(SHIPPED_GUARD,
                         "<regex>base|auth-fronted|plain-http</regex>")).size(),
                         "a value the guard accepts and no profile runs"),
-                () -> assertEquals(1, guardFailures(pom.replace("<regex>base|auth-fronted</regex>",
+                () -> assertEquals(1, guardFailures(pom.replace(SHIPPED_GUARD,
                         "<regex>auth-fronted</regex>")).size(),
                         "a guard that refuses the default would fail every plain run"),
                 () -> assertEquals(1, guardFailures(pom.replace("<skip>false</skip>", "<skip>true</skip>")).size(),
                         "a skipped guard refuses nothing"),
                 () -> assertFalse(guardFailures(pom.replace("<requireProperty>", "<requireOther>")).isEmpty(),
                         "a missing guard is reported"),
-                () -> assertNotEquals(pom, pom.replace("<regex>base|auth-fronted</regex>", ""),
+                () -> assertNotEquals(pom, pom.replace(SHIPPED_GUARD, ""),
                         "control: the replacements above matched the file"),
                 () -> assertNotEquals(pom, pom.replace("<skip>false</skip>", ""),
                         "control: the skip replacement matched the file"));

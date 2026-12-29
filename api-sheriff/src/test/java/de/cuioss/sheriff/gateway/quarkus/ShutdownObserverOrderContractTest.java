@@ -75,10 +75,8 @@ class ShutdownObserverOrderContractTest {
     @Test
     @DisplayName("a parameter without @Priority reads as the default, one with it as its value")
     void priorityReadingControl() throws Exception {
-        Method undeclared = ShutdownObserverOrderContractTest.class
-                .getDeclaredMethod("undeclaredSpecimen", ShutdownEvent.class);
-        Method declared = ShutdownObserverOrderContractTest.class
-                .getDeclaredMethod("declaredSpecimen", ShutdownEvent.class);
+        Method undeclared = Specimens.class.getDeclaredMethod("undeclared", ShutdownEvent.class);
+        Method declared = Specimens.class.getDeclaredMethod("declared", ShutdownEvent.class);
 
         assertAll(
                 () -> assertEquals(DEFAULT_OBSERVER_PRIORITY, observerPriority(undeclared),
@@ -86,8 +84,7 @@ class ShutdownObserverOrderContractTest {
                 () -> assertEquals(7, observerPriority(declared)),
                 () -> assertThrows(AssertionError.class, () -> shutdownObserverOf(String.class),
                         "a class without a shutdown observer is reported, not read as ordered"),
-                () -> assertThrows(AssertionError.class,
-                        () -> shutdownObserverOf(ShutdownObserverOrderContractTest.class),
+                () -> assertThrows(AssertionError.class, () -> shutdownObserverOf(Specimens.class),
                         "a method that takes the event without @Observes is no observer"));
     }
 
@@ -117,17 +114,14 @@ class ShutdownObserverOrderContractTest {
     }
 
     /**
-     * A parameter as both production observers declared it before they were ordered. It carries no
-     * {@code @Observes}, so the container of a Quarkus test never notifies it.
+     * Two parameters to read a priority from: one as both production observers declared theirs before
+     * they were ordered, one with a declared priority. Neither carries {@code @Observes}, and an
+     * interface is no bean, so the container of a Quarkus test never notifies them.
      */
-    @SuppressWarnings("unused")
-    private static void undeclaredSpecimen(ShutdownEvent event) {
-        assertNotNull(event);
-    }
+    private interface Specimens {
 
-    /** A parameter with a declared priority; no observer either. */
-    @SuppressWarnings("unused")
-    private static void declaredSpecimen(@Priority(7) ShutdownEvent event) {
-        assertNotNull(event);
+        void undeclared(ShutdownEvent event);
+
+        void declared(@Priority(7) ShutdownEvent event);
     }
 }

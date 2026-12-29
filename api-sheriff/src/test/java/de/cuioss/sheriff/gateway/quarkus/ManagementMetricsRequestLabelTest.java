@@ -102,7 +102,11 @@ class ManagementMetricsRequestLabelTest {
         assertAll("the meters after an unrouted request",
                 () -> assertEquals(404, response.statusCode(), "the precondition: the request is unrouted"),
                 () -> assertEquals(List.of(), tagsContaining(segment), "no label value carries the request path"),
-                () -> assertEquals(List.of(), tagsContaining(querySecret), "no label value carries the query string"));
+                () -> assertEquals(List.of(), tagsContaining(querySecret), "no label value carries the query string"),
+                () -> assertTrue(registry.find(HTTP_SERVER_REQUESTS).meters().isEmpty(),
+                        "the built-in HTTP server meter is off for an unrouted request too; with it on, "
+                                + "Quarkus folds a 404 into uri=NOT_FOUND, so the path assertions above "
+                                + "alone would pass"));
     }
 
     /** The requests {@code sheriff_requests_total} holds for one route, over every method and family. */
