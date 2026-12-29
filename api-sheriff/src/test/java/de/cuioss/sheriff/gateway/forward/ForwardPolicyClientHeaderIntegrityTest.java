@@ -129,6 +129,60 @@ class ForwardPolicyClientHeaderIntegrityTest {
     }
 
     @Nested
+    @DisplayName("QR-099 — a header the client's Connection field nominates")
+    class ConnectionNominated {
+
+        @Test
+        @DisplayName("forward-all withholds a nominated header, whatever its letter case and line")
+        void forwardAllWithholdsANominatedHeader() {
+            // Arrange — two Connection lines, one nominating two fields
+            Map<String, List<String>> client = Map.of(
+                    "Connection", List.of("keep-alive, x-hop-one", "X-HOP-TWO"),
+                    "X-Hop-One", List.of("a"), "X-Hop-Two", List.of("b"), "X-End-To-End", List.of("c"));
+
+            // Act
+            Map<String, String> headers = forwarded(client, forwardAll());
+
+            // Assert
+            assertAll("fields addressed to the hop the gateway terminates",
+                    () -> assertNull(valueOf(headers, "X-Hop-One")),
+                    () -> assertNull(valueOf(headers, "X-Hop-Two")),
+                    () -> assertNull(valueOf(headers, "Connection")),
+                    () -> assertEquals("c", valueOf(headers, "X-End-To-End"),
+                            "control: a field no Connection line nominates crosses"));
+        }
+
+        @Test
+        @DisplayName("a positive-list naming a nominated header does not carry it")
+        void positiveListDoesNotCarryANominatedHeader() {
+            Map<String, List<String>> client = Map.of(
+                    "Connection", List.of("X-Hop"), "X-Hop", List.of("a"), "X-Kept", List.of("b"));
+
+            Map<String, String> headers = forwarded(client, allow("X-Hop", "X-Kept"));
+
+            assertAll(
+                    () -> assertNull(valueOf(headers, "X-Hop")),
+                    () -> assertEquals("b", valueOf(headers, "X-Kept")));
+        }
+
+        @Test
+        @DisplayName("a nomination removes no header the operator sets")
+        void nominationDoesNotReachSetHeaders() {
+            // Arrange — the client nominates the name of a set_headers entry and sends a value of its own
+            Map<String, List<String>> client = Map.of(
+                    "Connection", List.of("X-Static"), "X-Static", List.of("from-client"));
+            ForwardConfig forward = ForwardConfig.builder().setHeaders(Map.of("X-Static", "fixed")).build();
+
+            // Act
+            Map<String, String> headers = forwarded(client, forward);
+
+            // Assert
+            assertEquals("fixed", valueOf(headers, "X-Static"),
+                    "a client can neither remove nor replace a header the operator sets");
+        }
+    }
+
+    @Nested
     @DisplayName("QR-065 — headers that assert an identity or override the method")
     class IdentityAndMethodOverride {
 

@@ -27,7 +27,8 @@ import java.nio.file.SecureDirectoryStream;
 import java.util.Map;
 import java.util.stream.Stream;
 
-
+import de.cuioss.http.security.config.SecurityConfiguration;
+import de.cuioss.http.security.monitoring.SecurityEventCounter;
 import de.cuioss.sheriff.gateway.config.model.AccessLevel;
 import de.cuioss.sheriff.gateway.config.model.HttpMethod;
 import org.junit.jupiter.api.BeforeEach;
@@ -89,6 +90,72 @@ class DirectoryAssetSourceTest {
                 () -> assertEquals(AssetResponseEnvelope.NOSNIFF,
                         served.headers().get(AssetResponseEnvelope.CONTENT_TYPE_OPTIONS),
                         "nosniff is always set"));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {".env", ".git/config", "assets/.htpasswd", ".hidden/page.html", ".well-knownx/a.txt"})
+    @DisplayName("Should answer 404 for a path with a hidden segment although the file exists (QR-183)")
+    void shouldNotServeAHiddenName(String subPath) throws IOException {
+        Path hidden = root.resolve(subPath);
+        Files.createDirectories(hidden.getParent());
+        Files.writeString(hidden, SECRET);
+
+        AssetSource.Served served = publicSource().serve(HttpMethod.GET, subPath);
+
+        assertAll(
+                () -> assertEquals(NOT_FOUND, served.status(), "a dotfile under the root is not an asset"),
+                () -> assertEquals(0, served.body().length, "no byte of it is served"));
+    }
+
+    @Test
+    @DisplayName("Should serve a file under .well-known, the one hidden segment a web root publishes")
+    void shouldServeWellKnown() throws IOException {
+        Files.createDirectories(root.resolve(".well-known"));
+        Files.writeString(root.resolve(".well-known/security.txt"), "Contact: mailto:security@example.org");
+
+        AssetSource.Served served = publicSource().serve(HttpMethod.GET, ".well-known/security.txt");
+
+        assertEquals(OK, served.status());
+    }
+
+    @Test
+    @DisplayName("Should not serve a hidden file below .well-known")
+    void shouldNotServeAHiddenNameBelowWellKnown() throws IOException {
+        Files.createDirectories(root.resolve(".well-known"));
+        Files.writeString(root.resolve(".well-known/.secret"), SECRET);
+
+        AssetSource.Served served = publicSource().serve(HttpMethod.GET, ".well-known/.secret");
+
+        assertEquals(NOT_FOUND, served.status());
+    }
+
+    @Test
+    @DisplayName("Should answer a write verb 405 with Allow: GET, HEAD (QR-098)")
+    void shouldNameTheAllowedMethodsOnA405() {
+        AssetSource.Served served = publicSource().serve(HttpMethod.POST, "index.html");
+
+        assertAll(
+                () -> assertEquals(METHOD_NOT_ALLOWED, served.status()),
+                () -> assertEquals("GET, HEAD", served.headers().get("Allow"),
+                        "RFC 9110 section 15.5.6 requires Allow on a 405"));
+    }
+
+    @Test
+    @DisplayName("Should count a rejected asset path on the counter the confinement was built on (QR-097)")
+    void shouldCountARejectionOnTheSharedCounter() {
+        SecurityEventCounter shared = new SecurityEventCounter();
+        DirectoryAssetSource source = new DirectoryAssetSource(root, AccessLevel.PUBLIC, null, null,
+                new PathConfinement(SecurityConfiguration.strict(), shared), Map.of());
+
+        AssetSource.Served refused = source.serve(HttpMethod.GET, "assets/..%2f..%2fsecret.txt");
+        long afterRefusal = shared.getTotalCount();
+        AssetSource.Served served = source.serve(HttpMethod.GET, "index.html");
+
+        assertAll(
+                () -> assertEquals(NOT_FOUND, refused.status()),
+                () -> assertTrue(afterRefusal > 0, "the rejection is counted where an operator reads it"),
+                () -> assertEquals(OK, served.status()),
+                () -> assertEquals(afterRefusal, shared.getTotalCount(), "a served path counts nothing"));
     }
 
     @Test
