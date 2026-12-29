@@ -98,9 +98,13 @@ Findings carried: 45 (3 MEDIUM, 33 LOW, 9 INFO). This is a deliberately large pl
 ## Claim Labels
 
 - OBSERVED: all 45 findings listed under Deliverables carry a verification verdict (confirmed, corrected, known or unsettled, flagged per item where not confirmed) recorded at `1547a67d` — read at `.plan/orchestrator/quality-report-2026-12/archive/quality-report/findings.adoc` § `QR-NNN` and `.plan/orchestrator/quality-report-2026-12/archive/quality-report/method-and-coverage.adoc`
+  - verdict: corroborated | checked_at: d55b4f9d | by: quality-report-2026-12/cleanup | rescoped: n/a | evidence: 45 finding ids under Deliverables (claim: 45); each has an entry in archive/quality-report/findings.adoc, whose header records every item as verified (missing: none)
 - OBSERVED: `f77c0834` differs from `1547a67d` only by the eight report files, which have since been moved into this epic's `archive/quality-report/` — read at `git diff --stat 1547a67d f77c0834`
+  - verdict: corroborated | checked_at: d55b4f9d | by: quality-report-2026-12/cleanup | rescoped: n/a | evidence: git diff --stat 1547a67d f77c0834: 8 files, all under doc/quality-report/
 - HYPOTHESIS: each finding still reproduces at the head the plan starts from — confirm/refute at the first file and symbol each finding names in its Deliverables line (verify-at-outline)
+  - verdict: unverifiable | checked_at: d55b4f9d | by: quality-report-2026-12/cleanup | rescoped: n/a | evidence: not read finding by finding; 13 of 64 files cited under Deliverables changed between f77c0834 and d55b4f9d (#758, #760, #761): benchmark.yml, release.yml, GatewayEdgeRoute.java, EdgeAdmission.java, FramingGate.java, TokenRefreshCoordinatorTest.java, FramingGateTest.java, declared-limit-assertion-coverage.adoc, security-threat-model.adoc, edge-security.adoc, docker-compose.yml, BffCookieSessionIT.java, WebSocketProxyIT.java; the lane confirms each finding before it builds on it
 - HYPOTHESIS: the recommendation recorded for each finding is the right fix — confirm/refute at `.plan/orchestrator/quality-report-2026-12/archive/quality-report/findings.adoc` § `QR-NNN` Recommendation against the implementing source (verify-at-outline)
+  - verdict: unverifiable | checked_at: d55b4f9d | by: quality-report-2026-12/cleanup | rescoped: n/a | evidence: a recommendation is confirmed by the fix and its test, which the plan writes; nothing to read before
 
 ## Expected Surface
 

@@ -1,0 +1,11 @@
+{
+  "id": "PLAN-01",
+  "slug": "edge-relay-upstream-availability",
+  "workstream": "WS-01",
+  "status": "shipped",
+  "lane": "runbook",
+  "plan_marshall_plan_id": "01-edge-relay-upstream-availability",
+  "pr": "#761",
+  "landing": "landings/PLAN-01.md",
+  "seq": 1
+}

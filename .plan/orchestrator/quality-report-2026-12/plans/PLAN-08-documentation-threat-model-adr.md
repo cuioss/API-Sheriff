@@ -75,6 +75,9 @@ Findings carried: 43 (3 MEDIUM, 33 LOW, 7 INFO). This is a deliberately large pl
    - QR-205 (LOW) — Two project skills point at things that do not exist: the epic-closeout ledger directory and a step of release.yml — at .claude/skills/epic-closeout/SKILL.md:17, 44, 86, 241; .claude/skills/release/steps/08-verify-exactly-one.md:169; .github/workflows/release.yml:1102, 1365
    - Skills: pm-documents:ref-asciidoc, pm-documents:ref-documentation
    - Persona: documenter
+6. Residue of the PLAN-05 landing (#760, 3167dab4): statements the change left stale. QR-164 remainder: the ordinal in bff/reserved/UserInfoEndpoint.java (a sixth-minus-one reserved gateway path) and the wording server-mode BFF in UserInfoEndpoint.java, edge/reserved/package-info.java and a comment of edge/GatewayEdgeRoute.java, where the cookie mode serves the same endpoints. QR-244: doc/adr/0018 still says a cookie of a withdrawn key carries a key id the gateway does not hold. doc/development/README.adoc still names FORMAT_VERSION 2 of the sealed cookie (it is 3 and binds issuer and client id). doc/adr/0073 lists UPSTREAM_ERROR as raised after stage 4 only, while a failed discovery of a login start raises it before the trust boundary on a session route.
+   - Skills: pm-documents:ref-asciidoc, pm-documents:ref-documentation, pm-dev-java:javadoc
+   - Persona: documenter
 
 **Done when:**
 
@@ -82,6 +85,7 @@ Findings carried: 43 (3 MEDIUM, 33 LOW, 7 INFO). This is a deliberately large pl
 - Every cross-reference and anchor the changed pages carry resolves; the AsciiDoc validation of the changed files reports no error.
 - The pull request's open Sonar read at the head lists zero new-code issues and zero hotspots left to review, with the rules left open named. A failed read is recorded as `unknown`, never as `0`.
 - The landing message lists every finding id of this spec with one of: fixed (commit), not reproducible (evidence), deferred (reason and owner).
+- For deliverable 6: every statement it names reads as the code at the head behaves, and a search of the sources and doc/ for the old wording (sixth-minus-one, FORMAT_VERSION 2 of the sealed cookie, a key id the gateway does not hold) finds no further place.
 
 ## Standing Constraints
 
@@ -98,9 +102,13 @@ Findings carried: 43 (3 MEDIUM, 33 LOW, 7 INFO). This is a deliberately large pl
 ## Claim Labels
 
 - OBSERVED: all 43 findings listed under Deliverables carry a verification verdict (confirmed, corrected, known or unsettled, flagged per item where not confirmed) recorded at `1547a67d` — read at `.plan/orchestrator/quality-report-2026-12/archive/quality-report/findings.adoc` § `QR-NNN` and `.plan/orchestrator/quality-report-2026-12/archive/quality-report/method-and-coverage.adoc`
+  - verdict: corroborated | checked_at: d55b4f9d | by: quality-report-2026-12/cleanup | rescoped: n/a | evidence: 43 finding ids under Deliverables (claim: 43); each has an entry in archive/quality-report/findings.adoc, whose header records every item as verified (missing: none)
 - OBSERVED: `f77c0834` differs from `1547a67d` only by the eight report files, which have since been moved into this epic's `archive/quality-report/` — read at `git diff --stat 1547a67d f77c0834`
+  - verdict: corroborated | checked_at: d55b4f9d | by: quality-report-2026-12/cleanup | rescoped: n/a | evidence: git diff --stat 1547a67d f77c0834: 8 files, all under doc/quality-report/
 - HYPOTHESIS: each finding still reproduces at the head the plan starts from — confirm/refute at the first file and symbol each finding names in its Deliverables line (verify-at-outline)
+  - verdict: unverifiable | checked_at: d55b4f9d | by: quality-report-2026-12/cleanup | rescoped: n/a | evidence: not read finding by finding; 20 of 76 files cited under Deliverables changed between f77c0834 and d55b4f9d (#758, #760, #761): maven.yml, release.yml, StepUpEndpoint.java, RouteTableBuilder.java, SourceKeyResolver.java, SourceGate.java, BffRuntimeProducer.java, LogMessages.adoc, observability-and-errors.adoc, terminal-actions-and-protocols.adoc, configuration.adoc, authentication-and-oidc.adoc, validation-rules.adoc, fapi_status.adoc, security-threat-model.adoc, bff-session.adoc, edge-security.adoc, endpoint-routes.adoc, protocol-routes.adoc, tls-scenarios.adoc; the lane confirms each finding before it builds on it
 - HYPOTHESIS: the recommendation recorded for each finding is the right fix — confirm/refute at `.plan/orchestrator/quality-report-2026-12/archive/quality-report/findings.adoc` § `QR-NNN` Recommendation against the implementing source (verify-at-outline)
+  - verdict: unverifiable | checked_at: d55b4f9d | by: quality-report-2026-12/cleanup | rescoped: n/a | evidence: a recommendation is confirmed by the fix and its test, which the plan writes; nothing to read before
 
 ## Expected Surface
 
@@ -148,6 +156,11 @@ Findings carried: 43 (3 MEDIUM, 33 LOW, 7 INFO). This is a deliberately large pl
 - OBSERVED: `doc/user/tls-edge.adoc`
 - OBSERVED: `doc/user/tls-scenarios.adoc`
 - OBSERVED: `doc/variants/01-base-gateway.adoc`
+- OBSERVED: `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/bff/reserved/UserInfoEndpoint.java` [append]
+- OBSERVED: `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/reserved/package-info.java` [append]
+- OBSERVED: `api-sheriff/src/main/java/de/cuioss/sheriff/gateway/edge/GatewayEdgeRoute.java` [append]
+- OBSERVED: `doc/adr/0018-BFF_session_mode_is_one_SessionBinding_seam_behind_a_fixed_reserved-path_and_CSRF_model.adoc`
+- OBSERVED: `doc/adr/0073-Untrusted_callers_get_the_unrouted_404_for_every_rejection_raised_before_the_trust_boundary.adoc`
 
 ## Dependencies and Sequencing
 
