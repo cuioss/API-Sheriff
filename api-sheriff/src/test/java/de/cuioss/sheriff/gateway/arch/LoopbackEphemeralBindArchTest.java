@@ -88,6 +88,14 @@ import org.junit.jupiter.api.Test;
  * a text scan would misread, and the sweep reaches literals the rule is blind to. This limit is
  * recorded rather than left implicit so a green rule is not read as more than it proves.
  * <p>
+ * <strong>Enumeration limit.</strong> The two banned signatures are the two this tree has used, not
+ * every way to bind the wildcard. Not banned, and bound to the wildcard address all the same:
+ * {@code ServerSocket(int, int)}, a {@code ServerSocket} bound later through {@code bind} with a
+ * port-only {@code InetSocketAddress}, the Vert.x {@code listen()} and {@code listen(Handler)} overloads
+ * that take their port from the options, {@code listen(SocketAddress)} with a wildcard address, and an
+ * NIO {@code ServerSocketChannel}. No test binds through one of them today; one that does is not
+ * reported by this rule.
+ * <p>
  * <strong>Scope: the test tree only.</strong> Production binds configured ports rather than
  * ephemeral ones, and {@code SniFrontListener.start()} binds through the host-bound
  * {@code netServer.listen(publicPort, host)} overload, where the delegating six-argument constructor

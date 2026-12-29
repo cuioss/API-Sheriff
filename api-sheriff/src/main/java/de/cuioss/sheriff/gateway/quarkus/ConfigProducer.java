@@ -64,7 +64,7 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
  * {@link ConfigLogMessages} records and throws, so Quarkus exits non-zero and never
  * serves on partial configuration. On success it emits the {@code CONFIG_LOADED}
  * INFO record carrying the audit {@code config_version} — a free-form configured string, so it is
- * rendered through {@link RuleSupport#renderForMessage} first and cannot forge a boot log line
+ * rendered through {@link RuleSupport#renderForLog} first and cannot forge a boot log line
  * (CWE-117) — and publishes the bound
  * {@link GatewayConfig}, the assembled {@link RouteTable}, the {@link ResolvedTopology},
  * the resolved {@link EdgeHardeningOptions} admission budget and the application portal's

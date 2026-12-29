@@ -60,6 +60,15 @@
              build has no executions to skip at all, and the property means an accidentally
              activated profile still needs a deliberate override to start containers. -->
         <skipComposeSample>true</skipComposeSample>
+
+        <!-- ==== The variant the compose-sample profile runs ================================ -->
+        <!-- `base` unless -Dcompose-sample.variant names another one. The default exists so that the
+             compose-sample profile can REFUSE an unknown value: the compose-sample-variant profile
+             below is activated by the value auth-fronted alone, so any other spelling - a typo such
+             as auth_fronted, or plain-http, which only the script offers - would otherwise activate
+             nothing, run the base variant and report success for a variant that never ran. Profile
+             activation reads the command line, not this property, so the default activates nothing. -->
+        <compose-sample.variant>base</compose-sample.variant>
     </properties>
 
     <profiles>
@@ -88,6 +97,35 @@
             </properties>
             <build>
                 <plugins>
+                    <!-- Refuses a compose-sample.variant this build cannot run, in the validate phase,
+                         before a certificate is generated or a container starts. The two values
+                         are the ones the profiles of this POM implement: `base`, the default, and
+                         `auth-fronted`, the value that activates compose-sample-variant. <skip> is
+                         set here because the module switches the inherited enforcer executions off
+                         with enforcer.skip, which this execution must not follow. -->
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-enforcer-plugin</artifactId>
+                        <executions>
+                            <execution>
+                                <id>refuse-unknown-compose-sample-variant</id>
+                                <phase>validate</phase>
+                                <goals>
+                                    <goal>enforce</goal>
+                                </goals>
+                                <configuration>
+                                    <skip>false</skip>
+                                    <rules>
+                                        <requireProperty>
+                                            <property>compose-sample.variant</property>
+                                            <regex>base|auth-fronted</regex>
+                                            <regexMessage>compose-sample.variant must be 'base' (the default) or 'auth-fronted'. Any other value would run the base variant and report success for a variant that never ran.</regexMessage>
+                                        </requireProperty>
+                                    </rules>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
                     <plugin>
                         <groupId>org.codehaus.mojo</groupId>
                         <artifactId>exec-maven-plugin</artifactId>

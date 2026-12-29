@@ -2606,10 +2606,24 @@ kind*. This eliminates the entire class -- an audit's job is to confirm it stays
 separation is in `application.properties`; a single auth choke-point (the pipeline) avoids
 the APISIX dual-framework trap.
 
+*What stays: disclosure.* "Eliminated" is a statement about mutation, not about reading. The
+management interface carries no authentication, so whoever reaches the port reads the readiness
+payload (whether bearer validation is configured, the issuer counts, the BFF session mode, the
+operator's `config_version`) and the metrics (the configured route ids, the rejection counts per
+event type, and the JVM and process meters, which name the exact Java runtime). That describes the
+gateway's security posture and its runtime; it holds no secret and nothing taken from a request --
+Quarkus' built-in `http.server.requests` meter, whose `uri` label would be the raw path and query
+string of each request, is switched off (`ManagementMetricsRequestLabelTest`). The mitigation is
+reach, not a credential: the image recipes and the compose sample publish the port on loopback
+(`ContainerRecipeContractTest`), and a deployment that publishes it on the public address discloses
+all of the above. See
+link:architecture/observability-and-errors.adoc#_management_port_disclosure[What the management port discloses].
+
 *Assertion.* There is no route or endpoint that mutates configuration at runtime; the
 management port exposes no mutation; no default/functional credential ships; every
 authenticated route is unreachable without a positive auth result (fail-closed, single
-enforcement point).
+enforcement point). No always-on meter carries the path or the query string of a request, and no
+documented recipe publishes the management port on every host interface.
 
 [#gw-11]
 === GW-11 -- Pre-auth / config input handling (injection, path-from-ID, XML round-trip)

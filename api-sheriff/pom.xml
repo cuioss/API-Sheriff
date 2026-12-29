@@ -42,9 +42,9 @@
         </dependency>
         <!-- cui-http: inbound security filtering (de.cuioss.http.security) and the
              forwarded-header resolver (de.cuioss.http.forwarded). The version is managed by
-             cui-java-bom through cui-quarkus-parent (3.1 at time of writing, which carries the
-             allowLineBreaksInParameterValues switch SecurityProfile.STRICT relies on); no
-             override is declared in this reactor -->
+             cui-java-bom through cui-quarkus-parent, and no override is declared in this reactor.
+             The gateway needs 3.4 or newer: 3.1 brought the allowLineBreaksInParameterValues
+             switch SecurityProfile.STRICT relies on, and 3.4 the path-parameter rule -->
         <dependency>
             <groupId>de.cuioss</groupId>
             <artifactId>cui-http</artifactId>

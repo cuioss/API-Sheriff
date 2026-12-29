@@ -324,7 +324,7 @@ services:
     read_only: true
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=100m
-    # No user: key — the image already declares USER nonroot (uid 65532) in its Dockerfile, so the
+    # No user: key — the image already declares USER 65532:65532 (the base image's nonroot) in its Dockerfile, so the
     # container never runs as root and re-stating the uid here would only risk drifting from it.
     #
     # Resource limits: a starting point sized for the sample, not a tuning recommendation. Real

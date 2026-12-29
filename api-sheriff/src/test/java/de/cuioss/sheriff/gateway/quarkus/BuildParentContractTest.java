@@ -185,6 +185,16 @@ class BuildParentContractTest {
      */
     private static final Path DOWNSTREAM_GUIDE = REACTOR_ROOT.resolve("doc/user/downstream-parent.adoc");
 
+    /** The anchor of the guide's warning that a consumer's {@code mvn deploy} publishes to Maven Central. */
+    private static final String CENTRAL_WARNING_ANCHOR = "[[_mvn_deploy_publishes_to_maven_central]]";
+
+    /** What that warning must name: the command, the plugin, the destination and the switch. */
+    private static final List<String> CENTRAL_WARNING_MUST_NAME = List.of(
+            "`mvn deploy`", "central-publishing-maven-plugin", "Maven Central",
+            "<skipPublishing>true</skipPublishing>");
+
+    private static final String ADMONITION_DELIMITER = "====";
+
     /** The sentence the guide's disabled-switch enumeration immediately follows. */
     private static final String DISABLED_LIST_ANCHOR =
             "switches every one of them off as an inherited default:";
@@ -457,6 +467,49 @@ class BuildParentContractTest {
                                 + "contract carries " + MUST_NOT_BE_SET.size()
                                 + ". A count in prose goes stale the moment the set beneath it moves, and it is "
                                 + "the one part of the sentence a reader trusts without checking"));
+    }
+
+    /**
+     * A consumer inherits {@code central-publishing-maven-plugin} as a build extension through this
+     * parent, and assertion (5) keeps {@code skipPublishing} unset so the parent itself ships. The
+     * consumer's own {@code mvn deploy} therefore publishes to Maven Central, which cannot be withdrawn.
+     * The guide is the only place a consumer can learn that, so its warning is asserted: the anchored
+     * admonition must name the plugin, the command and the switch that turns it off.
+     */
+    @Test
+    @DisplayName("(8) Guide: a consumer is warned that mvn deploy publishes to Maven Central, and how to switch it off")
+    void guideWarnsThatDeployPublishesToMavenCentral() throws Exception {
+        List<String> missing = missingFromCentralPublishingWarning(guideLines());
+
+        assertEquals(List.of(), missing,
+                () -> "doc/user/downstream-parent.adoc must carry, under the anchor " + CENTRAL_WARNING_ANCHOR
+                        + ", a WARNING block that names each of " + CENTRAL_WARNING_MUST_NAME + ". Missing: "
+                        + missing + ". The parent leaves skipPublishing unset (assertion 5), so without this "
+                        + "warning a consumer's first `mvn deploy` publishes their artifact to Maven Central");
+    }
+
+    @Test
+    @DisplayName("(8a) The warning check reads the anchored WARNING block only, and reports what it lacks")
+    void centralPublishingWarningControl() {
+        List<String> complete = List.of("prose", CENTRAL_WARNING_ANCHOR, "[WARNING]", "====",
+                "`mvn deploy` runs central-publishing-maven-plugin and publishes to Maven Central.",
+                "<skipPublishing>true</skipPublishing>", "====", "later prose");
+        List<String> withoutRemedy = List.of(CENTRAL_WARNING_ANCHOR, "[WARNING]", "====",
+                "`mvn deploy` runs central-publishing-maven-plugin and publishes to Maven Central.", "====",
+                "<skipPublishing>true</skipPublishing> named only after the block");
+        List<String> notAWarning = List.of(CENTRAL_WARNING_ANCHOR, "[NOTE]", "====",
+                "`mvn deploy`, central-publishing-maven-plugin, Maven Central, <skipPublishing>true</skipPublishing>",
+                "====");
+
+        assertAll(
+                () -> assertEquals(List.of(), missingFromCentralPublishingWarning(complete)),
+                () -> assertEquals(List.of("<skipPublishing>true</skipPublishing>"),
+                        missingFromCentralPublishingWarning(withoutRemedy),
+                        "a remedy named outside the block does not count"),
+                () -> assertEquals(CENTRAL_WARNING_MUST_NAME, missingFromCentralPublishingWarning(notAWarning),
+                        "a block that is not a WARNING names nothing"),
+                () -> assertEquals(CENTRAL_WARNING_MUST_NAME, missingFromCentralPublishingWarning(List.of("no anchor")),
+                        "without the anchor nothing is found"));
     }
 
     /**
@@ -747,6 +800,22 @@ class BuildParentContractTest {
                 "the line located by the untouched-switch intro pattern must match it — if it does not, the "
                         + "lookup and the extraction disagree and the count claim is read from the wrong line");
         return matcher.group(1);
+    }
+
+    /**
+     * @return the entries of {@link #CENTRAL_WARNING_MUST_NAME} the WARNING block right below
+     *         {@link #CENTRAL_WARNING_ANCHOR} does not contain; all of them when there is no such block
+     */
+    private static List<String> missingFromCentralPublishingWarning(List<String> lines) {
+        int anchor = lines.indexOf(CENTRAL_WARNING_ANCHOR);
+        if (anchor < 0 || anchor + 2 >= lines.size() || !"[WARNING]".equals(lines.get(anchor + 1))
+                || !ADMONITION_DELIMITER.equals(lines.get(anchor + 2))) {
+            return CENTRAL_WARNING_MUST_NAME;
+        }
+        List<String> rest = lines.subList(anchor + 3, lines.size());
+        int end = rest.indexOf(ADMONITION_DELIMITER);
+        String block = String.join("\n", end < 0 ? rest : rest.subList(0, end));
+        return CENTRAL_WARNING_MUST_NAME.stream().filter(needle -> !block.contains(needle)).toList();
     }
 
     /** @return the backticked identifiers in {@code text}, in order of appearance */

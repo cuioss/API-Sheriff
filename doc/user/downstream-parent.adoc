@@ -251,7 +251,42 @@ Five switches are deliberately *left alone*, and each for a reason you may care 
   `skipPublishing`
 | Both left unset so the parent itself reaches Maven Central. Note for anyone reading this repository:
   under `cui-java-parent` the *effective* publish switch is `skipPublishing`, not `maven.deploy.skip`.
+  It is unset for *your* project too -- read the warning below before you run `mvn deploy`.
 |===
+
+[[_mvn_deploy_publishes_to_maven_central]]
+[WARNING]
+====
+*In a project that inherits this parent, `mvn deploy` publishes to Maven Central.*
+
+You inherit more than the gateway's build. Through this parent your project also inherits
+`de.cuioss:cui-parent-pom`, which declares `org.sonatype.central:central-publishing-maven-plugin` in
+`<build><plugins>` as a build *extension*, configured with `publishingServerId` `central` and
+`autoPublish` `true`. The extension takes over the `deploy` phase. Nothing in this parent switches it
+off, because the parent itself is published that way, so the switch is unset in your build as well.
+
+What that means for you:
+
+* With a `central` server entry in your `settings.xml` and a namespace you own on Central, `mvn deploy`
+  uploads your artifact and *publishes it automatically*. A release on Maven Central cannot be
+  withdrawn.
+* Without those credentials the `deploy` phase fails. It does not fall back to another repository: a
+  `<distributionManagement>` section in your POM does not bring the usual deployment back by itself.
+
+Unless you mean to publish to Maven Central, switch the plugin off in your own POM before the first
+`mvn deploy`:
+
+[source,xml]
+----
+<properties>
+  <skipPublishing>true</skipPublishing>
+</properties>
+----
+
+`mvn package` and `mvn install`, the two commands the procedure below uses, are not affected: the
+plugin acts in the `deploy` phase only. Building and pushing the gateway *image* is a `docker` step
+of your own pipeline and does not go through `mvn deploy` at all.
+====
 
 Two further things you do *not* declare: `version.quarkus` (the parent declares it, and a second
 declaration at a different value is a blocking release veto in this repository's own alignment

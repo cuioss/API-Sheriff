@@ -155,7 +155,7 @@ jobs:
   # per-architecture artifact, leg-digest-<arch>, uploaded as the leg's last act.
   #
   # WHY `needs.release.outputs.released-version != ''` IS THE RUN/SKIP DISCRIMINATOR.
-  # At the pinned 5a641e5 (v0.44.0) the reusable workflow DOES declare an `on.workflow_call.outputs`
+  # At the pin of the `release` job above, the reusable workflow DOES declare an `on.workflow_call.outputs`
   # block, so `released-version` is genuinely readable here. It is EMPTY exactly when the central
   # guard declined to release — the declared version did not move, or a tag for it already exists —
   # so an empty string proves no release was produced, never which predicate refused. The caller
@@ -423,6 +423,27 @@ jobs:
             exit 1
           fi
           echo "Smoke-probe path confirmed: MANAGEMENT_CONTEXT_PATH='${MANAGEMENT_CONTEXT_PATH}' matches the acting quarkus.management.root-path in ${SHIPPED_PROPERTIES}."
+
+      # THE COMPILER IS A RELEASE INPUT. With quarkus.native.container-build=true the executable is
+      # compiled inside the builder image application.properties names, so that reference decides what
+      # the signed image contains just as the base image does. It is read from the checked-out file,
+      # the same file the build below reads, refused unless it is pinned by digest, and written to the
+      # job summary, so each leg of a release records which builder it compiled with.
+      - name: Record the native builder image
+        run: |
+          PROPERTIES=api-sheriff/src/main/resources/application.properties
+          DECLARED="$(grep -c '^[[:space:]]*quarkus\.native\.builder-image[[:space:]]*[=:]' "$PROPERTIES" || true)"
+          if [ "$DECLARED" -ne 1 ]; then
+            echo "::error::quarkus.native.builder-image is declared ${DECLARED} times in ${PROPERTIES}; it must be declared once."
+            exit 1
+          fi
+          BUILDER="$(sed -n 's/^[[:space:]]*quarkus\.native\.builder-image[[:space:]]*[=:][[:space:]]*//p' "$PROPERTIES")"
+          if ! printf '%s\n' "$BUILDER" | grep -Eq '^[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$'; then
+            echo "::error::quarkus.native.builder-image is '${BUILDER}': it must be one reference pinned by tag and digest."
+            exit 1
+          fi
+          echo "Native builder image (${RUNNER_ARCH}): \`${BUILDER}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "Native builder image: ${BUILDER}"
 
       # ONE IMAGE BUILD PER ARCHITECTURE, AND STILL NO SECOND BUILD.
       # integration-tests/pom.xml binds `docker compose build api-sheriff` to pre-integration-test,
@@ -745,7 +766,7 @@ jobs:
           CERTS="${GITHUB_WORKSPACE}/integration-tests/src/main/docker/certificates"
           CONFIG="${GITHUB_WORKSPACE}/integration-tests/src/main/docker/sheriff-config"
           SIGNING_KEYS="${GITHUB_WORKSPACE}/integration-tests/src/main/docker/signing-keys"
-          docker run -d --name api-sheriff-smoke -p 19000:9000 \
+          docker run -d --name api-sheriff-smoke -p 127.0.0.1:19000:9000 \
             -v "${CERTS}:/app/certificates:ro" \
             -v "${CONFIG}:/app/sheriff-config:ro" \
             -v "${SIGNING_KEYS}:/app/signing-keys:ro" \

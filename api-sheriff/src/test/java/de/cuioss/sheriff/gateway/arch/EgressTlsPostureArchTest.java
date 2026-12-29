@@ -49,8 +49,9 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 /**
- * Standing guard that every egress TLS client this gateway constructs is handed its TLS posture
- * <strong>explicitly</strong>, at the construction site, rather than inheriting a library default.
+ * Standing guard that every egress TLS client this gateway constructs through one of the construction
+ * targets mapped below is handed its TLS posture <strong>explicitly</strong>, at the construction site,
+ * rather than inheriting a library default.
  * <p>
  * <strong>Why an implicit default is a defect here.</strong> Each outbound leg's hostname-verification
  * and trust posture is a security property of the gateway. Where a construction site sets nothing, that
@@ -75,9 +76,10 @@ import org.junit.jupiter.api.Test;
  *   <li>cui-http {@code HttpHandler#builder()} → the builder's {@code verifyHostname} — no production site
  *       today, mapped so the first one is caught.</li>
  * </ul>
- * Three targets cannot carry a posture at all and are always a violation: the option-less Vert.x
- * {@code createHttpClient} and {@code createWebSocketClient} overloads, and JDK
- * {@code HttpClient#newHttpClient()}. Plain-TCP {@code createNetClient} is deliberately not a target:
+ * Four targets are always a violation: the option-less Vert.x {@code createHttpClient} and
+ * {@code createWebSocketClient} overloads and JDK {@code HttpClient#newHttpClient()}, which cannot carry
+ * a posture at all, and Vert.x {@code httpClientBuilder()}, which takes its options in a later call the
+ * rule does not follow. Plain-TCP {@code createNetClient} is deliberately not a target:
  * it negotiates no TLS (ADR-0017), and {@code TlsEdgeProducer} is kept as the matched near-miss proving
  * the rule does not reach it.
  * <p>
@@ -105,6 +107,15 @@ import org.junit.jupiter.api.Test;
  * the tree builds at most one client per family today. The rule also reads calls, not values: a
  * {@code verifyHostname(false)} is a posture call, and deciding whether a relaxation is legitimate stays
  * with the configuration surface that feeds it.
+ * <p>
+ * <strong>Enumeration limit.</strong> The map is closed: a client built through a target it does not
+ * name is not seen, whatever its posture. Not mapped today, and used by no production class: a Vert.x
+ * {@code NetClient} switched to TLS through {@code NetClientOptions#setSsl} (the plain-TCP exemption
+ * above is by method name, not by that option), the Vert.x Mutiny and web-client facades, and
+ * {@code java.net.URLConnection}. For the Vert.x families the rule asks for {@code setVerifyHost} alone;
+ * a {@code setTrustAll(true)} beside it is a posture the rule does not judge, as the granularity limit
+ * says of every relaxation. A new egress client library therefore needs a new entry here: the rule
+ * cannot notice its absence.
  * <p>
  * <strong>JVM-level limit.</strong> The JDK system property
  * {@code jdk.internal.httpclient.disableHostnameVerification} disables hostname verification on every
@@ -170,6 +181,8 @@ class EgressTlsPostureArchTest {
                     "createHttpClient(new HttpClientOptions().setVerifyHost(...))"),
             new UnpinnableTarget(Vertx.class, CREATE_WEB_SOCKET_CLIENT, WebSocketClientOptions.class,
                     "createWebSocketClient(new WebSocketClientOptions().setVerifyHost(...))"),
+            new UnpinnableTarget(Vertx.class, "httpClientBuilder", null,
+                    "createHttpClient(new HttpClientOptions().setVerifyHost(...))"),
             new UnpinnableTarget(HttpClient.class, "newHttpClient", null,
                     "HttpClient.newBuilder().sslContext(...)"));
 
@@ -257,8 +270,9 @@ class EgressTlsPostureArchTest {
     class MatchedControls {
 
         /**
-         * Negative control: the rule must fail on the unpinned specimen, and must report both of its
-         * constructions — one per family — rather than stopping at the first.
+         * Negative control: the rule must fail on the unpinned specimen, and must report all three of
+         * its constructions — two posture-less families and one target that is always a violation —
+         * rather than stopping at the first.
          * <p>
          * <strong>{@code allowEmptyShould(true)} is deliberate and must not be removed.</strong> If the
          * specimen ever stops resolving, that setting makes {@code check} pass, which makes
@@ -274,8 +288,8 @@ class EgressTlsPostureArchTest {
                     "The guard must fail on UnpinnedEgressClientSpecimen's posture-less JDK client and "
                             + "back-channel configuration — if it does not, either a posture call was added "
                             + "to the specimen or the specimen no longer resolves");
-            assertEquals(2, rule.evaluate(SPECIMEN_CLASSES).getFailureReport().getDetails().size(),
-                    "The guard must report BOTH unpinned constructions in the specimen. A count below two "
+            assertEquals(3, rule.evaluate(SPECIMEN_CLASSES).getFailureReport().getDetails().size(),
+                    "The guard must report ALL THREE unpinned constructions in the specimen. A lower count "
                             + "means one family's matcher stopped discriminating, and the rule's clean "
                             + "verdict over production covers less than it appears to.");
         }
