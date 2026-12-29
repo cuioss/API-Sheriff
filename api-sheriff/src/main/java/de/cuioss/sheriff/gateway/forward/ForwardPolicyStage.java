@@ -88,8 +88,9 @@ import org.jspecify.annotations.Nullable;
  *       lines (RFC 9110 section 5.3). Every line of a copied header crosses, joined in order by
  *       {@code ", "} into the one line the section defines as equivalent — never the first line
  *       alone, which would cut a list-valued field such as {@code Accept} short. The exception is a
- *       header of which the gateway itself judges one value — {@code Authorization} and the
- *       {@code Sec-Fetch-*} metadata: it crosses as the judged first line alone.</li>
+ *       header of which the gateway itself judges one value — {@code Authorization},
+ *       {@code Sec-Fetch-Site}, {@code Sec-Fetch-Mode} and {@code Sec-Fetch-Dest}: it crosses as the
+ *       judged first line alone.</li>
  *   <li><strong>A header the client's {@code Connection} field nominates does not cross.</strong>
  *       Each token of the request's {@code Connection} names a field meant for the hop the gateway
  *       terminates (RFC 9110 section 7.6.1), so the client's copy of that field is removed. Only
@@ -456,8 +457,8 @@ public final class ForwardPolicyStage {
      * {@code Connection} is read, each split on commas; a token is compared with the copied names
      * case-insensitively.
      * <p>
-     * A member of the never-forward set is left alone: it is in the copy only because the route's
-     * positive-list re-admitted it, as a header a trusted component in front of the gateway sets, and
+     * A re-admittable member of the never-forward set is left alone: it is in the copy only because the
+     * route's positive-list re-admitted it, as a header a trusted component in front of the gateway sets, and
      * a client must not be able to delete that component's statement by naming it.
      * <p>
      * Runs after everything copied from the client — the mode copy, the rebuilt {@code Cookie}, the
@@ -468,7 +469,7 @@ public final class ForwardPolicyStage {
         for (String line : request.headerValues(CONNECTION)) {
             for (String token : line.split(",")) {
                 String nominated = token.strip();
-                if (!nominated.isEmpty() && !ConnectionHeaders.isRequestStripped(nominated)) {
+                if (!nominated.isEmpty() && !ConnectionHeaders.isRequestReadmittable(nominated)) {
                     headers.remove(nominated);
                 }
             }

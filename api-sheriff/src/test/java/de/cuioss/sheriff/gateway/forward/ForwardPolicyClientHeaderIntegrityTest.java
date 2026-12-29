@@ -208,6 +208,24 @@ class ForwardPolicyClientHeaderIntegrityTest {
                     "a client can neither remove nor replace a header the operator sets");
         }
 
+        @Test
+        @DisplayName("a nominated TE does not cross, although the protocol set would carry its trailers token")
+        void nominatedTeDoesNotCross() {
+            // Arrange — what a conforming HTTP/1.1 client sends: TE is named in Connection
+            Map<String, List<String>> nominating = Map.of("Connection", List.of("TE"), "TE", List.of("trailers"));
+            Map<String, List<String>> plain = Map.of("TE", List.of("trailers"));
+
+            // Act
+            Map<String, String> nominated = forwarded(nominating, forwardAll());
+            Map<String, String> control = forwarded(plain, forwardAll());
+
+            // Assert
+            assertAll("TE under forward-all",
+                    () -> assertNull(valueOf(nominated, "TE"), "TE is a field of the hop the gateway terminates"),
+                    () -> assertEquals("trailers", valueOf(control, "TE"),
+                            "control: without the nomination the trailers token crosses"));
+        }
+
         @ParameterizedTest(name = "{0}")
         @ValueSource(strings = {"X-Forwarded-User", "x-forwarded-user", "X_Forwarded_User", "Authorization"})
         @DisplayName("a nomination does not remove a never-forward header the route re-admitted")

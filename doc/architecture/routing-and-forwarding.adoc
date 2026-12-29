@@ -110,8 +110,8 @@ enumeration of `Accept`, `Content-Type` or `Range`.
 *case-insensitively keyed* map (RFC 9110) in six steps: (1) mode copy minus never-forward strip, (2)
 rebuilt `Cookie`, (3) gateway-understood protocol set, (4) static `set_headers`, (5) regenerated
 forwarding headers, and (6) mediated session bearer. A header the client sent on several lines is
-copied with every line joined (`Authorization` and the `Sec-Fetch-*` metadata, which the gateway
-judges by their first line, cross as that line alone), and the client's copy of a header its
+copied with every line joined (`Authorization`, `Sec-Fetch-Site`, `Sec-Fetch-Mode` and `Sec-Fetch-Dest`,
+which the gateway judges by their first line, cross as that line alone), and the client's copy of a header its
 `Connection` field nominates is removed before step 4, a re-admitted member of the never-forward
 set excepted. *Operator configuration beats client input*,
 and *gateway-owned transport truth beats operator configuration*.

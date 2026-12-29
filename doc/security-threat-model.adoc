@@ -836,8 +836,8 @@ before it (<<gw-02>>), and a nomination never removes a member of the never-forw
 route's positive-list re-admitted: a client cannot delete the statement of a trusted component in
 front of the gateway by naming it. A request header sent on several lines is forwarded with every
 line, joined with a comma, so a list-valued field is not cut short. Two kinds of header are
-excepted, each forwarded as the one value the gateway judged: `Authorization` and the `Sec-Fetch-*`
-metadata cross as their first line alone, the line the gateway validated, and `Cookie` is rebuilt
+excepted, each forwarded as the one value the gateway judged: `Authorization`, `Sec-Fetch-Site`,
+`Sec-Fetch-Mode` and `Sec-Fetch-Dest` cross as their first line alone, the line the gateway validated, and `Cookie` is rebuilt
 from the pairs the route's `cookies` block admits.
 Two properties carry this control:
 
