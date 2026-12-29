@@ -458,8 +458,8 @@ instance* here; a cross-instance duplicate refresh is this variant's documented,
 
 == Build and test
 
-The canonical build commands are the ones in the repository `CLAUDE.md` (invoked through the build
-executor, never a raw `mvn`). Both the quality gate and full verify must pass with zero findings
+The canonical build commands are the ones in the repository `AGENTS.md`; where the plan-marshall
+build executor exists, they run through it (`CLAUDE.md`). Both the quality gate and full verify must pass with zero findings
 before a commit.
 
 Unit-test entry points:

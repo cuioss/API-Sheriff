@@ -190,7 +190,7 @@ Documents in `doc/development/` cover:
   and the narrowed pre-boot gate `PreBootFrameworkFreeArchTest`, which keeps the five pre-boot
   configuration packages free of framework dependencies
   (link:../adr/0062-Platform_mechanisms_are_preferred_over_hand-rolled_equivalents_and_the_framework-agnostic_core_rule_is_retired.adoc#narrowed-pre-boot-rule[the narrowed pre-boot rule]).
-* *Conventions* -- the project-wide rules recorded in `CLAUDE.md` (build commands, the
+* *Conventions* -- the project-wide rules recorded in `AGENTS.md` (build commands, the
   pre-commit process, the pre-1.0 rules, and the code, logging, testing and Javadoc standards).
 
 Design rationale lives in the link:../README.adoc[design documentation]; this layer describes

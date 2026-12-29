@@ -35,7 +35,7 @@ import org.junit.jupiter.api.Test;
  * Pins the {@code build.map.java} entries that make the repository's declared gate-requiring file
  * classes actually reach a build, so erasing one becomes a red build instead of a silent hole.
  * <p>
- * <strong>Why this test exists.</strong> {@code CLAUDE.md} declares which file classes oblige a full
+ * <strong>Why this test exists.</strong> {@code AGENTS.md} declares which file classes oblige a full
  * quality gate. That declaration is prose; the surface that <em>enforces</em> it is
  * {@code .plan/marshal.json}'s {@code build.map}, which the {@code build-decision} verb consults to
  * answer "does this footprint need a build?". The two had drifted: several declared classes were
@@ -68,12 +68,12 @@ import org.junit.jupiter.api.Test;
  * not fail this guard; only losing one of the five, or weakening a required entry's
  * {@code build_class} away from {@code verify}, may.
  * <p>
- * <strong>The required globs are hand-written here, not read from {@code CLAUDE.md}.</strong> The
+ * <strong>The required globs are hand-written here, not read from {@code AGENTS.md}.</strong> The
  * map's spellings deliberately differ from the human-readable declaration, and the two lists are not
  * even the same length — the prose enumerates every class that must not pass as documentation-only,
  * while this set holds only those a Maven build can observe. Deriving one from the other would
  * encode both that translation and that filter as a second piece of logic to keep correct. This test
- * pins the <em>map</em> side only; it asserts nothing about what {@code CLAUDE.md} still says.
+ * pins the <em>map</em> side only; it asserts nothing about what {@code AGENTS.md} still says.
  * <p>
  * <strong>No vacuous pass.</strong> Both the required-glob set's cardinality and the parsed java
  * array's non-emptiness are asserted before the per-glob loop, so neither a shrunken constant nor a
@@ -102,14 +102,14 @@ class BuildGateCoverageContractTest {
     /**
      * The build class every required entry must carry. {@code verify} is the strongest class and the
      * only one that satisfies the declaration — a required entry demoted to {@code compile} would
-     * gate the change with something weaker than the full quality gate {@code CLAUDE.md} demands,
+     * gate the change with something weaker than the full quality gate {@code AGENTS.md} demands,
      * which is why the assertion pins the class rather than merely the glob's presence.
      */
     private static final String REQUIRED_BUILD_CLASS = "verify";
 
     /**
      * The globs whose absence from {@code build.map.java} is the gap this guard closes, written in
-     * the map's own route-contract spelling rather than derived from {@code CLAUDE.md}. Held as a
+     * the map's own route-contract spelling rather than derived from {@code AGENTS.md}. Held as a
      * set so a copy-paste duplicate collapses and is caught by the cardinality assertion below.
      * <p>
      * {@code .github/workflows/*} was deliberately REMOVED from this set. It was pinned here
@@ -222,7 +222,7 @@ class BuildGateCoverageContractTest {
         return MARSHAL_JSON + ": build.map.java carries no entry for the glob '" + glob + "' with role '"
                 + REQUIRED_ROLE + "' and build_class '" + REQUIRED_BUILD_CLASS + "'. Without it a change"
                 + " touching that file class makes build-decision answer 'not_necessary', and the change"
-                + " ships without the quality gate that the 'Pre-Commit Process' section of CLAUDE.md"
+                + " ships without the quality gate that the 'Before Every Commit' section of AGENTS.md"
                 + " requires for that file class (its list of gate-requiring file classes)."
                 + " This entry is hand-added: no extension's classify_globs() derives it, so it is"
                 + " re-derivable from nothing and is erased by 'manage-config build-map seed --force' and"

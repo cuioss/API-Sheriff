@@ -5,7 +5,7 @@
 :sectnums:
 :source-highlighter: highlight.js
 
-link:../../CLAUDE.md[`CLAUDE.md`] states the class, in its *Pre-Commit Process* section: a gate that
+link:../../AGENTS.md[`AGENTS.md`] states the class, in its *Before Every Commit* section: a gate that
 exits 0 can still have changed your files. This page is the detail behind that line -- which
 mechanisms in this repository do it, what a contributor does about them, the BOM import order a
 clean build cannot show to be wrong (<<quarkus-bom-first>>), and the two neighbouring rules about
@@ -13,6 +13,36 @@ reading build output honestly. It also records why a local red is not automatica
 defect: the `-T1` pin and the loopback stall it was introduced against, and the foreign loopback
 port holders a contributor workstation can carry (<<foreign-loopback-port-holders>>). The class
 statement is not restated here; the enforcement is named at the end.
+
+[[gate-footprint]]
+== Which footprints get the gate
+
+link:../../AGENTS.md[`AGENTS.md`], *Before Every Commit*, says which commits are documentation-only
+and which need the full process. `build.map` in `.plan/marshal.json` is what makes plan-marshall's
+`build-decision` apply the same rule.
+
+`build.map` is seeded from the build-system extensions' `classify_globs()` vocabulary, which for the
+`java` domain derives only `pom.xml`, `*.sh` and the `*/src/{main,test}/**` classes, and for
+`javascript` `package.json`, `*.js` and `*.spec.js`. Four gate-requiring classes are derived by no
+extension and are therefore *hand-added* entries in `build.map.java`, with `role: config` and
+`build_class: verify`: `Dockerfile*`, `docker-compose*.yml`, `*.css` and `*.ts`. `Dockerfile*` and
+`docker-compose*.yml` are exercised by `-Pintegration-tests`; `*.css` and `*.ts` are front-end
+sources the reactor's npm modules build.
+
+`.github/workflows/**` needs the full process but is deliberately not in the map. The map asks whether
+a footprint needs a *build*, and no Maven profile reads `.github/workflows/`; workflow YAML is
+validated by CI executing it.
+
+Hand-added entries can be erased: any re-seed (`manage-config build-map seed --force`, or a
+`marshall-steward` reconcile driving the same path) removes them, and `manage-config build-map drift`
+reports them as removed without restoring them. An erasure has no local symptom. A footprint made
+only of those classes then matches no glob, `build-decision` returns `decision: not_necessary`,
+`pre-push-quality-gate` drops out of the execution manifest, and the change ships ungated.
+
+`BuildGateCoverageContractTest` turns that into a failing build. Do not delete it to get green:
+re-add the missing entry to `.plan/marshal.json`. A change to `.plan/marshal.json` does not trigger a
+CI build, so the test guards it only in local gate runs; treat any commit touching `build.map` as
+gate-requiring, whatever `build-decision` says.
 
 == The three mechanisms that exit 0 while mutating the tree
 
@@ -290,7 +320,7 @@ stops being a blanket blocker and becomes an invariant worth asserting.
 
 == A build whose output says it did nothing has verified nothing
 
-This is the specific case of the general rule in link:../../CLAUDE.md[`CLAUDE.md`] -- a successful
+This is the specific case of the general rule in link:../../AGENTS.md[`AGENTS.md`] -- a successful
 build is not evidence that work happened -- applied to Maven's incremental compilation.
 
 Maven's `testCompile` compares test-source timestamps against the compiled test classes. A change
@@ -721,7 +751,7 @@ execution merely hid the problem rather than fixing it.
 
 == See also
 
-* link:../../CLAUDE.md[`CLAUDE.md`] -- the class statement, the general build-success rule, and the
+* link:../../AGENTS.md[`AGENTS.md`] -- the class statement, the general build-success rule, and the
   pre-commit process this page details.
 * link:../../.github/workflows/maven.yml[`.github/workflows/maven.yml`] -- the non-gating
   `rewrite-report` job.

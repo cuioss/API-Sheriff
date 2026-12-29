@@ -134,8 +134,7 @@ your own. Once it is approved, it is the following and nothing less:
 
 ## Cutting a replacement version
 
-For a version whose jars are out but whose image is not, and whose cause is carried in the tree. The
-0.2.5 → 0.2.6 cut is the worked example.
+For a version whose jars are out but whose image is not, and whose cause is carried in the tree.
 
 1. **Decide with the user** (`AskUserQuestion`): the replacement is the next patch version; the
    abandoned version stays published; which remedy (re-pin, or the `.trivyignore` variant above). Do not

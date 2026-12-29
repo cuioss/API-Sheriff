@@ -32,8 +32,8 @@ git grep -n "$PREV_VERSION"
 ⚠ **`$PREV_VERSION` is not always the version the stale content names, and a zero from pass 2 is only a
 zero for that string.** When the previous release published no image — a replacement cut
 ([references/partial-release.md](../references/partial-release.md)) — the pin and the caveats still name
-the last version that *did*: at the 0.2.6 cut `$PREV_VERSION` was `0.2.5`, pass 2 on it returned
-**nothing**, and every stale statement named `0.2.4`. Take the version pass 1 reports — the pin
+the last version that *did*, so pass 2 on `$PREV_VERSION` can return **nothing** while every stale
+statement names an older one. Take the version pass 1 reports — the pin
 `deployment/compose-sample/.env` carries now — and run pass 2 for that one as well:
 `git grep -n -F "<the pinned version>"`. Report both counts.
 
@@ -46,11 +46,8 @@ misses one re-stamp it names an older version and becomes permanently invisible 
 git grep -n -i -e 'is an ALPHA release' -e 'as of the .* alpha' -e 'at the .* cut' -e 'as of the [0-9]'
 ```
 
-⚠ **This pass is not hypothetical — it is the one that found a live miss.** At the `0.2.0` cut,
-`doc/fapi_status.adoc:8`, the former FAPI next-steps document (since merged into `doc/fapi_status.adoc`) and `doc/features-analysis.adoc:220` were all
-still stamped *"the 0.1.0 alpha"* **through the entire 0.1.1 release**, and the repo's own audit had
-already recorded it as finding `DOC-8`. A `$PREV_VERSION` grep at the 0.2.0 cut would have looked
-for `0.1.1` and walked straight past all three. **Run pass 3 every time.**
+**Run pass 3 every time:** a document stamped with a release two cuts back is invisible to the other two
+passes.
 
 ⛔ **Pass 2 and pass 3 return BOTH classes of hit, and they are opposites. Partition every hit before editing
 anything:**
@@ -93,7 +90,7 @@ extended at `0.2.6`; a hit here that 10a does not also produce means the enumera
 | `doc/README.adoc` | the same ALPHA callout, stated for the doc layer | pass 2 / 3 |
 | `doc/user/README.adoc` | the same ALPHA callout again — ⛔ **there are THREE, not two** | pass 2 / 3 |
 | `deployment/compose-sample/docker-compose.yml` | the **`VERSION SKEW, until X ships` comment block** — see 10d | pass 2 |
-| `doc/user/context-path.adoc` | the published-consumer `<parent><version>` (*"The API Sheriff release you are adopting"*) | pass 2 — ⛔ **missing from this table until the 0.2.1 cut** |
+| `doc/user/context-path.adoc` | the published-consumer `<parent><version>` (*"The API Sheriff release you are adopting"*) | pass 2 |
 | `doc/user/compose-sample.adoc` | besides the `docker pull`: the prerequisite *"A gateway image newer than X"*, the *"Once the pin names a release after X"* lead-in and *"Use Route B while the pin is X or earlier"* — **delete these caveats**; they describe a skew this release ended | pass 1, then the expiry phrases (10d) |
 | `doc/user/README.adoc` | the compose-sample summary row: *"…which the sample's BFF needs until the release after X"* | pass 2 for the pinned version |
 | `doc/user/bff-cookie.adoc`, `doc/user/bff-session.adoc` | *"The X image the sample pins predates … and refuses this `gateway.yaml` at boot"* | pass 2 for the pinned version |
@@ -196,7 +193,7 @@ reason to edit the test.
 ## 10g — Ship it as one pull request
 
 One branch from fresh `main` (`chore/point_docs_at_<version>`), one PR. Its footprint is `*.adoc` and the
-sample's `.env`, which `CLAUDE.md` § Pre-Commit Process classifies as documentation-only — the Maven gates
+sample's `.env`, which `AGENTS.md`, _Before Every Commit_, classifies as documentation-only — the Maven gates
 are skipped, and 10f is the proof that matters. **It is not a `skip-bot-review` PR**: the bots read it,
 they have caught real defects in exactly this kind of text (a prerequisite list that omitted two
 registries and the host tools), and every thread is answered and resolved before the merge

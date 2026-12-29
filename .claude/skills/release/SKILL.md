@@ -21,18 +21,6 @@ The GitHub repository is **`cuioss/API-Sheriff`**. Always pass `--repo cuioss/AP
 > from memory of this page skips the guards that make it safe. Step numbers are stable across the files
 > (`Step 3(vii)`, `Step 7a`), so a cross-reference names a step and the index says where it is.
 
-> **Frontmatter shape — a deliberate divergence from the sibling skill, recorded here.**
-> The one sibling under `.claude/skills/`, `run-integration-tests`, declares `mode: knowledge`:
-> it is reference material you read while doing something else. This skill is the opposite —
-> a **procedural runbook that is followed step by step and mutates the world irreversibly**, so it
-> takes the `user-invocable: true` + `allowed-tools:` shape instead. The divergence is intentional
-> and is not an oversight to "correct" back into line with the sibling.
-
-> **Activation latency (harness surface).** A newly authored `.claude/skills/**` body is not
-> discoverable as an invocable skill in the session that wrote it. Whoever cuts the release either
-> starts a fresh session or simply **follows this file as a document**. It is written to read
-> correctly both ways.
-
 ---
 
 ## How the release is wired — in brief

@@ -44,27 +44,27 @@ import org.xml.sax.InputSource;
 import org.xml.sax.SAXException;
 
 /**
- * Binds the module lists in {@code AGENTS.md} and {@code CLAUDE.md} to the reactor the root
- * {@code pom.xml} declares.
+ * Binds the module list in {@code AGENTS.md} to the reactor the root {@code pom.xml} declares, and
+ * {@code CLAUDE.md} to {@code AGENTS.md}.
  * <p>
- * <strong>Why this test exists.</strong> Both documents open by telling an assistant which modules
- * the repository has, and each says in its own words that the list is the one the root
- * {@code pom.xml} declares. Nothing ties that statement to the POM. A module added to, removed from
- * or renamed in the reactor leaves both lists as they were, and each still reads as authoritative
- * while describing a build that no longer exists. Generating Markdown from the POM at build time is
- * not an option for hand-written guidance, so the lists stay hand-written and the drift becomes a
- * failing build instead.
+ * <strong>Why this test exists.</strong> {@code AGENTS.md} tells an assistant which modules the
+ * repository has and says the list is the one the root {@code pom.xml} declares. Nothing else ties
+ * that statement to the POM. A module added to, removed from or renamed in the reactor leaves the
+ * list as it was, and it still reads as authoritative while describing a build that no longer
+ * exists. Generating Markdown from the POM at build time is not an option for hand-written guidance,
+ * so the list stays hand-written and the drift becomes a failing build instead. {@code CLAUDE.md}
+ * carries no list of its own: it imports {@code AGENTS.md}, and this test pins that import.
  * <p>
  * <strong>A property, not a membership list.</strong> No module name is written into this test. The
- * reactor is read from {@code pom.xml} on every run, so adding a module to the reactor and to both
- * documents needs no edit here.
+ * reactor is read from {@code pom.xml} on every run, so adding a module to the reactor and to the
+ * document needs no edit here.
  * <p>
  * <strong>Only the reactor's own modules count.</strong> The reactor is the {@code <module>}
  * children of the {@code <modules>} element that is a direct child of {@code <project>}. Collecting
  * every {@code <module>} in the document would also take in a profile-scoped module, which a default
  * build does not walk and the documents do not claim to list.
  * <p>
- * <strong>Two assertions per document.</strong> The number of bullets a document lists, counted
+ * <strong>Two assertions on the list.</strong> The number of bullets the document lists, counted
  * before de-duplication, must equal the number of reactor modules; and the set of listed names must
  * equal the set of reactor modules. The count is what catches a bullet listed twice — a set cannot
  * see a duplicate, so a document naming one module twice collapses into exactly the set a correct
@@ -84,11 +84,11 @@ import org.xml.sax.SAXException;
  * @author API Sheriff Team
  * @since 1.0
  */
-@DisplayName("AGENTS.md and CLAUDE.md list exactly the modules the root pom.xml declares")
+@DisplayName("AGENTS.md lists exactly the modules the root pom.xml declares, and CLAUDE.md imports it")
 class ReactorModuleListContractTest {
 
     /**
-     * The repository-root marker, and one of the two documents this contract asserts over.
+     * The repository-root marker, and the document carrying the module list.
      * {@code pom.xml} cannot be the marker: every module directory holds one, and surefire runs with
      * the module as its working directory, so a walk looking for it would stop at the module's own
      * POM, which declares no {@code <modules>}.
@@ -103,11 +103,8 @@ class ReactorModuleListContractTest {
     /** The sentence in {@code AGENTS.md} that the module list follows. */
     private static final String AGENTS_ANCHOR = "Modules, as declared in the root `pom.xml`:";
 
-    /**
-     * The heading in {@code CLAUDE.md} whose section opens with the module list. One introductory
-     * sentence sits between the heading and the first bullet.
-     */
-    private static final String CLAUDE_ANCHOR = "## Project Structure";
+    /** The line by which {@code CLAUDE.md} imports {@code AGENTS.md}, module list included. */
+    private static final String CLAUDE_IMPORT = "@AGENTS.md";
 
     /**
      * A module bullet: a line starting with {@code - } followed by a backticked token. The match is
@@ -191,9 +188,15 @@ class ReactorModuleListContractTest {
     }
 
     @Test
-    @DisplayName("CLAUDE.md lists exactly the reactor modules, each once")
-    void claudeMdListsExactlyTheReactorModules() throws Exception {
-        assertListsTheReactorModules(CLAUDE_MD, CLAUDE_ANCHOR);
+    @DisplayName("CLAUDE.md imports AGENTS.md and so carries its module list")
+    void claudeMdImportsAgentsMd() throws Exception {
+        List<String> lines = Files.readString(RepositoryRoot.holding(AGENTS_MD).resolve(CLAUDE_MD)).lines()
+                .map(String::strip)
+                .toList();
+
+        assertTrue(lines.contains(CLAUDE_IMPORT),
+                CLAUDE_MD + " no longer carries the line \"" + CLAUDE_IMPORT + "\", so a reader of that file"
+                        + " gets no module list and none of the shared rules. Restore the import");
     }
 
     /**

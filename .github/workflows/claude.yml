@@ -58,7 +58,7 @@ jobs:
         with:
           fetch-depth: 1
           # Matches every other checkout in this repository. It matters more here than elsewhere:
-          # this job runs an LLM agent with Bash access (git*, gh*) over comment bodies that any
+          # this job runs an LLM agent with Bash access over comment bodies that any
           # commenter can author, so leaving the token in .git/config would put a credential
           # directly in reach of the very surface this workflow hands to a model. The job needs no
           # authenticated git operation — the action talks to the API with its own token.
@@ -71,7 +71,7 @@ jobs:
           cache: maven
       - name: Run Claude Code
         id: claude
-        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # beta
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
 
@@ -79,4 +79,5 @@ jobs:
           additional_permissions: |
             actions: read
 
-          allowed_tools: "Bash(./mvnw*),Bash(./mvnw -Ppre-commit clean verify -DskipTests),Bash(./mvnw clean verify),Bash(./mvnw clean install),Bash(./mvnw -Ppre-commit clean verify -DskipTests -pl api-sheriff),Bash(./mvnw -Ppre-commit clean verify -DskipTests -pl integration-tests),Bash(./mvnw -Ppre-commit clean verify -DskipTests -pl benchmarks),Bash(./mvnw clean install -pl api-sheriff),Bash(./mvnw clean install -pl integration-tests),Bash(./mvnw clean install -pl benchmarks),Bash(git*),Bash(find*),Bash(gh*),Bash(java*)"
+          # No --allowedTools: a mention runs in auto mode, where Claude Code's safety review decides
+          # each command that no allow rule covers.

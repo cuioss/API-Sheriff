@@ -13,13 +13,11 @@ in this repository, so `main`'s green checks say nothing about either:
 
 - **The vulnerability database.** The scan gate fails on HIGH and CRITICAL findings, unfixed ones
   included. A base image pinned by digest stays byte-identical while new CVEs are filed against its
-  packages. At the 0.2.5 cut two HIGH `libssl` findings appeared that way, in the base image's amd64 and
-  arm64 variants alike: the arm64 leg's gate failed (and `fail-fast` cancelled the amd64 leg) *after*
-  the jars were published. A dry run on the cut day would have failed the same gate with nothing spent.
-- **The runner images.** `ubuntu-latest` moved to ubuntu-26.04, whose Docker image store pushed an image
-  *index* where the lane requires a plain manifest. A dry run of the 0.2.6 lane found it; a release would
-  have found it after Central. The labels are pinned now (Step 3(i), item 5) — and moving them is itself a
-  reason to rehearse.
+  packages. Such a finding fails a leg's gate (and `fail-fast` cancels the other leg) *after* the jars are
+  published; a dry run on the cut day fails the same gate with nothing spent.
+- **The runner images.** A runner image's Docker image store can push an image *index* where the lane
+  requires a plain manifest (ubuntu-26.04 does). The labels are pinned (Step 3(i), item 5), and moving
+  them is itself a reason to rehearse.
 
 **Only the user can waive this step**, with `AskUserQuestion`, and the waiver is recorded in the Step 12
 report. "The lane has not changed" is not a waiver: it is the reason the step exists.
