@@ -149,7 +149,7 @@ class GatewayEdgeSourceDetectionTest {
     }
 
     @Test
-    @DisplayName("block declared: the next request is answered 429 before admission, the admission count unchanged")
+    @DisplayName("block declared: the next request is answered 429 before admission and counted once on sheriff_requests_total")
     void declaredBlockAnswers429BeforeAdmission() throws Exception {
         start(EnumerationDetectionConfig.builder().threshold(THRESHOLD)
                 .action(EnumerationDetectionConfig.Action.BLOCK).build(), List.of());
@@ -159,7 +159,7 @@ class GatewayEdgeSourceDetectionTest {
                     () -> assertEquals(404, probe.status()),
                     () -> assertNull(probe.headers().get("Connection"), "and keeps its connection"));
         }
-        Awaitility.await().atMost(METRIC_WAIT).until(() -> admittedRequests() == SCAN_LENGTH);
+        Awaitility.await().atMost(METRIC_WAIT).until(() -> countedRequests() == SCAN_LENGTH);
 
         Response blocked = send(PROBE, Map.of());
 
@@ -171,8 +171,10 @@ class GatewayEdgeSourceDetectionTest {
                 () -> assertNotNull(blocked.headers().get(ErrorResponseWriter.RETRY_AFTER_HEADER),
                         "the 429 names when to retry"),
                 () -> assertTrue(blocked.body().contains("urn:api-sheriff:problem:rate-limiting"), blocked.body()),
-                () -> assertEquals(SCAN_LENGTH, admittedRequests(),
-                        "the refused request was never admitted, so it never reached the per-request metrics"),
+                () -> assertEquals(SCAN_LENGTH + 1.0, countedRequests(),
+                        "the refused request was never admitted, and is counted once all the same"),
+                () -> assertEquals(1.0, countedRequests("GET", "4xx") - SCAN_LENGTH,
+                        "under the <no-route> route and the 4xx family of its 429"),
                 () -> assertNotNull(blockedErrors, "the refusal is metered as SOURCE_BLOCKED"),
                 () -> assertEquals(1.0, blockedErrors.count()));
     }
@@ -295,9 +297,19 @@ class GatewayEdgeSourceDetectionTest {
                 .serve();
     }
 
-    /** The requests the edge admitted: each admitted request is counted once from its end handler. */
-    private double admittedRequests() {
+    /**
+     * The requests the edge counted: an admitted request once from its end handler, a request refused
+     * before admission once where it is refused.
+     */
+    private double countedRequests() {
         return registry.find(SheriffMetrics.REQUESTS_TOTAL).counters().stream().mapToDouble(Counter::count).sum();
+    }
+
+    /** The requests counted under the {@code <no-route>} route with the given method and status family. */
+    private double countedRequests(String method, String statusFamily) {
+        Counter counter = registry.find(SheriffMetrics.REQUESTS_TOTAL).tag("route", SheriffMetrics.NO_ROUTE)
+                .tag("method", method).tag("status_family", statusFamily).counter();
+        return counter == null ? 0.0 : counter.count();
     }
 
     private @Nullable Counter errorsFor(EventType eventType) {

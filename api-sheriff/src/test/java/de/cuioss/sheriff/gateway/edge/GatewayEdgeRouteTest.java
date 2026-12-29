@@ -325,6 +325,92 @@ class GatewayEdgeRouteTest {
     }
 
     /**
+     * A request refused at admission is answered before the end handler that meters every admitted
+     * request is installed. It is counted all the same, on {@code sheriff_requests_total} under the
+     * {@code <no-route>} route and the {@code 5xx} family, and logged as {@code WARN ApiSheriff-156} once
+     * per window, so a flood that fills the admission cap, or a drain that refuses, is visible. The
+     * refusal is produced by a completed drain, which needs no request held in flight.
+     */
+    @Nested
+    @EnableTestLogger
+    @DisplayName("a request refused at admission is counted and logged")
+    class AdmissionRefusalAccounting {
+
+        private static final String ADMISSION_REFUSED_ID = "ApiSheriff-156";
+
+        private final SimpleMeterRegistry registry = new SimpleMeterRegistry();
+
+        @Test
+        @DisplayName("every refused request is counted under <no-route>/5xx, and the WARN is written once and without the request")
+        void refusedRequestsAreCountedAndLoggedOnce() throws Exception {
+            String secret = Generators.letterStrings(24, 32).next();
+            GatewayEdgeRoute edge = edge();
+            HttpServer front = EdgeFixtures.serve(vertx, edge);
+            HttpClient client = vertx.createHttpClient();
+            try {
+                edge.onShutdown(new ShutdownEvent());
+
+                int first = status(client, front.actualPort(), "/api/resource?access_token=" + secret);
+                int second = status(client, front.actualPort(), "/api/resource?access_token=" + secret);
+
+                assertAll("two requests refused by the drained edge",
+                        () -> assertEquals(503, first, "the first request after the drain is refused"),
+                        () -> assertEquals(503, second, "and so is the second"),
+                        () -> assertEquals(2.0, refusedRequests(),
+                                "each refusal is counted once on sheriff_requests_total{route=<no-route>,status_family=5xx}"));
+                LogAsserts.assertSingleLogMessagePresentContaining(TestLogLevel.WARN, ADMISSION_REFUSED_ID);
+                LogAsserts.assertNoLogMessagePresent(TestLogLevel.WARN, secret);
+            } finally {
+                Awaits.teardown(client.close(), "the HTTP client to close");
+                Awaits.teardown(front.close(), "the edge front server to close");
+            }
+        }
+
+        @Test
+        @DisplayName("an admitted request is counted under its own answer and writes no refusal WARN")
+        void admittedRequestIsNotReportedAsRefused() throws Exception {
+            GatewayEdgeRoute edge = edge();
+            HttpServer front = EdgeFixtures.serve(vertx, edge);
+            HttpClient client = vertx.createHttpClient();
+            try {
+                int status = status(client, front.actualPort(), "/nothing");
+                Awaits.until(() -> !registry.find(SheriffMetrics.REQUESTS_TOTAL).counters().isEmpty(),
+                        "the admitted request to be counted from its end handler", Awaits.CONNECT_CEILING_SECONDS);
+
+                assertAll("a request the edge admitted",
+                        () -> assertEquals(404, status, "the precondition: an unrouted request, admitted and answered"),
+                        () -> assertEquals(0.0, refusedRequests(), "nothing is counted under the 5xx family"));
+                LogAsserts.assertNoLogMessagePresent(TestLogLevel.WARN, ADMISSION_REFUSED_ID);
+            } finally {
+                Awaits.teardown(client.close(), "the HTTP client to close");
+                Awaits.teardown(front.close(), "the edge front server to close");
+            }
+        }
+
+        private GatewayEdgeRoute edge() {
+            return EdgeFixtures.edge(VALIDATORS, vertx, virtualThreadExecutor)
+                    .routes(route("api", Protocol.HTTP, Require.NONE))
+                    .metrics(new SheriffMetrics(registry)).build();
+        }
+
+        private double refusedRequests() {
+            var counter = registry.find(SheriffMetrics.REQUESTS_TOTAL)
+                    .tag("route", SheriffMetrics.NO_ROUTE).tag("method", "GET").tag("status_family", "5xx")
+                    .counter();
+            return counter == null ? 0.0 : counter.count();
+        }
+
+        private int status(HttpClient client, int port, String uri) throws Exception {
+            RequestOptions options = new RequestOptions().setHost(LoopbackHost.ADDRESS).setPort(port)
+                    .setMethod(HttpMethod.GET).setURI(uri);
+            return Awaits.connect(client.request(options)
+                            .compose(HttpClientRequest::send)
+                            .compose(response -> response.body().map(_ -> response.statusCode())),
+                    "the edge response to GET " + uri);
+        }
+    }
+
+    /**
      * The admission-accounting plumbing a WebSocket route depends on. {@code handle()} registers its
      * release inside {@code ctx.addEndHandler}, but a completed WebSocket upgrade takes the connection
      * over so that handler never fires — the release CAS guard is therefore stashed on the

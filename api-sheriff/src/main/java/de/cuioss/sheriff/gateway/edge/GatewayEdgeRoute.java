@@ -614,15 +614,22 @@ public class GatewayEdgeRoute {
         // The three answers written here and in dispatchProcessing come before the framing gate judged
         // the request, so each ends its HTTP/1.x connection: what is queued behind a request whose
         // framing nobody judged is not processed.
+        long arrivedNanos = System.nanoTime();
         if (sourceGate != null && sourceGate.answersBlocked(ctx)) {
             // Recorded after the answer was written, in the same turn of the event loop: the answer
             // itself closes the connection, and no further request of it is handled in between.
             connectionRetirement.recordRetirement(ctx);
+            // Refused before admission, so the end handler below is never installed for it: the request
+            // is counted here, or sheriff_requests_total would not hold every request the edge answered.
+            rejectionReporter.recordRequestMetrics(ctx, arrivedNanos);
             return;
         }
         if (!edgeAdmission.tryAdmit()) {
             connectionRetirement.retireUnjudged(ctx);
             ResponseEnds.reject(ctx, SERVICE_UNAVAILABLE);
+            // As for the blocked source: no end handler exists yet, so the refusal is counted here, under
+            // the <no-route> route and the 5xx family. EdgeAdmission logs it (WARN ApiSheriff-156).
+            rejectionReporter.recordRequestMetrics(ctx, arrivedNanos);
             return;
         }
         long startNanos = System.nanoTime();

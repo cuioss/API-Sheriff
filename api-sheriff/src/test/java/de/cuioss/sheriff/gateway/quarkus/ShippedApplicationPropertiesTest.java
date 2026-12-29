@@ -17,6 +17,7 @@ package de.cuioss.sheriff.gateway.quarkus;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.io.IOException;
 import java.io.Reader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileSystems;
@@ -25,6 +26,7 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Properties;
+import java.util.regex.Pattern;
 
 
 import de.cuioss.sheriff.gateway.config.NeutralPolicyConfigSource;
@@ -68,7 +70,10 @@ import org.junit.jupiter.api.Test;
  * Shipped File".
  * <p>
  * The class also guards one packaging fact the native integration tests cannot observe: that
- * {@code quarkus.native.resources.includes} covers the built-in portal template.
+ * {@code quarkus.native.resources.includes} covers the built-in portal template. Of the same key it
+ * guards that no glob matches a certificate, key or key-store file, and of
+ * {@code quarkus.native.builder-image} that the image is pinned by tag and digest. It guards that
+ * Quarkus' built-in HTTP server meters stay switched off.
  * <p>
  * And it guards the connection cap of the terminated listener: the shipped file must declare
  * {@code quarkus.http.limits.max-connections} at the value its derivation gives — twice the default
@@ -96,6 +101,23 @@ class ShippedApplicationPropertiesTest {
     private static final Path PACKAGED_APPLICATION_PROPERTIES = Path.of("target/classes/application.properties");
 
     private static final String NATIVE_RESOURCE_INCLUDES = "quarkus.native.resources.includes";
+
+    private static final String NATIVE_BUILDER_IMAGE = "quarkus.native.builder-image";
+
+    private static final String HTTP_SERVER_BINDER = "quarkus.micrometer.binder.http-server.enabled";
+
+    /** An image reference carrying a tag and the digest that tag is pinned to. */
+    private static final Pattern DIGEST_PINNED_REFERENCE = Pattern
+            .compile("[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}");
+
+    /** Classpath locations of key material, at the root and below it, in the usual spellings. */
+    private static final List<String> KEY_MATERIAL_RESOURCES = List.of(
+            "server.p12", "certificates/server.p12", "a/b/keystore.p12",
+            "ca.crt", "certificates/ca.crt",
+            "server.key", "certificates/server.key",
+            "tls.pem", "certificates/tls.pem",
+            "trust.jks", "certificates/trust.jks",
+            "store.pfx", "certificates/store.pfx");
 
     private static final String MAX_CONNECTIONS = "quarkus.http.limits.max-connections";
 
@@ -280,6 +302,93 @@ class ShippedApplicationPropertiesTest {
                         () -> MANAGEMENT_IDLE_TIMEOUT + " is declared in the shipped application.properties, so"
                                 + " the management interface no longer reaps idle connections at the Quarkus"
                                 + " default the EdgeHardeningOptions documentation states"));
+    }
+
+    /**
+     * The image bakes in no certificate and no key ({@code doc/user/container-image.adoc}). A
+     * certificate or key glob in {@code quarkus.native.resources.includes} would copy any such file that
+     * ever reached the classpath, from this module or from a dependency, into the executable, so the
+     * list must match none of the usual spellings at any depth. The control below shows that the matcher
+     * does report such a glob.
+     */
+    @Test
+    @DisplayName("The native resource includes match no certificate, key or key-store file")
+    void nativeResourceIncludesMatchNoKeyMaterial() throws Exception {
+        String includes = shipped().getProperty(NATIVE_RESOURCE_INCLUDES, "");
+
+        List<String> matched = KEY_MATERIAL_RESOURCES.stream()
+                .filter(resource -> anyGlobMatches(includes, resource))
+                .toList();
+
+        assertAll("the globs of " + NATIVE_RESOURCE_INCLUDES + "=" + includes,
+                () -> assertFalse(includes.isBlank(), "control: the key is declared, so the list read is the shipped one"),
+                () -> assertEquals(List.of(), matched, "a glob that matches key material would bake any such file "
+                        + "on the classpath into the native image, against the guarantee that the image carries "
+                        + "no certificate"));
+    }
+
+    @Test
+    @DisplayName("The key-material matcher reports the globs the shipped list once carried")
+    void keyMaterialMatcherControl() {
+        String formerIncludes = "**/*.p12,**/*.crt,**/*.key,schema/*.json";
+        assertAll(
+                () -> assertTrue(anyGlobMatches(formerIncludes, "certificates/server.p12")),
+                () -> assertTrue(anyGlobMatches(formerIncludes, "certificates/ca.crt")),
+                () -> assertTrue(anyGlobMatches(formerIncludes, "certificates/server.key")),
+                () -> assertFalse(anyGlobMatches("schema/*.json,portal/*.html", "certificates/server.key")));
+    }
+
+    /**
+     * With {@code quarkus.native.container-build=true} the builder image compiles the executable the
+     * release lane signs. A tag can be moved at the registry, so the reference carries the digest as well,
+     * as the runtime base image and every workflow action do.
+     */
+    @Test
+    @DisplayName("The native builder image is pinned by tag and digest")
+    void nativeBuilderImageIsPinnedByDigest() throws Exception {
+        String builderImage = shipped().getProperty(NATIVE_BUILDER_IMAGE, "");
+
+        assertTrue(isDigestPinned(builderImage),
+                () -> NATIVE_BUILDER_IMAGE + "=" + builderImage + " must name the image as <name>:<tag>@sha256:<64 hex>, "
+                        + "or the image that compiles the released executable is whatever the tag serves that day. "
+                        + "Move the pin with .claude/skills/release/check-image-pins.py --write");
+    }
+
+    @Test
+    @DisplayName("The digest-pin check accepts a tag with a digest and rejects a tag alone")
+    void digestPinControl() {
+        String image = "quay.io/quarkus/ubi9-quarkus-mandrel-builder-image";
+        assertAll(
+                () -> assertTrue(isDigestPinned(image + ":jdk-25@sha256:" + "a".repeat(64))),
+                () -> assertFalse(isDigestPinned(image + ":jdk-25"), "a tag alone is mutable"),
+                () -> assertFalse(isDigestPinned(image + "@sha256:" + "a".repeat(64)), "a digest without its tag is unreadable"),
+                () -> assertFalse(isDigestPinned(image + ":jdk-25@sha256:" + "a".repeat(63)), "a short digest is no digest"),
+                () -> assertFalse(isDigestPinned("")));
+    }
+
+    /**
+     * Quarkus' built-in HTTP server meters label a request with its raw path and query string on this
+     * gateway's one catch-all route, so the shipped file switches the binder off.
+     * {@code ManagementMetricsRequestLabelTest} proves on a live gateway that the key acts.
+     */
+    @Test
+    @DisplayName("The packaged file switches Quarkus' built-in HTTP server meters off")
+    void packagedFileSwitchesTheHttpServerBinderOff() throws Exception {
+        assertEquals("false", shipped().getProperty(HTTP_SERVER_BINDER),
+                () -> HTTP_SERVER_BINDER + " must stay declared false in the shipped application.properties, or "
+                        + "http.server.requests publishes the raw path and query string of requests as its uri label");
+    }
+
+    private static Properties shipped() throws IOException {
+        Properties shipped = new Properties();
+        try (Reader reader = Files.newBufferedReader(PACKAGED_APPLICATION_PROPERTIES, StandardCharsets.UTF_8)) {
+            shipped.load(reader);
+        }
+        return shipped;
+    }
+
+    private static boolean isDigestPinned(String reference) {
+        return DIGEST_PINNED_REFERENCE.matcher(reference).matches();
     }
 
     @Test
