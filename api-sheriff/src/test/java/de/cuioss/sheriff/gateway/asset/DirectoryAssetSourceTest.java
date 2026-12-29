@@ -95,7 +95,7 @@ class DirectoryAssetSourceTest {
     @ParameterizedTest(name = "{0}")
     @ValueSource(strings = {".env", ".git/config", "assets/.htpasswd", ".hidden/page.html", ".well-knownx/a.txt"})
     @DisplayName("Should answer 404 for a path with a hidden segment although the file exists (QR-183)")
-    void shouldNotServeAHiddenName(String subPath) throws IOException {
+    void shouldNotServeAHiddenName(String subPath) throws Exception {
         Path hidden = root.resolve(subPath);
         Files.createDirectories(hidden.getParent());
         Files.writeString(hidden, SECRET);
@@ -109,7 +109,7 @@ class DirectoryAssetSourceTest {
 
     @Test
     @DisplayName("Should serve a file under .well-known, the one hidden segment a web root publishes")
-    void shouldServeWellKnown() throws IOException {
+    void shouldServeWellKnown() throws Exception {
         Files.createDirectories(root.resolve(".well-known"));
         Files.writeString(root.resolve(".well-known/security.txt"), "Contact: mailto:security@example.org");
 
@@ -120,7 +120,7 @@ class DirectoryAssetSourceTest {
 
     @Test
     @DisplayName("Should not serve a hidden file below .well-known")
-    void shouldNotServeAHiddenNameBelowWellKnown() throws IOException {
+    void shouldNotServeAHiddenNameBelowWellKnown() throws Exception {
         Files.createDirectories(root.resolve(".well-known"));
         Files.writeString(root.resolve(".well-known/.secret"), SECRET);
 

@@ -1054,7 +1054,7 @@ public final class TerminalDispatch {
         return AssetResponseEnvelope.CONTENT_TYPE.equalsIgnoreCase(name)
                 || AssetResponseEnvelope.CONTENT_TYPE_OPTIONS.equalsIgnoreCase(name)
                 || AssetResponseEnvelope.CACHE_CONTROL.equalsIgnoreCase(name)
-                        && AssetResponseEnvelope.NO_STORE.equalsIgnoreCase(governed.trim());
+                && AssetResponseEnvelope.NO_STORE.equalsIgnoreCase(governed.trim());
     }
 
     /**

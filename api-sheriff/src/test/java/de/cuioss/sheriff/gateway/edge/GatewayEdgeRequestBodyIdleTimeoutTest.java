@@ -453,7 +453,7 @@ class GatewayEdgeRequestBodyIdleTimeoutTest {
                 () -> assertEquals(200, answer.status(), "the head the upstream sent stands"),
                 () -> assertEquals(ANSWER, answer.received(), "what the upstream sent before the end is relayed"),
                 () -> assertEquals(HTTP2_CANCEL, assertInstanceOf(StreamResetException.class, answer.failure(),
-                        "the answer must fail at the client, never end as a whole one").getCode(),
+                                "the answer must fail at the client, never end as a whole one").getCode(),
                         "the cut-off answer is reset with CANCEL"),
                 () -> assertEquals(HTTP2_CANCEL, assertInstanceOf(StreamResetException.class, reset).getCode(),
                         "the stream must be reset with CANCEL"),

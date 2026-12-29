@@ -180,11 +180,11 @@ class GatewayEdgeAnswerIntegrityTest {
                         + chunk20 + "0" + CRLF + CRLF);
             } else if (requestLine.contains("/length")) {
                 socket.write("HTTP/1.1 200 OK" + CRLF + "Content-Length: " + ANNOUNCED_LENGTH + CRLF
-                                + "Cache-Control: public, max-age=600" + CRLF + CRLF + sentPart)
+                        + "Cache-Control: public, max-age=600" + CRLF + CRLF + sentPart)
                         .onSuccess(_ -> rawConnection.complete(socket));
             } else {
                 socket.write("HTTP/1.1 200 OK" + CRLF + "Transfer-Encoding: chunked" + CRLF
-                                + "Cache-Control: public, max-age=600" + CRLF + CRLF + chunk20)
+                        + "Cache-Control: public, max-age=600" + CRLF + CRLF + chunk20)
                         .onSuccess(_ -> rawConnection.complete(socket));
             }
         });
@@ -242,7 +242,7 @@ class GatewayEdgeAnswerIntegrityTest {
     private static Answer answer(HttpClient client, int port, String path, Map<String, String> headers)
             throws Exception {
         return Awaits.connect(get(client, port, path, headers)
-                .compose(response -> response.body().map(body -> new Answer(response, body.toString()))),
+                        .compose(response -> response.body().map(body -> new Answer(response, body.toString()))),
                 "the answer to GET " + path);
     }
 
