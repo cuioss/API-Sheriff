@@ -331,6 +331,12 @@ oidc:
     ttl_seconds: 3600            # absolute lifetime from login
     idle_timeout_seconds: 1800   # ends a session nobody uses (the default)
     refresh: { enabled: true, leeway_seconds: 30, on_failure: reauthenticate }
+
+token_validation:                # required in every gateway.yaml; lists oidc.issuer, because the
+  issuers:                       #   BFF validates the tokens it obtains through this validator
+    - name: main
+      issuer: https://idp.example.com/realms/main
+      jwks: { source: http, url: https://idp.example.com/realms/main/protocol/openid-connect/certs }
 ----
 
 [source,yaml]

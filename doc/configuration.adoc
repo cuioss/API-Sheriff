@@ -87,8 +87,9 @@ configuration error therefore names the file that was read.
   link:user/environment-variable-overrides.adoc#_topology_and_endpoint_enablement[Topology]). A
   disabled endpoint's alias is not resolved (see link:#_endpoint_identity[`enabled`]).
 * The document set is validated as a whole; unknown keys, unknown `version`, an unresolved alias
-  of an enabled endpoint, a malformed topology URL, or a route referencing a missing endpoint all
-  *fail the boot*.
+  of an enabled endpoint, a malformed topology URL, or a violated
+  link:configuration/validation-rules.adoc#_configuration_validation_rules_summary[validation rule]
+  all *fail the boot*.
 * Secrets are never inlined: they are `${ENV_VAR}` references, so the config artifacts are safe to
   commit. Topology values may be literal (they are locations, not secrets).
 * *Environment override placeholders*
@@ -120,8 +121,8 @@ conventional variable names written inside such placeholders; there is no implic
 
 *API Sheriff supports only Static mode initially* -- see
 link:features-analysis.adoc#_initial_scope[Feature Analysis -- Initial Scope].
-The manifest's dynamic `/api/gateway-config.json` discovery is deferred; `metadata.config_version`
-is retained now only as an audit stamp.
+Dynamic discovery of the configuration (`/api/gateway-config.json`) is deferred;
+`metadata.config_version` is retained only as an audit stamp.
 
 [[_schemas]]
 == Schemas
@@ -136,9 +137,10 @@ file-and-JSON-pointer error before any immutable value object is built:
 
 | `schema/gateway.schema.json`
 | The global `gateway.yaml` document -- `version` (the only required key), `metadata`, `tls`,
-  `management`, `access_log`, `security_headers`, `security_defaults`, `allowed_methods`, `anchors`,
-  `upstream_defaults`, `asset_defaults`, `forwarded`, `edge_hardening`, `enumeration_detection`,
-  `threat_classification`, `token_validation`, `cookies` and `oidc`.
+  `egress_tls`, `management`, `access_log`, `security_headers`, `security_defaults`,
+  `allowed_methods`, `cookies`, `anchors`, `upstream_defaults`, `asset_defaults`, `forwarded`,
+  `edge_hardening`, `enumeration_detection`, `threat_classification`, `token_validation`, `oidc` and
+  `portal`.
 
 | `schema/endpoint.schema.json`
 | A single `endpoints/*.yaml` file -- the `endpoint` block (`id`, `enabled`, `base_url`,
@@ -464,7 +466,7 @@ threat_classification:             # OPTIONAL per-source threat score. Omit the 
     authorization: 2               #   missing scopes, CSRF and origin refusals
     recon_trip: 50                 #   a trip of enumeration_detection; refused when it is disabled
 
-token_validation:                  # offline bearer validation (routes with auth.require: bearer)
+token_validation:                  # required; bearer routes and the BFF's own tokens validate here
   issuers:                         # one entry per accepted identity provider
     - name: main
       issuer: https://idp.example.com/realms/main   # expected iss claim

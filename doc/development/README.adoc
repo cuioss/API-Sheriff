@@ -102,9 +102,9 @@ to *run* the finished gateway).
 
 | link:bff-cookie.adoc[Cookie-Based BFF -- Contributor Guide]
 | Where the cookie-mode code lives (the `bff.cookie` types), the `SessionBinding` seam that keeps
-  every reserved endpoint mode-neutral, the `FORMAT_VERSION` 2 sealed-cookie packaging pipeline
-  (eleven length-prefixed raw UTF-8 fields, deflated, sealed, base64url-encoded once) with the bounded
-  inflate and the rule that every change to the sealed field set increments `FORMAT_VERSION` by one,
+  every reserved endpoint mode-neutral, the `FORMAT_VERSION` 3 sealed-cookie packaging pipeline
+  (eleven length-prefixed raw UTF-8 fields, deflated, sealed with the issuer and the client id in
+  the associated data, base64url-encoded once) with the bounded inflate and the rule that every change to the sealed field set increments `FORMAT_VERSION` by one,
   the derived session identity with
   its stability-and-uniqueness constraints, the engine-boundary rule, and the unit/integration test
   entry points.
@@ -182,7 +182,7 @@ diagrams; each file names the standard it follows in a comment at the top.
 Documents in `doc/development/` cover:
 
 * *Build* -- the Maven module structure (`api-sheriff`, `integration-tests`, `benchmarks`,
-  `demo-client`) and the canonical build commands.
+  `demo-client`, `deployment`, `build-parent`) and the canonical build commands.
 * *Test* -- the unit, module, and integration test layers, the CUI test generator, and the
   coverage floor.
 * *Module layout* -- package structure, the platform-first rule

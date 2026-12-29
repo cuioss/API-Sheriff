@@ -74,8 +74,12 @@ The discriminator is whether a caller without a credential of its own can make t
 * *A reason such a caller can repeat is latched.* The first occurrence of each reason per emitter is recorded at `WARN`, and every repeat at `DEBUG`. On the back-channel logout path
   this is every reason. A request with no token or an unverifiable one is repeatable by anyone. A token whose signature verifies and whose claims are then rejected is repeatable too:
   it is not remembered, and any token of the same issuer reaches the same checks.
-* *A reason is recorded at `WARN` on every occurrence* only when a repeat needs a fresh credential from the identity provider. A refused token response is the example. On the code-exchange
-  leg it is reached by redeeming a single-use authorization code. On the refresh leg the refusal ends the session whose refresh token reached it, so a repeat needs a new login.
+* *A reason is recorded at `WARN` on every occurrence* only when a repeat needs a fresh credential from the identity provider. A refused refresh is the example: `TokenRefreshCoordinator` records
+  `ApiSheriff-111` each time a refusal ends a session. In the server-session BFF the refusal destroys the stored session, so a repeat needs a new login. In the cookie-based BFF the
+  ended sealed session cookie still unseals, so a repeat needs no new login
+  (link:0046-Refresh_failures_are_disposed_by_the_engines_failure_kind_and_refresh-token_reuse_detection_is_the_identity_providers_job.adoc[ADR-0046]).
+  `EndedRefreshTokens` answers such a repeat locally at `DEBUG`. That guard is partial: it is per instance, lost at a restart and bounded. Beyond it each repeat is recorded at `WARN`
+  again. The caller that drives it holds a sealed session cookie, so it is not a caller without a credential of its own.
 
 === (3) The flood bound is a per-reason, per-emitter latch
 

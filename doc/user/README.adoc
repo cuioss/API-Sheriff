@@ -33,6 +33,15 @@ the held-answer sub-budget is used up) -- are listed in
 link:../../README.adoc#_known_limitations[Known Limitations].
 ====
 
+[IMPORTANT]
+====
+*A production gateway runs behind a front proxy that times out the request head.* The gateway sets
+no deadline on the arrival of a request head and its connection cap has no per-source share, so a
+gateway that clients reach directly lets one source hold every connection slot. The requirement, and
+the `nofile` limit the container needs, are in
+link:edge-security.adoc#_request_head_deadline[Edge Security -- A front proxy times out the request head].
+====
+
 == Contents
 
 [cols="1,3"]
@@ -163,6 +172,13 @@ link:../../README.adoc#_known_limitations[Known Limitations].
   you care about. Links to the Container Image guide for pulling and verifying, to
   Environment-Variable Overrides for the deployment-owned knobs, and to the Server-Session BFF guide
   for registering your own client.
+
+| link:operations.adoc[Operations: Upgrade, Monitoring and an Identity-Provider Outage]
+| The running deployment in three parts, each linked to its detail: upgrade and rollback (the image
+  digest as the version, breaking configuration changes before 1.0, the boot that refuses an
+  invalid configuration, and what a restart loses), monitoring (the liveness and readiness
+  endpoints, the metric series to start with, the log record identifiers), and what public routes,
+  bearer routes, logins and existing sessions do while the identity provider is unreachable.
 
 | link:context-path.adoc[The Context Path]
 | Where the data plane serves, where health and metrics serve, and why moving either is a *rebuild*

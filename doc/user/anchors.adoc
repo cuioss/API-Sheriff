@@ -165,8 +165,8 @@ link:../configuration/routing-and-forwarding.adoc#_cookies[the `cookies` referen
 | anchor, endpoint, route
 | No block: the route runs the `security_defaults.profile` preset (`strict` when omitted).
 | Yes -- an endpoint or route block replacing the anchor's
-| No gateway scope: `security_defaults` owns the gateway-wide profile. The endpoint scope is
-  *new and breaking* (see <<_policy_block_breaking_changes>>).
+| No gateway scope: `security_defaults` owns the gateway-wide profile. What an endpoint block
+  takes over is stated under <<_policy_block_endpoint_scope>>.
 
 | `security_headers`
 | gateway, anchor
@@ -192,8 +192,8 @@ link:../configuration/routing-and-forwarding.adoc#_cookies[the `cookies` referen
 | No anchor or gateway scope: forward filtering is upstream-specific
   (link:../adr/0036-Forward_filtering_is_a_three-mode_policy_inside_an_authorised_route.adoc[ADR-0036]).
   The endpoint and the route block live in the same endpoint file, so a route replacing the
-  endpoint block is one owner's choice and is not announced. The endpoint scope is *new and
-  breaking* (see <<_policy_block_breaking_changes>>).
+  endpoint block is one owner's choice and is not announced. What an endpoint block takes over
+  is stated under <<_policy_block_endpoint_scope>>.
 
 | `websocket`
 | route
@@ -246,11 +246,10 @@ the rule above, not a merge:
   omits keeps the block's value. A route-level `upstream_defaults` block replaced wholesale would
   reset the toggle the route did not mention to its default.
 
-[[_policy_block_breaking_changes]]
-==== Breaking changes: `security_filter` and `forward` at the endpoint scope
+[[_policy_block_endpoint_scope]]
+==== `security_filter` and `forward` at the endpoint scope
 
-The endpoint scope of these two blocks is a breaking change to what an endpoint document may
-declare, and what it takes over is stated here:
+An endpoint document may declare both blocks, and each takes over the following:
 
 * *An endpoint may declare `security_filter`.* It governs every route of the endpoint that declares
   no block of its own, and it replaces the anchor's block wholesale -- announced by

@@ -31,9 +31,10 @@ the framework cuts the request.
 The record settles two questions. Which component sets the effective cap? And how does a reader tell
 the gateway's rejection from the framework's?
 
-*The declared cap is the effective cap.* The framework limit is a floor under the declared caps, not
-an independent knob. The shipped `application.properties` sets it to 64 MiB, the largest body cap the
-shipped configuration declares. The boot checks the relationship fail-closed. `ConfigBootPipeline`
+*The declared cap is the effective cap.* The framework limit is not an independent knob. It is the
+floor the declared caps stand on: the framework applies it first, so it must be at least as large as
+the largest declared cap. The shipped `application.properties` sets it to 64 MiB. That is the
+largest `max_body_bytes` the configurations of the integration stack declare. The boot checks the relationship fail-closed. `ConfigBootPipeline`
 reads every declared `max_body_bytes`, at every policy scope that can declare it. When the largest
 one exceeds the framework limit, the boot refuses and names the key to raise. A deployment whose
 stated cap cannot be honoured does not start. It never starts with a quietly smaller cap.

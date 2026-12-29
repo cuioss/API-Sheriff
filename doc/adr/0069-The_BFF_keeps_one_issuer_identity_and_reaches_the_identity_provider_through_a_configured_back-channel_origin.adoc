@@ -68,10 +68,15 @@ delegate's JWKS type, and no production source is of the well-known kind.
 * *Configuration only.* The gateway never derives the origin from request data.
 * The gateway contacts the mapped host under `egress_tls.oidc_verify_hostname` and `egress_tls.oidc_tls_profile`, which the engine evaluates against the host actually contacted (ADR-0045).
 
-=== No private-address rule
+=== No private-address boot rule
 
-The boot does not refuse an origin for naming a private, loopback or link-local address. The key exists to name an internal host. Construction closes server-side request forgery instead: the origin
+The boot does not refuse an origin for naming a private, loopback or link-local address. The key exists to name an internal host. The origin
 comes from configuration alone, and the engine re-targets only endpoints advertised on the issuer's origin.
+
+The engine judges the address at the dial instead. Its host-address guard refuses a back-channel host that resolves to a loopback, link-local or private address unless
+`oidc.allowed_egress_hosts` names that host
+(link:0082-The_BFF_OIDC_back-channel_inherits_the_engines_host-address_egress_guard_and_relaxes_it_only_for_declared_hosts.adoc[ADR-0082]).
+The back-channel host is not exempted implicitly, so an internal origin needs that entry as well.
 
 *Residual.* The gateway contacts an endpoint the metadata advertises on a foreign origin as advertised. That is the engine's existing behaviour, and this key does not widen it, except under the
 cleartext opt-in.
@@ -179,7 +184,7 @@ The rejected options share one flaw. Each relaxes the identity the exact-match r
 === Properties of the design
 
 * One issuer identifier serves the browser, the tokens and the metadata, so every exact-match rule holds with no deployment-specific relaxation.
-* A gateway that reaches the identity provider at an internal address needs one configuration key and no DNS trick. The test stacks run without resolver overrides, so the suites prove what an operator deploys.
+* A gateway that reaches the identity provider at an internal address needs two configuration keys and no DNS trick: `oidc.back_channel_origin` for the address and an `oidc.allowed_egress_hosts` entry for its host (ADR-0082). The test stacks run without resolver overrides, so the suites prove what an operator deploys.
 * Every back-channel call, its TLS posture and its DPoP proof name the one host actually dialled.
 * The Keycloak version a release was verified against is a derived, stated fact, and the two stacks cannot drift apart unnoticed.
 
@@ -226,6 +231,7 @@ without one, the realm settings first established on a throwaway 26.5.7 containe
 * link:0019-Reserved_BFF_paths_bypass_the_url-parameter_value_pipeline_and_the_cookie-header_length_relaxation_is_gateway-wide.adoc[ADR-0019]: the `Cookie` header-length relaxation the fronting variant declares
 * `deployment/compose-sample/docker-compose.auth-fronted.yml` and `doc/development/compose-sample.adoc`: the fronting variant and the rationale behind each of its settings
 * TokenSheriff ADR-0015, _DPoP htu names the back-channel URL actually contacted_: the upstream `htu` decision and its Keycloak evidence
+* link:0082-The_BFF_OIDC_back-channel_inherits_the_engines_host-address_egress_guard_and_relaxes_it_only_for_declared_hosts.adoc[ADR-0082]: the host-address guard on the dialled host and the `oidc.allowed_egress_hosts` entry an internal origin needs
 * link:../configuration.adoc[Configuration reference]: `oidc.back_channel_origin` and `oidc.back_channel_allow_insecure_http`
 * `integration-tests/docker-compose.yml` and `deployment/compose-sample/docker-compose.yml`: the Keycloak pin and the static `KC_HOSTNAME`
 * `.claude/skills/release/SKILL.md`: the release runbook that derives the Keycloak version line

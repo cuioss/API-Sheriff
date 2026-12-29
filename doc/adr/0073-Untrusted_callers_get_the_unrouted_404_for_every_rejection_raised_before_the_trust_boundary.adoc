@@ -17,8 +17,8 @@
 
 // Authoring discipline (see manage-adr SKILL.md → "Authoring Discipline"):
 // ADRs are durable architectural statements, not incident write-ups. No PR numbers,
-// commit SHAs, dates, or lesson IDs anywhere in the body. CLAUDE.md's "current state
-// only" rule applies — describe the architecture, not the chronology.
+// commit SHAs, dates, or lesson IDs anywhere in the body. The "current state only" rule of
+// doc/development/adr-writing.adoc applies — describe the architecture, not the chronology.
 
 == Status
 
@@ -113,11 +113,18 @@ A browser must reach the login, so this answer discloses its route by design.
 
 | `WEBSOCKET_ORIGIN_REJECTED`, `INBOUND_BODY_ABORTED`, `REQUEST_BODY_TIMEOUT`, the streaming
 `CONTENT_TOO_LARGE`, the dispatch-time `SECURITY_FILTER_VIOLATION` for an undeclared body on a
-bodyless method, the asset action's dispatch-path `405`, `UPSTREAM_ERROR`,
-`UPSTREAM_CIRCUIT_OPEN`, `UPSTREAM_POOL_SATURATED`, `UPSTREAM_TIMEOUT`
+bodyless method, the asset action's dispatch-path `405`, the `UPSTREAM_ERROR` of a dispatch,
+`UPSTREAM_CIRCUIT_OPEN`, `UPSTREAM_POOL_SATURATED`, `UPSTREAM_TIMEOUT`, `UPSTREAM_STEP_UP_REQUIRED`
 | Raised after stage 4 completed. The caller is trusted, or the route is anonymous and its own
 success answer already discloses that it exists. The trust-boundary leg of the predicate, not the
 closed set, keeps the two shared constants honest here.
+
+| The `UPSTREAM_ERROR` of a login start, or of the widening of a live session
+| Raised before the trust boundary, on the session branch, when discovery or the pushed
+authorization request fails (`ScopedEngineFlows`). The event is no member of the closed set, so the
+caller is answered the `502`, also a caller without a session. The session branch negotiates login,
+so this answer discloses no route the `302` or `401` of that branch does not disclose already
+(ADR-0055).
 
 | `RESERVED_BODY_TOO_LARGE`, `LOGOUT_TOKEN_INVALID`
 | The reserved paths are answered before route selection. They are a fixed, public set

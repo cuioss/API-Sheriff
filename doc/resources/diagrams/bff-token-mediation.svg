@@ -50,7 +50,7 @@
   <text x="64" y="354" class="desc">stateful &#8212; needs a store</text>
 
   <line class="sep" x1="64" y1="420" x2="406" y2="420"/>
-  <text x="235" y="446" class="col-sub">manifest Variant B</text>
+  <text x="235" y="446" class="col-sub">oidc.session.mode: server</text>
 
   <!-- RIGHT: cookie-based -->
   <text x="514" y="140" class="cat">Browser</text>
@@ -67,7 +67,7 @@
   <text x="514" y="354" class="desc">stateless &#8212; encryption key only</text>
 
   <line class="sep" x1="514" y1="420" x2="856" y2="420"/>
-  <text x="685" y="446" class="col-sub">manifest Variant A</text>
+  <text x="685" y="446" class="col-sub">oidc.session.mode: cookie</text>
 
   <!-- footer -->
   <text x="460" y="502" class="caption">Same engine seam and the same upstream injection; the variants differ only in where the token lives.</text>

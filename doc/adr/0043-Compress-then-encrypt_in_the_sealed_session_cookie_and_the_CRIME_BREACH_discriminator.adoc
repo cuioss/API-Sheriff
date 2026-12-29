@@ -17,8 +17,8 @@
 
 // Authoring discipline (see manage-adr SKILL.md → "Authoring Discipline"):
 // ADRs are durable architectural statements, not incident write-ups. No PR numbers,
-// commit SHAs, dates, or lesson IDs anywhere in the body. CLAUDE.md's "current state
-// only" rule applies — describe the architecture, not the chronology.
+// commit SHAs, dates, or lesson IDs anywhere in the body. The "current state only" rule of
+// doc/development/adr-writing.adoc applies — describe the architecture, not the chronology.
 
 == Status
 
@@ -58,7 +58,9 @@ here, because neither half of the CRIME/BREACH discriminator gives an attacker a
 *Can an attacker force additional seals? Yes, cross-site, but the seals it gets are no length oracle.*
 
 The gateway writes the sealed value on exactly three events: a completed login, a token refresh that rotates
-the material, and the merge of a widening.
+the material, and the merge of a widening. The merge of an RFC 9470 step-up
+(link:0086-Upstream-signalled_step-up_refreshes_and_replays_a_bodyless_request_once_and_answers_every_other_challenge_with_a_browser_step-up_that_merges_into_the_live_session.adoc[ADR-0086])
+is a widening merge: `CallbackEndpoint` writes both through the same call.
 
 * A login seals the payload of whoever authenticated. An attacker who triggers one seals their own payload, which
   says nothing about a victim's.

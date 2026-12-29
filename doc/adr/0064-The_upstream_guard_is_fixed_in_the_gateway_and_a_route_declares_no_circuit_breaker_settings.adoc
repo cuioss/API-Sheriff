@@ -6,7 +6,7 @@
 :source-highlighter: highlight.js
 
 // adr-metadata
-// summary: The circuit breaker in front of every upstream is a fixed policy of the gateway -- a rolling window of 20 calls, a failure ratio of 0.5, an open delay of 5 s (BREAKER_RESET_SECONDS) and two successful trials to close -- and a route declares no circuit_breaker settings; the upstream.circuit_breaker block, which parsed and acted on nothing, is removed. The Retry-After of the open circuit's 503 is that same delay by construction and carries no jitter. Wiring the keys and keeping them inert were both rejected. Amended 2026-10-26: the four other upstream keys that parsed and acted on nothing (connect_timeout_ms, read_timeout_ms, retry.max_attempts, retry.idempotent_only) are removed as well, and a descriptor that declares one is a boot refusal; a route keeps only the retry.enabled toggle, and the per-attempt timeout and the retry policy are fixed in the gateway. Amended: the breaker is the gateway's own (UpstreamCircuitBreaker), placed between SmallRye's retry and timeout with the same shape, because SmallRye's breaker has no neutral outcome; a gateway rejection -- a call the client ended, or one refused because the upstream connection wait queue was full -- is neutral, neither a failure nor a success, so the window holds the 20 most recent calls whose outcome the upstream decided.
+// summary: The circuit breaker in front of every upstream is a fixed policy of the gateway -- a rolling window of 20 calls, a failure ratio of 0.5, an open delay of 5 s (BREAKER_RESET_SECONDS) and two successful trials to close -- and a route declares no circuit_breaker settings; the upstream.circuit_breaker block, which parsed and acted on nothing, is removed. The Retry-After of the open circuit's 503 is that same delay by construction and carries no jitter. Wiring the keys and keeping them inert were both rejected. Amended: the four other upstream keys that parsed and acted on nothing (connect_timeout_ms, read_timeout_ms, retry.max_attempts, retry.idempotent_only) are removed as well, and a descriptor that declares one is a boot refusal; a route keeps only the retry.enabled toggle, and the per-attempt timeout and the retry policy are fixed in the gateway. Amended: the breaker is the gateway's own (UpstreamCircuitBreaker), placed between SmallRye's retry and timeout with the same shape, because SmallRye's breaker has no neutral outcome; a gateway rejection -- a call the client ended, or one refused because the upstream connection wait queue was full -- is neutral, neither a failure nor a success, so the window holds the 20 most recent calls whose outcome the upstream decided.
 // tags: resilience, circuit-breaker, upstream, retry-after, configuration, smallrye-fault-tolerance, inert-configuration
 // affects: api-sheriff, documentation
 // supersedes:
@@ -59,14 +59,14 @@ The `503` an open circuit answers carries `Retry-After: 5`. One constant, `BREAK
 
 The header carries no jitter. It states the breaker's real window on this node. Spreading retries out is the client's responsibility: RFC 9110 section 10.2.3 defines `Retry-After` as the minimum time the client is asked to wait and permits a client to wait longer. The security-audit finding that the header carries no jitter is accepted on this basis.
 
-=== Amendment 2026-10-26: the timeout and retry keys are removed
+=== Amendment: the timeout and retry keys are removed
 
 The first version of this record left four more per-route upstream keys undecided. Each one parsed and acted on nothing:
 
 * `connect_timeout_ms` and `read_timeout_ms` were bound into the model and read by nothing.
 * `retry.max_attempts` and `retry.idempotent_only` were bound and read by nothing. Only `retry.enabled` acted.
 
-On 2026-10-26 the operator decided to remove all four, for the reason the breaker block was removed.
+The operator decided to remove all four, for the reason the breaker block was removed.
 
 *A route declares no timeout and no retry shape. It keeps one retry toggle, `retry.enabled`.*
 
@@ -84,7 +84,7 @@ The behaviour the keys appeared to configure is a fixed policy of the gateway. `
 
 | Retry
 | 2 retries, nominal 100 ms delay
-| SmallRye `maxRetries(2)` with `delay(100 ms)`, only on a route whose effective `retry.enabled` is `true`. The guard sets no jitter, so SmallRye Fault Tolerance randomises each wait with its default jitter of 200 ms: the wait before a retry is not a fixed gap. A retried dispatch runs up to three attempts, about 90 s in all (#582).
+| SmallRye `maxRetries(2)` with `delay(100 ms)`, only on a route whose effective `retry.enabled` is `true`. The guard sets no jitter, so SmallRye Fault Tolerance randomises each wait with its default jitter of 200 ms: the wait before a retry is not a fixed gap. A retried dispatch runs up to three attempts, about 90 s in all.
 
 | Retried methods
 | `GET`, `HEAD`, `OPTIONS`, `PUT`, `DELETE`
@@ -100,7 +100,7 @@ The behaviour the keys appeared to configure is a fixed policy of the gateway. `
 
 | Request-body bounds
 | 10 s idle, 25 s deadline
-| Unchanged from #506. Both are shorter than the guard's timeout. A body that stops arriving ends as the request's failure, not the upstream's.
+| Unchanged by this amendment. Both are shorter than the guard's timeout. A body that stops arriving ends as the request's failure, not the upstream's.
 |===
 
 [[amendment-neutral-outcome]]

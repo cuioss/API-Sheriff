@@ -17,8 +17,8 @@
 
 // Authoring discipline (see manage-adr SKILL.md → "Authoring Discipline"):
 // ADRs are durable architectural statements, not incident write-ups. No PR numbers,
-// commit SHAs, dates, or lesson IDs anywhere in the body. CLAUDE.md's "current state
-// only" rule applies — describe the architecture, not the chronology.
+// commit SHAs, dates, or lesson IDs anywhere in the body. The "current state only" rule of
+// doc/development/adr-writing.adoc applies — describe the architecture, not the chronology.
 
 == Status
 
@@ -86,7 +86,7 @@ Both alternatives place the SNI decision at or after the framework's termination
 
 == Links
 
-* link:0005-module-structure.adoc[ADR-0005]: the edge boundary the front listener respects
+* link:0005-module-structure.adoc[ADR-0005]: the edge boundary the front listener was placed behind. Superseded by link:0062-Platform_mechanisms_are_preferred_over_hand-rolled_equivalents_and_the_framework-agnostic_core_rule_is_retired.adoc[ADR-0062], which retires the framework-agnostic core rule and its gate
 * link:0008-data-plane-transport.adoc[ADR-0008]: the upstream Vert.x streaming leg this ingress feeds
 * link:0009-asymmetric-alias-resolution-failure.adoc[ADR-0009]: the resolved passthrough-alias map the front listener consumes
 * link:0025-The_whole_server-TLS_surface_is_neutral_in_gatewayyaml_and_bound_by_exactly_two_seams.adoc[ADR-0025]: the port classification this split relies on, and the TLS policy scope that stops at the terminated listener

@@ -574,7 +574,7 @@ link:../user/endpoint-routes.adoc#_upstream_path[Endpoint Routes -- Upstream pat
 |===
 
 *Timeout and attempt count.* A route declares no timeout and no attempt count
-(link:../adr/0064-The_upstream_guard_is_fixed_in_the_gateway_and_a_route_declares_no_circuit_breaker_settings.adoc#_amendment_2026_10_26_the_timeout_and_retry_keys_are_removed[ADR-0064, amendment]).
+(link:../adr/0064-The_upstream_guard_is_fixed_in_the_gateway_and_a_route_declares_no_circuit_breaker_settings.adoc#_amendment_the_timeout_and_retry_keys_are_removed[ADR-0064, amendment]).
 Each attempt runs under the gateway's fixed 30 s timeout, so a dispatch on a route whose
 `retry.enabled` is `true` can take about 90 s across its three attempts. The upstream client dials
 within a fixed 5 s, completes its TLS handshake within a fixed 4 s and sets no idle timeout, and an
@@ -839,31 +839,18 @@ authoritative specification is `cui-http/doc/forwarded-header-resolution.adoc`. 
   the value. An explicit `trusted_proxies: []` written in the file stays valid and trusts no proxy.
 
 | `emit`
-| *Optional*, `x-forwarded` (default) or `both`. `x-forwarded` emits
-  `X-Forwarded-Proto/-Host/-Port/-Prefix/-For` (present fields only); `both` additionally emits one
-  strictly encoded RFC 7239 `Forwarded` value. There is no `Forwarded`-only mode
-  (link:../adr/0003-forwarded-headers.adoc[ADR-0003]).
+| *Optional*, `x-forwarded` (default) or `both`. `x-forwarded` emits `X-Forwarded-For`; `both`
+  additionally emits one strictly encoded RFC 7239 `Forwarded: for=...` value. There is no
+  `Forwarded`-only mode (link:../adr/0003-forwarded-headers.adoc[ADR-0003]).
 |===
 
-*Inbound header family and precedence.* Understood: `X-Forwarded-Proto/-Host/-Port/-Prefix/-For`,
-RFC 7239 `Forwarded` (`proto`, `host`, `for`; no prefix directive) and the NiFi
-`X-ProxyScheme/-Host/-Port/-ContextPath`. Per field, the first present non-blank value wins:
-
-[cols="1,4"]
-|===
-| Field | Precedence
-
-| scheme      | `X-Forwarded-Proto` -> `X-ProxyScheme` -> RFC 7239 `proto`
-| host        | `X-Forwarded-Host` -> `X-ProxyHost` -> RFC 7239 `host`
-| port        | `X-Forwarded-Port` -> `X-ProxyPort` -> port carried by the resolved host
-| prefix      | `X-ProxyContextPath` -> `X-Forwarded-Prefix` (RFC 7239: none)
-| client IP   | `X-Forwarded-For` chain -> RFC 7239 `for` chain
-|===
-
-The table is the `cui-http` resolver's precedence. The gateway's resolver honours only the client-IP
-row: it is built from `trusted_proxies` and the baseline alone, so it takes no forwarded scheme,
-host, port or prefix, and no key turns them on (link:../adr/0003-forwarded-headers.adoc[ADR-0003]). A forwarded
-prefix never moves where the gateway serves; the gateway's own context paths are build-time (see
+*Inbound header family.* The gateway resolves one fact from a trusted proxy's forwarding headers:
+the client IP, from the `X-Forwarded-For` chain or the RFC 7239 `for` chain. Its resolver is built
+from `trusted_proxies` and the baseline alone, so it takes no forwarded scheme, host, port or prefix
+-- `X-Forwarded-Proto/-Host/-Port/-Prefix`, the RFC 7239 `proto` and `host`, and the NiFi
+`X-ProxyScheme/-Host/-Port/-ContextPath` are not honoured -- and no key turns them on
+(link:../adr/0003-forwarded-headers.adoc[ADR-0003]). A forwarded prefix never moves where the gateway
+serves; the gateway's own context paths are build-time (see
 link:../user/context-path.adoc[The Context Path]).
 
 *Sanitization (fail-safe, never throws).* Every honored value passes the `cui-http` header-value
@@ -904,8 +891,7 @@ request, since it cannot remove the header its trusted proxy appends.
 
 *Emission is regeneration, never propagation.* Inbound chains are never appended to or forwarded; the
 gateway emits fresh headers from the resolved, sanitized facts, and `X-Forwarded-For` carries exactly
-the one resolved client IP. Only present fields are emitted, and only the client IP resolves, so only
-`X-Forwarded-For` / `Forwarded: for=...` appear. With `emit: both` and a trusted proxy sending
+the one resolved client IP. With `emit: both` and a trusted proxy sending
 `X-Forwarded-Host: gw.example.com` / `X-Forwarded-Proto: https` for client `192.0.2.60`, the host and
 scheme claims are not honoured:
 

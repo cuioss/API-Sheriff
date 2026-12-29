@@ -1,0 +1,169 @@
+= API Sheriff -- Operations: Upgrade, Monitoring and an Identity-Provider Outage
+:toc: left
+:toclevels: 3
+:toc-title: Table of Contents
+:sectnums:
+:source-highlighter: highlight.js
+
+Three questions of a running deployment, each answered briefly and linked to the page that holds the
+detail: how to move to another version and back, what to watch, and what the gateway does while its
+identity provider is unreachable.
+
+== Upgrade and rollback
+
+*A version is an image reference.* Deploy by digest, and keep the digest of the version you are
+leaving: rolling back is deploying that digest again. Resolving and verifying a digest is in
+link:container-image.adoc[Container Image]. A deployment that builds its own image moves by bumping
+the build parent's version; see link:downstream-parent.adoc[Rebuilding Under Your Own Context Path].
+
+*Read the release notes before every upgrade.* Before 1.0 a `gateway.yaml` key can be renamed,
+removed or given another meaning between releases, with no deprecation period and no migration
+tooling. The same holds for a rollback: a configuration written for the newer version may be refused
+by the older one, so roll the configuration back together with the image.
+
+*An invalid configuration stops the boot.* The gateway validates the whole configuration directory
+before it serves anything; on a violation it logs `ERROR ApiSheriff-200` once per violation, then
+`ERROR ApiSheriff-201`, and exits non-zero. It never starts on part of a configuration. Run the same
+check ahead of the rollout with the new version's binary:
+link:offline-config-validation.adoc[Offline Configuration Validation] reports the violations the
+boot would, and names the boot refusals it cannot see.
+
+*What a restart loses.* An upgrade restarts the process. On `SIGTERM` the gateway waits up to 25 s
+for in-flight requests (link:edge-security.adoc#_edge_hardening_defaults[Edge hardening defaults]);
+what it held in memory is gone afterwards:
+
+[cols="2,3", options="header"]
+|===
+| State | Effect of a restart
+
+| Server-mode sessions (`oidc.session.mode: server`)
+| All sessions end and users log in again
+  (link:bff-session.adoc[Server-Session BFF]).
+
+| Cookie-mode sessions (`oidc.session.mode: cookie`)
+| Stay readable when the sealing key comes from a key file. A generated sealing key is replaced at
+  every restart, which ends every session (link:bff-cookie.adoc#_key_material[Cookie-Based BFF -- Key
+  material]). A readable session can still end at its next refresh: a generated signing or proof key
+  is replaced at the restart too, and an identity provider may refuse a refresh that presents the
+  new key (link:bff-oidc-common.adoc[BFF OIDC -- Common Setup]).
+
+| Generated BFF signing keys
+| Replaced at every restart; keys named by a key file are kept
+  (link:bff-oidc-common.adoc#key-material[Shared Setup -- Key material]).
+
+| Logins in progress
+| The pending login is held in memory, so a login started before the restart is refused at its
+  callback and the user starts again.
+
+| Token key sets
+| Fetched again. Readiness is `DOWN` until every issuer has a key set (<<_monitoring>>).
+
+| Per-source detection counts
+| Cleared (link:edge-security.adoc#_enumeration_detection_operator_note[Scanning sources and
+  enumeration detection]).
+|===
+
+[[_monitoring]]
+== Monitoring
+
+Health and metrics are served on the management port (default `9000`), beneath the management
+context path (default `/q`; see link:context-path.adoc[The Context Path]). The port carries no
+authentication: keep it on the operator's network.
+
+*Liveness: `/health/live`.* The process is up and its management interface answers. The gateway
+adds no check of its own to it. The container's `HEALTHCHECK` is a liveness signal of the same kind
+(link:compose-sample.adoc#_reading_the_container_health_signal[Reading the container health signal]).
+
+*Readiness: `/health/ready`.* The configuration was accepted and *every issuer of `token_validation`
+has a loaded key set*. It answers `503` with `jwks: loading` or `jwks: unavailable` until then, and
+again for an issuer that declares `jwks.max_staleness_seconds` once its refreshes have failed for
+longer than that bound. The data `issuers` and `issuers_loaded` give the counts. With an active BFF
+the payload adds `oidc` and `oidc_discovery`; `oidc_discovery` never changes the verdict. Route
+traffic by this endpoint, not by the container health state.
+
+*Metrics: `/metrics`.* Prometheus data. The series and their labels are listed in
+link:../architecture/observability-and-errors.adoc#_metrics[Metrics and Health]. A starting set:
+
+[cols="3,3", options="header"]
+|===
+| Series | Shows
+
+| `sheriff_requests_total{route,method,status_family}`, `sheriff_request_duration_seconds{route}`
+| Traffic and latency per route.
+
+| `sheriff_upstream_duration_seconds{route}`
+| The upstream's share of that latency.
+
+| `sheriff_errors_total{route,category,event}`
+| Every rejection under its true cause, also where the caller saw the uniform `404`
+  (link:edge-security.adoc#_uniform_not_found_operator_note[Why an existing route answers 404]).
+
+| `sheriff_token_validation_errors_total`
+| Rejected bearer tokens by category.
+
+| `sheriff_source_trips_total{action}`, `sheriff_threat_alerts_total`
+| Scanning sources (link:edge-security.adoc#_enumeration_detection_operator_note[Scanning sources
+  and enumeration detection]).
+|===
+
+*Logs.* Every INFO, WARN and ERROR record of the gateway carries a stable identifier,
+`ApiSheriff-<n>`: INFO below 100, WARN from 100, ERROR from 200. Alert on the identifier, not on the
+message text. link:../LogMessages.adoc[Log Messages] lists each record and when it is written.
+
+== When the identity provider is unreachable
+
+What keeps working depends on what the gateway already holds.
+
+[cols="2,4", options="header"]
+|===
+| Surface | Behaviour during the outage
+
+| Public routes (`require: none`)
+| Served by an instance that receives the request. They need nothing from the identity provider,
+  but an instance whose readiness is `DOWN` (the rows below) is taken out of rotation by an
+  orchestrator that routes by readiness, public routes included.
+
+| Bearer routes, key set already loaded
+| Served. Tokens are verified against the loaded key set, and a failed background refresh keeps it
+  in service and readiness `UP`. An issuer that declares `jwks.max_staleness_seconds` rejects its
+  tokens once the refreshes have failed for longer than that bound, and readiness turns `DOWN`
+  until a refresh succeeds.
+
+| Bearer routes, gateway started during the outage
+| Readiness stays `DOWN`, and the issuer's tokens are rejected until its key set loads. The load is
+  retried on a bounded backoff; each retry logs `WARN ApiSheriff-129`, and the load that succeeds
+  after retries logs `INFO ApiSheriff-18`.
+
+| BFF login and step-up
+| Cannot complete: both need the identity provider. Readiness is not affected, and
+  `oidc_discovery` reports `failed` once a resolution of the provider metadata has failed.
+
+| Existing BFF sessions
+| Served with the access token the session holds while that token has not expired. A refresh that
+  fails before the identity provider processed it keeps the session and its cookie, logs
+  `WARN ApiSheriff-127`, and is tried again after five seconds. Once the access token has expired,
+  the request is answered as `oidc.session.refresh.on_failure` says -- by default a navigation is
+  redirected to the login and any other request gets `401` -- until a refresh succeeds.
+
+| Logout
+| The gateway session ends first, whatever the identity provider does. The refresh token cannot
+  be revoked while the identity provider does not answer: it stays valid there until it expires,
+  and the gateway logs `WARN ApiSheriff-147`, once per reason. When the provider metadata cannot be
+  read either, the browser lands on `oidc.logout.final_redirect` and the session at the identity
+  provider is not ended.
+|===
+
+The details are in
+link:../configuration/authentication-and-oidc.adoc#_jwks_readiness[Key-set loading and readiness],
+link:../configuration/authentication-and-oidc.adoc#_refresh_failure_dispositions[Refresh failures:
+what happens to the session] and link:bff-session.adoc#logout[Server-Session BFF -- Logout].
+
+A key rotation at the identity provider that the gateway cannot fetch is not an outage in this
+sense: tokens signed with the new key are rejected and `WARN ApiSheriff-136` names the issuer. See
+link:../configuration/authentication-and-oidc.adoc#_jwks_key_rotation[Key rotation and the refresh
+cadence].
+
+== See also
+
+* link:README.adoc[Operator Guide] -- the index for this documentation layer.
+* link:../../README.adoc#_known_limitations[Known Limitations] -- the boundaries of this release.

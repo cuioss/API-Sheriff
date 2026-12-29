@@ -108,7 +108,7 @@ class GatewayEdgeWebSocketUpgradeGateTest {
     /** The refusals each case sends: more than the two general permits, so one kept permit would starve the rest. */
     private static final int REFUSED_ATTEMPTS = 3;
     private static final String SAMPLE_KEY = "dGhlIHNhbXBsZSBub25jZQ==";
-    /** One byte above the 8192 handshake body bytes vertx-core 4.5.34 buffers. */
+    /** One byte above the 8192 handshake body bytes vertx-core buffers. */
     private static final int OVER_BOUND_BODY = 8193;
     /** The prefix of the {@code profile: minimal} WebSocket route, whose query is not validated before the gate. */
     private static final String MINIMAL_WS_PATH = "/minimal";
@@ -405,7 +405,7 @@ class GatewayEdgeWebSocketUpgradeGateTest {
 
     /**
      * The gate admits exactly the {@code Connection} and {@code Upgrade} header shapes the HTTP/1.1 upgrade
-     * path of vertx-core 4.5.34 upgrades itself — asserted against that stack, not against a reading of it.
+     * path of vertx-core upgrades itself — asserted against that stack, not against a reading of it.
      * The stub upstream is a plain vertx-core server with a WebSocket handler, so each shape is first sent
      * to it directly: the status it answers is the stack's verdict. The same shape is then sent through
      * the edge, which must upgrade it exactly when the stack did, and must refuse a shape the stack

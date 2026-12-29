@@ -137,11 +137,16 @@ Build the native executable and production Docker image:
 docker build -f api-sheriff/src/main/docker/Dockerfile.native -t api-sheriff:latest api-sheriff/
 ----
 
-Run with TLS certificates mounted at runtime:
+Run with the configuration directory and the TLS certificates mounted at runtime. The image carries
+no configuration: `/path/to/config` holds your `gateway.yaml` and its `endpoints/` directory, and a
+container started without it fails at boot:
 
 [source,bash]
 ----
 docker run -p 8443:8443 -p 127.0.0.1:9000:9000 \
+  --ulimit nofile=16384:16384 \
+  -v /path/to/config:/app/sheriff-config:ro \
+  -e SHERIFF_CONFIG_DIR=/app/sheriff-config \
   -v /path/to/certs:/certs:ro \
   -e QUARKUS_HTTP_SSL_CERTIFICATE_FILES=/certs/server.crt \
   -e QUARKUS_HTTP_SSL_CERTIFICATE_KEY_FILES=/certs/server.key \
@@ -162,6 +167,10 @@ docker run -p 8443:8443 -p 127.0.0.1:9000:9000 \
   `127.0.0.1` (loopback only) so the unauthenticated management interface is not exposed on all
   host interfaces, matching the security posture documented in `doc/architecture/observability-and-errors.adoc`
 
+The hardened recipe, the `nofile` sizing and what the configuration directory must hold are in
+link:doc/user/container-image.adoc[Container Image]. In production the gateway runs behind a front
+proxy that times out the request head; see <<_known_limitations>>.
+
 *Both context paths — the data-plane one and the management one — are fixed when the image is
 built*, so the matching `QUARKUS_*_ROOT_PATH` environment variables are routing-inert against a
 published image — they move nothing, though a divergent value may draw a startup
@@ -178,6 +187,16 @@ link:doc/user/context-path.adoc[The Context Path].
 
 Verified as still open at the 0.2.6 cut. Each is a deliberate boundary or a known gap, not a
 surprise waiting to be discovered.
+
+The gateway sets no deadline on the request head, so it needs a front proxy that does::
+A connection that has completed its TLS handshake holds one of the 4096 connection slots until it
+closes, whether or not it ever sends a complete request head, and the slots have no per-source share:
+one source can hold all of them, and every other client's connection is then closed unserved.
++
+*The bound.* Run the gateway behind a front proxy or load balancer that enforces its own timeout on
+the request head, and give the container a `nofile` limit that covers the connection cap. Neither
+`gateway.yaml` nor the shipped `application.properties` carries a key for the deadline. See
+link:doc/user/edge-security.adoc#_request_head_deadline[A front proxy times out the request head].
 
 A route with no `forward` block forwards every header and query parameter::
 The `forward` block is a three-mode policy: `headers_allow` / `query_allow` is a positive-list,

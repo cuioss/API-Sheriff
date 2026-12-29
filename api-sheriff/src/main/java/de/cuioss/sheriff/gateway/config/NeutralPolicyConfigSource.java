@@ -171,7 +171,7 @@ public final class NeutralPolicyConfigSource implements ConfigSource {
      * without the query string ({@code %R}), protocol ({@code %H}), status ({@code %s}), body bytes
      * ({@code %b}), duration in milliseconds ({@code %D}) and the authentication branch.
      * <p>
-     * The tokens are chosen against what Quarkus 3.40.1 actually reads: {@code %R} reads the request
+     * The tokens are chosen against what Quarkus actually reads: {@code %R} reads the request
      * path, while {@code %U} reads the request URI and {@code %r} the request line, both of which carry
      * the query string — so neither appears. No header ({@code %{i,...}}), response header
      * ({@code %{o,...}}), cookie ({@code %{c,...}}), query ({@code %q}, {@code %{q,...}}), all-headers

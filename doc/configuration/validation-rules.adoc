@@ -25,9 +25,10 @@ Part of the link:../configuration.adoc[Configuration Model]; the annotated link:
   below, and it takes no part in the disjointness / passthrough-collision checks.
 * Every `base_url` alias *of an enabled endpoint* resolves (after placeholder substitution)
   to a well-formed URL; otherwise boot fails.
-* Every endpoint file declares an `auth` block (the default posture for its routes) *unless*
-  its anchor declares one (see link:../user/anchors.adoc#_anchors[Anchors]); an endpoint with neither fails the
-  boot. Routes may override it per route (see
+* Every enabled route resolves an `auth` block: its own, else its endpoint's (the default posture
+  for the file's routes), else its anchor's (see link:../user/anchors.adoc#_anchors[Anchors]); a
+  route none of the three covers fails the boot. An endpoint file may omit `auth` when each of its
+  routes declares one or resolves an anchor that does (see
   link:../user/endpoint-routes.adoc#_defaults_for_omitted_blocks[Defaults for omitted blocks]).
 * Anchor `path_prefix` values are pairwise disjoint -- no anchor prefix is a prefix of another;
   overlap fails the boot.
@@ -72,7 +73,9 @@ Part of the link:../configuration.adoc[Configuration Model]; the annotated link:
   A declared `allow: []` is refused at load. A cookie-forwarding route with `same_origin_check: false`
   emits the `ApiSheriff-139` boot WARN (see link:routing-and-forwarding.adoc#_cookies_boot_rules[Boot refusals and WARNs]).
 * A route whose *effective* auth is `require: bearer` requires a `token_validation` block with
-  at least one issuer.
+  at least one issuer. The block itself is required in every configuration, but not by a rule of
+  this list: a document without it passes validation and the boot then fails when the token
+  validator is built (see xref:authentication-and-oidc.adoc#_token_validation[`token_validation`]).
 * A route whose *effective* auth is `require: session` requires an `oidc` block.
 * An `auth` block (anchor, endpoint or route) declaring `session_fallback: true` must declare
   `require: bearer`, and the gateway must declare an `oidc` block; each violation fails the boot

@@ -116,8 +116,9 @@ the following hold:
 . *PKCE stays mandatory with the verifier held by the gateway.* The flow refuses an IdP that does not
   advertise `S256`. A code read from a log is not redeemable without the verifier.
 . *The pending login stays single-use, and the `state` check stays.* The callback resolves the
-  pending record by the binding cookie, consumes it, and compares `state` in constant time. A code
-  replayed from another browser is rejected `403` while the code is still live.
+  pending record by the binding cookie and consumes it only when the returned `state` is that
+  record's own, compared in constant time. A code replayed from another browser is rejected `403`
+  while the code is still live.
 
 The code's lifetime is the IdP's default, which the gateway does not widen. The TTL the gateway owns
 is the pending record's, a separate quantity. A `query` callback reads no body, so the callback path
@@ -193,8 +194,10 @@ Boot does not require a key, so the simplest deployment needs no key management.
 explicit: a generated key cannot be shared with another replica and does not survive a restart, so
 its sessions end on restart and a peer cannot serve them. The gateway holds exactly one sealing key
 and no decrypt-only companion. Replacing the key is a clean break: a cookie sealed under the
-withdrawn key carries a key id the gateway does not hold, resolves as "no session", and its user logs
-in again. The operator view, including the removed `previous_key`, is in
+withdrawn key resolves as "no session", and its user logs in again. The cookie carries a one-byte key
+id derived from its key. The gateway refuses it at that id when the id differs from the current
+key's. With a probability of 1 in 256 the two ids are equal, and the authentication tag then refuses
+the cookie. The operator view, including the removed `previous_key`, is in
 link:../user/bff-cookie.adoc#_key_material[Operator setup -- cookie-based BFF].
 
 [[session-identity]]

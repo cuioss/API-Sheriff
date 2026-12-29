@@ -31,12 +31,19 @@ server-side session store adds.
 
 == Configure the confidential client
 
-Add an `oidc` block to `gateway.yaml` and set at least one route's effective auth to
-`require: session`. A minimal server-session configuration:
+Add an `oidc` block and a `token_validation` block to `gateway.yaml` and set at least one route's
+effective auth to `require: session`. A minimal server-session configuration:
 
 [source,yaml]
 ----
 # gateway.yaml
+token_validation:                             # mandatory: the gateway validates the session's tokens through it
+  issuers:
+    - name: main
+      issuer: https://idp.example.com/realms/main   # the same value as oidc.issuer
+      jwks:
+        source: http
+        url: https://idp.example.com/realms/main/protocol/openid-connect/certs
 oidc:
   issuer: https://idp.example.com/realms/main
   client_id: api-sheriff
@@ -65,6 +72,14 @@ oidc:
       trusted_origins: [https://gw.example.com, https://app.example.com]   # SPA origins allowed on unsafe methods, plus the gateway's own (logout)
     refresh: { enabled: true, leeway_seconds: 30, on_failure: reauthenticate }
 ----
+
+*The `token_validation` block belongs to the minimum.* The gateway refuses to start without one,
+whatever its routes require: a document that omits it aborts the boot with `token_validation is
+required to build the bearer-token validator`. The BFF also validates the access token and the ID
+token of every login and refresh through the issuers it lists, so one of them must carry the
+`oidc.issuer` value as its `issuer`. Nothing checks that at boot: when no issuer matches, the gateway
+starts, and every login ends at the callback with `400`. The block's keys are in
+link:../configuration/authentication-and-oidc.adoc#_token_validation[Configuration -- `token_validation`].
 
 *A working configuration to start from.* The compose sample runs this variant end to end:
 `deployment/compose-sample/docker/sheriff-config/gateway.yaml` is a complete server-session

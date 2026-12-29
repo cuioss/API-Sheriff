@@ -309,7 +309,7 @@ copy of the first leg while still going red on the verify-off instance, which is
 The route itself lives in the shared `sheriff-config/endpoints/untrusted.yaml` under the existing
 `api` anchor rather than at a top-level `/untrusted`. A new top-level path would need a new anchor,
 and ADR-0007 requires the anchor to be declared in every gateway document that resolves the route --
-which would mean editing all nine, two of which are the matched pair whose entire value rests on
+which would mean editing every one of them, two of which are the matched pair whose entire value rests on
 differing in exactly one scalar. Every other instance resolves the alias and simply never dials it.
 
 [#realm-clients]
@@ -1321,8 +1321,8 @@ gateway's root path, not Keycloak's.
 === What `GatewayReadinessCheck` attests -- and what it does not
 
 The probe reports two facts: the configuration document is bound (which proves the boot-time
-load-and-validate pipeline succeeded, since an invalid configuration aborts startup), and -- when a
-`token_validation` block is configured -- *every configured issuer has a loaded JWKS key set*.
+load-and-validate pipeline succeeded, since an invalid configuration aborts startup), and *every
+configured issuer has a loaded JWKS key set*.
 
 Be precise about the second one. The `@GatewayValidator`-qualified `TokenValidator` is forced into
 existence at startup, which proves every issuer declared a usable JWKS source; the key sets

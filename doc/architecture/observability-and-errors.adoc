@@ -42,8 +42,12 @@ naming the category without leaking internal detail, with three exceptions: reje
 `protocol: grpc` route after the trust boundary are trailers-only gRPC responses
 (<<_grpc_error_contract>>), browser navigations receive a negotiated HTML error page when
 `portal.error_pages: true` (<<_html_error_pages>>), and pre-pipeline / transport-level rejections
-write a bare status with no body (the Vert.x body-floor `413`, edge admission / executor /
-WebSocket relay-cap `503`s, and direct reserved-path `404`/`405` answers).
+write a bare status with no body (the Vert.x body-floor `413`, the transport's `431` and `414`, edge
+admission / executor / WebSocket relay-cap `503`s, and direct reserved-path `404`/`405` answers).
+A request on a `protocol: websocket` route that is no valid opening handshake is refused without a
+body as well -- `405`, `426`, `400` or `413`, decided after the route's pipeline and its `Origin`
+check. Such a refusal has no `EventType` and carries the route's security headers and the headers
+named in its row below.
 
 image::../resources/diagrams/rejection-rendering-and-trust-boundary.svg[Rejection rendering: record true event, apply pre-trust uniform 404 with timing floor, and select response shape, align=center]
 
@@ -126,6 +130,17 @@ authentication rejections, which keep their `302` / `401`) is rendered to the ca
   while `security_defaults.uniform_not_found` is on; mid-transfer and reserved-path `413`s stay `413`.
 | `INPUT_VALIDATION`
 
+| `426`
+| A request on a `protocol: websocket` route that is not an HTTP/1.1 upgrade to `websocket`: another
+  HTTP version, a first `Connection` line without the `upgrade` option, or no `Upgrade` line whose
+  whole value is `websocket` (carries `Upgrade: websocket` and `Connection: Upgrade` on HTTP/1.x); or
+  a `Sec-WebSocket-Version` other than `13` (carries `Sec-WebSocket-Version: 13`). No body. The same
+  gate refuses, also without a body, another method than `GET` with `405` and `Allow: GET`, a
+  missing or repeated `Sec-WebSocket-Version` or `Sec-WebSocket-Key`, a key that is not the base64
+  of a 16-byte nonce and an unparseable request URI with `400`, and a declared `Content-Length`
+  above 8192 bytes with `413`.
+| `--` (no `EventType`)
+
 | `429`
 | Request from a source blocked by `enumeration_detection` under `action: block`, or exceeding its
   held-answer sub-budget share under `action: delay`, or -- under either action -- from a new source
@@ -136,6 +151,12 @@ authentication rejections, which keep their `302` / `401`) is rendered to the ca
   `rate_limit` key is parsed and warned at boot but unenforced
   (link:../adr/0077-The_unenforced_rate_limit_key_is_kept_parsed_and_warned_at_boot.adoc[ADR-0077]).
 | `RATE_LIMITING`
+
+| `431`
+| A request header block over 16 KiB, refused by the HTTP transport before the pipeline runs: a bare
+  status with no body; on HTTP/2 the stream is reset as well (see
+  link:tls-and-inbound-security.adoc#_http2_transport_bounds[HTTP/2 transport bounds]).
+| `--` (no `EventType`)
 
 | `502`
 | Upstream connection failure, invalid upstream response, or failed BFF PAR push (`UPSTREAM_ERROR`).
@@ -393,8 +414,8 @@ link:../configuration/tls-and-egress.adoc#_management[Configuration -- `manageme
 
 *Health.* SmallRye Health serves `/health`, `/health/live` and `/health/ready` beneath
 `quarkus.management.root-path` (default `/q`; see link:../user/context-path.adoc[The Context Path]) on
-the management port. Readiness reflects the validated configuration and -- where a `token_validation`
-block is configured -- whether *every configured issuer has a loaded key set*
+the management port. Readiness reflects the validated configuration and whether *every issuer of the
+mandatory `token_validation` block has a loaded key set*
 (link:../adr/0027-The_token-validation_extensions_unqualified_beans_are_excluded_not_accommodated.adoc#_live_key_set_readiness[ADR-0027]):
 `DOWN` with `jwks: loading` or `jwks: unavailable` until every issuer has loaded keys, then `UP`
 with `jwks: ready`. A refresh that fails later leaves readiness `UP` unless the issuer declares
@@ -404,7 +425,7 @@ succeeds (see
 link:../configuration/authentication-and-oidc.adoc#_jwks_readiness[Key-set loading and readiness]).
 
 A deployment with an active BFF runtime -- `mode: server` or `mode: cookie` -- adds two data, whether
-or not it configures `token_validation` and whether the probe is `UP` or `DOWN`. `oidc` names the mode.
+the probe is `UP` or `DOWN`. `oidc` names the mode.
 `oidc_discovery` reports what the BFF's lazy resolution of the identity provider's metadata
 (`.well-known/openid-configuration`) last did: `not-attempted` until the first engine use asks for it,
 `resolved` when the most recent attempt produced it, and `failed` when the most recent attempt threw
@@ -480,8 +501,8 @@ other `quarkus.http.access-log.*` keys. Quarkus mounts the access-log handler ac
 path; the line is proven by test for the default context path `/` only, and a build with a
 link:../user/context-path.adoc[non-default context path] is not covered by a test.
 
-*What a line never carries.* No query string -- `%U` and `%r` are not used, because in Quarkus 3.40.1
-both carry it (`%U` reads the request URI, `%r` the request line). No request or response header value,
+*What a line never carries.* No query string -- `%U` and `%r` are not used, because both carry it
+(`%U` reads the request URI, `%r` the request line). No request or response header value,
 so no `Authorization`, `Cookie`, `Set-Cookie` or `Referer` value. No cookie, no query parameter and no
 client address or host name. A path segment is logged as sent, so a credential an application puts in
 the *path* would reach the line; the gateway's own reserved paths carry none.
