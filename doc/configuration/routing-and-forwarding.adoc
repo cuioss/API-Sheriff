@@ -369,13 +369,16 @@ or `X-Real-IP`. The value is a fixed string from the configuration, never the ca
 
 Two rules hold for what steps 1 to 3 take from the client. A header the client sent on several lines
 crosses with every line, joined with a comma and a space; no line of a list-valued field is
-dropped. `Authorization`, `Sec-Fetch-Site`, `Sec-Fetch-Mode` and `Sec-Fetch-Dest` are the exception:
-the gateway judges their first line, and only that line crosses. And the client's own
+dropped. `Authorization`, `Sec-Fetch-Site`, `Sec-Fetch-Mode` and `Sec-Fetch-Dest` are one exception:
+the gateway judges their first line, and only that line crosses. `Cookie` is the other: it is
+rebuilt from the pairs of its first line that the route's `cookies` block admits. And the client's own
 copy of every header that its `Connection` field nominates is removed before step 4 (RFC 9110,
 section 7.6.1), so a nomination never removes a `set_headers` value, a regenerated forwarding
 header or the mediated bearer. It does not remove a member of the never-forward set that
 `headers_allow` re-admitted either: such a header is the statement of a trusted component in front
-of the gateway, which a client must not be able to delete by naming it.
+of the gateway, which a client must not be able to delete by naming it. A request whose
+`Connection` field names one of the nine framing and forwarding headers the framing gate protects,
+`Authorization` among them, is refused with `400` before this step.
 
 [[_cookies]]
 == `cookies`
@@ -680,7 +683,7 @@ must be a *single file-name segment* -- no `/`, no `\`, no `..`, no control char
 Either key on a `source: upstream` block, or a value that is not a single segment, fails the boot.
 
 An asset route serves `GET` and `HEAD` only; another method its `allowed_methods` admits is answered
-`405` with `Allow: GET, HEAD`. Every asset answer of status `400` or above carries
+`405` with an `Allow` field that names those of `GET` and `HEAD` the route's `allowed_methods` admits. Every asset answer of status `400` or above carries
 `Cache-Control: no-store`. What the envelope sets, strips and merges on an asset answer is described
 in the authoring guide linked above.
 

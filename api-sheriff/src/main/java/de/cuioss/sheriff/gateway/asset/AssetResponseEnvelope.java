@@ -15,11 +15,14 @@
  */
 package de.cuioss.sheriff.gateway.asset;
 
+import java.util.Collections;
+import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import de.cuioss.sheriff.gateway.config.model.AccessLevel;
 import de.cuioss.sheriff.gateway.config.model.HttpMethod;
@@ -100,8 +103,11 @@ public class AssetResponseEnvelope {
     public static final String NO_STORE = "no-store";
     /** The {@code Allow} response header name a {@code 405} answer carries. */
     public static final String ALLOW = "Allow";
-    /** The {@code Allow} value of an asset route: the two verbs {@link #isAllowedMethod} admits. */
-    public static final String ALLOWED_METHODS = "GET, HEAD";
+    /** The verbs an asset source serves; the one definition {@link #isAllowedMethod} and {@code Allow} read. */
+    public static final Set<HttpMethod> SERVED_METHODS = Collections.unmodifiableSet(
+            EnumSet.of(HttpMethod.GET, HttpMethod.HEAD));
+    /** The {@code Allow} value of an asset source on its own: every verb of {@link #SERVED_METHODS}. */
+    public static final String ALLOWED_METHODS = allowValueWithin(SERVED_METHODS);
     /** The {@code Location} response header name (always stripped). */
     public static final String LOCATION = "Location";
     /** The {@code Refresh} response header name, a redirect by another name (always stripped). */
@@ -209,13 +215,29 @@ public class AssetResponseEnvelope {
      */
     public static boolean isAllowedMethod(HttpMethod method) {
         Objects.requireNonNull(method, "method");
-        return method == HttpMethod.GET || method == HttpMethod.HEAD;
+        return SERVED_METHODS.contains(method);
+    }
+
+    /**
+     * The {@code Allow} value of an asset {@code 405} on a route: the verbs of {@link #SERVED_METHODS}
+     * the route's verb gate admits as well, in the order of {@link HttpMethod}. A verb the asset source
+     * serves and the route refuses is not named, since a request with it never reaches the source. The
+     * value is empty when the route admits none of them, which RFC 9110 section 10.2.1 allows.
+     *
+     * @param routeAllowed the route's effective {@code allowed_methods}; never {@code null}
+     * @return the {@code Allow} field value
+     */
+    public static String allowValueWithin(Set<HttpMethod> routeAllowed) {
+        Objects.requireNonNull(routeAllowed, "routeAllowed");
+        return SERVED_METHODS.stream().filter(routeAllowed::contains).sorted().map(Enum::name)
+                .collect(Collectors.joining(", "));
     }
 
     /**
      * The headers of the {@code 405} an asset source answers a verb other than {@code GET} and
      * {@code HEAD} with: the {@code Allow} field RFC 9110 section 15.5.6 requires on that status,
-     * naming the two verbs an asset route serves.
+     * naming the verbs an asset source serves. The edge narrows the value to the verbs the route
+     * admits as well ({@link #allowValueWithin}) before it writes the answer.
      *
      * @return the immutable header set of an asset {@code 405}
      */

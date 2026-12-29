@@ -251,6 +251,11 @@ public final class UpstreamAssetSource implements AssetSource {
         } catch (IOException _) {
             return new Served(BAD_GATEWAY, Map.of(), EMPTY_BODY);
         }
+        // An origin-leg fault is answered 502 whatever the size of its body: the body is never served,
+        // so its length decides nothing, and a 413 would hide the redirect or challenge behind it.
+        if (isOriginLegFault(fetched.status())) {
+            return new Served(BAD_GATEWAY, Map.of(), EMPTY_BODY);
+        }
         // Two independent refusals, both landing on 413 — consistent with the directory source's
         // over-cap answer. The length check catches a body that overruns THIS source's cap; the
         // truncation signal catches a fetch that stopped at its OWN, possibly lower, cap and
@@ -258,9 +263,6 @@ public final class UpstreamAssetSource implements AssetSource {
         // it — serving it would pass a partial asset off as the whole one.
         if (fetched.truncated() || fetched.body().length > maxBytes) {
             return new Served(PAYLOAD_TOO_LARGE, Map.of(), EMPTY_BODY);
-        }
-        if (isOriginLegFault(fetched.status())) {
-            return new Served(BAD_GATEWAY, Map.of(), EMPTY_BODY);
         }
         Map<String, String> governed = AssetResponseEnvelope.governedHeaders(
                 filenameOf(confined.get()), access, fetched.headers(), operatorContentTypes, keepIdentityHeaders);

@@ -31,6 +31,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 import de.cuioss.http.security.config.SecurityConfiguration;
 import de.cuioss.sheriff.gateway.ApiSheriffLogMessages;
@@ -143,9 +144,13 @@ public final class TerminalDispatch {
      * redirect's {@code Location}. Each of those would have to be named, and one left off — a security
      * header added later, a cookie the stage starts setting — would be stripped silently from exactly the
      * answers no test exercises. Matching is case-insensitive, as header names are.
+     * <p>
+     * The freshness and cache-targeted names are read from {@link StorageDirectiveHeaders#NAMED}, the one
+     * definition the asset path uses too, so a name added there is dropped here as well; the two
+     * validators are this list's own.
      */
-    static final List<String> UNSTORABLE_ANSWER_REMOVES = List.of("Expires", "Age", "X-Accel-Expires", "ETag",
-            "Last-Modified", "Surrogate-Control", "Edge-Control");
+    static final List<String> UNSTORABLE_ANSWER_REMOVES = Stream
+            .concat(StorageDirectiveHeaders.NAMED.stream(), Stream.of("etag", "last-modified")).sorted().toList();
     /** The name suffix of every RFC 9213 targeted cache-control field, matched case-insensitively. */
     static final String TARGETED_CACHE_CONTROL_SUFFIX = StorageDirectiveHeaders.TARGETED_CACHE_CONTROL_SUFFIX;
     /** The {@code Vary} response header a redirect answer carries for its route's header matchers. */
@@ -160,6 +165,7 @@ public final class TerminalDispatch {
     private static final String BEARER_PREFIX = "Bearer ";
     private static final int SERVICE_UNAVAILABLE = 503;
     private static final int NOT_FOUND = 404;
+    private static final int METHOD_NOT_ALLOWED = 405;
     private static final int BAD_GATEWAY = 502;
     /** The lowest status that is an error answer; an asset answer at or above it is never storable. */
     private static final int LOWEST_ERROR_STATUS = 400;
@@ -976,6 +982,7 @@ public final class TerminalDispatch {
         }
         Map<String, String> stageHeaders = request.gatewayAuthoredResponseHeaders();
         List<String> stageSetCookies = request.responseSetCookies();
+        Route route = request.selectedRoute();
         ctx.vertx().runOnContext(v -> {
             HttpServerResponse response = ctx.response();
             if (response.ended()) {
@@ -994,6 +1001,11 @@ public final class TerminalDispatch {
             });
             if (unstorable) {
                 response.putHeader(CACHE_CONTROL_HEADER, NO_STORE);
+            }
+            if (served.status() == METHOD_NOT_ALLOWED && route != null) {
+                // The source names the verbs it serves; the route's verb gate may refuse one of them.
+                response.putHeader(AssetResponseEnvelope.ALLOW,
+                        AssetResponseEnvelope.allowValueWithin(route.effectiveAllowedMethods()));
             }
             ResponseEnds.endResponse(ctx, () -> response.end(Buffer.buffer(served.body())));
         });

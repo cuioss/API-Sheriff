@@ -339,6 +339,25 @@ class UpstreamAssetSourceTest {
     }
 
     @ParameterizedTest(name = "origin status {0}")
+    @ValueSource(ints = {302, 401, 407})
+    @DisplayName("Should answer 502, not 413, for a redirect or challenge whose body passed the fetch cap")
+    void shouldAnswerBadGatewayForAnOversizedRedirectOrChallenge(int originStatus) {
+        // Arrange — the fetch stopped at its cap, and the prefix it kept is longer than the source's own
+        byte[] oversized = new byte[(int) MAX_BYTES + 1];
+        UpstreamFetcher fetcher = truncatingFetcher(originStatus, headers("Location", "https://evil.internal/loot"),
+                oversized);
+
+        // Act
+        AssetSource.Served served = source(AccessLevel.PUBLIC, fetcher).serve(HttpMethod.GET, "app.js");
+
+        // Assert
+        assertAll(
+                () -> assertEquals(BAD_GATEWAY, served.status(),
+                        "the origin's status decides: its body is never served, so its size refuses nothing"),
+                () -> assertTrue(served.headers().isEmpty(), "Location does not cross"));
+    }
+
+    @ParameterizedTest(name = "origin status {0}")
     @ValueSource(ints = {403, 404, 410, 500, 503})
     @DisplayName("Should relay every other origin error status as it is")
     void shouldRelayOtherOriginErrors(int originStatus) {

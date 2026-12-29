@@ -17,14 +17,29 @@ package de.cuioss.sheriff.gateway.asset;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import de.cuioss.sheriff.gateway.config.model.AccessLevel;
+import de.cuioss.sheriff.gateway.config.model.HttpMethod;
+import de.cuioss.sheriff.gateway.http.StorageDirectiveHeaders;
 import de.cuioss.test.generator.Generators;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /**
@@ -36,6 +51,13 @@ import org.junit.jupiter.params.provider.ValueSource;
 class AssetEnvelopeStorageDirectivesTest {
 
     private static final String FILENAME = "report.txt";
+
+    private static final String THREAT_MODEL = "doc/security-threat-model.adoc";
+    /** Opens the threat model's enumeration of the origin-wide fields. */
+    private static final String ORIGIN_WIDE_START = "by which an answer binds the whole origin";
+    /** Closes that enumeration. */
+    private static final String ORIGIN_WIDE_END = "that list is bounded by knowledge";
+    private static final Pattern BACKTICKED = Pattern.compile("`([A-Za-z][A-Za-z0-9-]*)`");
 
     private static Map<String, String> governed(AccessLevel access, Map<String, String> sourceHeaders) {
         return AssetResponseEnvelope.governedHeaders(FILENAME, access, sourceHeaders, Map.of(), false);
@@ -64,6 +86,88 @@ class AssetEnvelopeStorageDirectivesTest {
                 () -> assertFalse(carries(governed, name),
                         () -> name + " would let a cache it targets store the asset despite no-store: " + governed),
                 () -> assertEquals(AssetResponseEnvelope.NO_STORE, governed.get(AssetResponseEnvelope.CACHE_CONTROL)));
+    }
+
+    static Stream<String> namedStorageDirectives() {
+        return StorageDirectiveHeaders.NAMED.stream().sorted();
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("namedStorageDirectives")
+    @DisplayName("an authenticated asset keeps no member of the named storage directives")
+    void authenticatedAssetKeepsNoNamedStorageDirective(String name) {
+        // Arrange — every member of the production set, so one added there is exercised here
+        Map<String, String> source = Map.of(name, "max-age=600", "X-Trace", "kept");
+
+        // Act
+        Map<String, String> governed = governed(AccessLevel.AUTHENTICATED, source);
+
+        // Assert
+        assertAll("the governed headers of a protected asset",
+                () -> assertFalse(carries(governed, name), () -> name + " survived: " + governed),
+                () -> assertEquals("kept", governed.get("X-Trace"), "control: an ordinary header is kept"));
+    }
+
+    @Test
+    @DisplayName("the threat model names exactly the origin-wide statements the envelope strips")
+    void threatModelNamesTheOriginWideStatements() throws IOException {
+        // Arrange — the sentence of doc/security-threat-model.adoc that enumerates the fields
+        Path root = Path.of(System.getProperty("user.dir")).toAbsolutePath();
+        while (!Files.exists(root.resolve(THREAT_MODEL))) {
+            root = Objects.requireNonNull(root.getParent(), "no directory above the module holds " + THREAT_MODEL);
+        }
+        String document = Files.readString(root.resolve(THREAT_MODEL), StandardCharsets.UTF_8);
+        int start = document.indexOf(ORIGIN_WIDE_START);
+        int end = document.indexOf(ORIGIN_WIDE_END, start);
+        assertTrue(start >= 0 && end > start, "the threat model no longer holds the origin-wide enumeration");
+
+        // Act
+        Set<String> documented = BACKTICKED.matcher(document.substring(start, end)).results()
+                .map(match -> match.group(1).toLowerCase(Locale.ROOT)).collect(Collectors.toCollection(TreeSet::new));
+
+        // Assert
+        assertEquals(new TreeSet<>(AssetResponseEnvelope.ORIGIN_WIDE_STATEMENTS), documented,
+                "the enumeration in " + THREAT_MODEL + " must match AssetResponseEnvelope.ORIGIN_WIDE_STATEMENTS");
+    }
+
+    static Stream<String> originWideStatements() {
+        return AssetResponseEnvelope.ORIGIN_WIDE_STATEMENTS.stream().sorted();
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("originWideStatements")
+    @DisplayName("no asset keeps a member of the origin-wide statements")
+    void assetKeepsNoMemberOfTheOriginWideStatements(String name) {
+        // Arrange — every member of the production set, so one added there is exercised here
+        Map<String, String> source = Map.of(name, "/", "X-Trace", "kept");
+
+        // Act
+        Map<String, String> governed = governed(AccessLevel.PUBLIC, source);
+
+        // Assert
+        assertAll("the governed headers of a public asset",
+                () -> assertFalse(carries(governed, name), () -> name + " survived: " + governed),
+                () -> assertEquals("kept", governed.get("X-Trace"), "control: an ordinary header is kept"));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"GET", "HEAD", "GET,HEAD", "GET,POST", "POST,DELETE", ""})
+    @DisplayName("the Allow value of an asset 405 names the served verbs the route admits")
+    void allowNamesTheServedVerbsTheRouteAdmits(String routeMethods) {
+        // Arrange
+        Set<HttpMethod> routeAllowed = routeMethods.isEmpty() ? Set.of()
+                : Arrays.stream(routeMethods.split(",")).map(HttpMethod::valueOf).collect(Collectors.toSet());
+        String expected = Stream.of(HttpMethod.GET, HttpMethod.HEAD).filter(routeAllowed::contains)
+                .map(Enum::name).collect(Collectors.joining(", "));
+
+        // Act
+        String allow = AssetResponseEnvelope.allowValueWithin(routeAllowed);
+
+        // Assert
+        assertAll("the Allow value within " + routeAllowed,
+                () -> assertEquals(expected, allow),
+                () -> assertEquals("GET, HEAD", AssetResponseEnvelope.ALLOWED_METHODS,
+                        "control: the source's own value names both served verbs"));
     }
 
     @ParameterizedTest(name = "{0}")

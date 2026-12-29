@@ -399,8 +399,10 @@ streamed-body `413` and the pre-route `400` are not affected.
 
 *A response relayed from an origin is never replaced by a page.* An upstream's own `404` or `500`,
 the gRPC and WebSocket relays and a relay that fails after the response head was sent keep their
-shape, whatever the request accepts. So does every answer of a `source: upstream` asset route,
-including the `502`, `504`, `413`, `404` and `405` the gateway answers there itself.
+shape, whatever the request accepts. So does every answer the asset action of a `source: upstream`
+route gives, including the `502`, `504`, `413`, `404` and `405` the gateway answers there itself. A
+refusal before the asset action, such as that of the verb gate, is the gateway's own and is
+negotiated like any other.
 
 An error page:
 

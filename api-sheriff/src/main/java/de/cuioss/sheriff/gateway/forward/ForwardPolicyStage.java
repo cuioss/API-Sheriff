@@ -460,6 +460,12 @@ public final class ForwardPolicyStage {
      * route's positive-list re-admitted it, as a header a trusted component in front of the gateway sets, and
      * a client must not be able to delete that component's statement by naming it.
      * <p>
+     * This is the rule of the stage for every caller. At the edge the framing gate runs first and
+     * refuses, with {@code 400}, a request whose {@code Connection} field names {@code Authorization},
+     * {@code Forwarded} or one of the four {@code X-Forwarded-For/-Host/-Proto/-Port} headers
+     * ({@code FramingGate}), so a nomination of those never reaches this method there; a nomination of
+     * any other re-admitted name does.
+     * <p>
      * Runs after everything copied from the client — the mode copy, the rebuilt {@code Cookie}, the
      * protocol set — and before everything the gateway adds, so no nomination reaches
      * {@code set_headers}, a regenerated forwarding header or the mediated bearer.

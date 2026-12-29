@@ -38,7 +38,7 @@ import lombok.experimental.UtilityClass;
  * The asset paths read the set: the envelope of an authenticated asset
  * ({@code asset.AssetResponseEnvelope}) and an asset answer of an error status
  * ({@code edge.terminal.TerminalDispatch}). The failed relay's head shares the RFC 9213 suffix and
- * keeps a removal list of its own, which also names the validators it must drop.
+ * builds its removal list from {@link #NAMED}, adding the validators it must drop.
  * <p>
  * Stateless and thread-safe.
  *

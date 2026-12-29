@@ -40,7 +40,7 @@ Two further routing needs do not fit a two-action model. Moving an address requi
 [[_shipped_surface_reconciliation]]
 === What the upstream source shares with the data plane
 
-`UpstreamAssetSource` keeps the shared topology model and the GW-05 SSRF controls: a scheme allowlist, `followRedirects(NEVER)`, a bounded response byte cap and the gateway-owned envelope. It runs its bounded buffered fetch through a dedicated JDK `HttpClient` with a 5 s connect timeout and a 10 s deadline for the whole exchange, response body included. An origin that answers `3xx`, `401` or `407` is answered `502`. It does not use the streaming Vert.x client pool or the upstream guard, so the circuit breaker does not cover this leg.
+`UpstreamAssetSource` keeps the shared topology model and the GW-05 SSRF controls: a scheme allowlist, `followRedirects(NEVER)`, a bounded response byte cap and the gateway-owned envelope. It runs its bounded buffered fetch through a dedicated JDK `HttpClient` with a 5 s connect and 10 s read timeout. It does not use the streaming Vert.x client pool or the upstream guard, so the circuit breaker does not cover this leg.
 
 === Two rules govern both sources
 
@@ -49,7 +49,25 @@ Two further routing needs do not fit a two-action model. Moving an address requi
 
 === One gateway-owned response envelope
 
-Both sources serve through `AssetResponseEnvelope`: a gateway-owned content-type map (the gateway sets the type, never the source), `X-Content-Type-Options: nosniff`, `no-store` forced for `access: authenticated` regardless of source with every other storage directive removed there, a stripped `Set-Cookie`, `Location`, `Refresh`, `WWW-Authenticate`, `Strict-Transport-Security`, `Access-Control-*` and the origin-wide fields (`Service-Worker-Allowed`, `Clear-Site-Data`, `NEL`, `Report-To`, `Reporting-Endpoints`, `Alt-Svc`, `X-Accel-Redirect`, `X-Sendfile`), the gateway's own security and CORS headers over a source header of the same name with `Vary` merged, `no-store` on every answer of status `400` or above with the source's other storage directives removed, and GET and HEAD only (a `405` carries `Allow: GET, HEAD`). For the upstream source this lets the gateway override a hostile `Content-Type`, strip an upstream `Set-Cookie` and force `no-store` on an authenticated asset that the upstream marked `Cache-Control: public`.
+Both sources serve through `AssetResponseEnvelope`: a fixed content-type map (the gateway sets the type, never the source), `X-Content-Type-Options: nosniff`, `no-store` forced for `access: authenticated` regardless of source, a stripped `Set-Cookie`, and GET and HEAD only. For the upstream source this lets the gateway override a hostile `Content-Type`, strip an upstream `Set-Cookie` and force `no-store` on an authenticated asset that the upstream marked `Cache-Control: public`.
+
+=== Amendment: the envelope and the upstream fetch after the 2026-12 quality report
+
+The two sections above state the decision as it was taken. The rules below were added to it, and each replaces what the sections above say on its point.
+
+The upstream fetch has a 5 s connect timeout and one 10 s deadline for the whole exchange, response body included, in place of a read timeout that a slowly sent body never met. An origin that answers `3xx`, `401` or `407` is answered `502`, whatever the size of its body: the gateway neither redirects nor challenges a client on behalf of an asset origin.
+
+The envelope, for both sources:
+
+* The content-type map is the gateway's own, extended by the operator's `content_types`; a built-in type is not overridden.
+* For `access: authenticated`, every other storage directive is removed beside the forced `no-store`: `Expires`, `Age`, `X-Accel-Expires`, `Surrogate-Control`, `Edge-Control` and every field whose name ends in `-Cache-Control`.
+* `Location`, `Refresh`, `WWW-Authenticate`, `Strict-Transport-Security` and every `Access-Control-*` field are stripped beside `Set-Cookie`.
+* The fields by which an answer binds the whole origin are stripped: `Service-Worker-Allowed`, `Clear-Site-Data`, `NEL`, `Report-To`, `Reporting-Endpoints`, `Alt-Svc`, `X-Accel-Redirect` and `X-Sendfile`. The set is an enumeration, bounded by knowledge as link:0037-The_gateway-owned_header_sets_are_enumerated_per_direction_and_bounded_by_knowledge.adoc[ADR-0037] describes.
+* The gateway's own security and CORS headers replace a source header of the same name, and `Vary` is merged.
+* Every answer of status `400` or above carries `Cache-Control: no-store`, with the source's other storage directives removed.
+* A verb other than GET and HEAD is answered `405` with an `Allow` field that names those of the two verbs the route's `allowed_methods` admits as well.
+
+The implementation is `AssetResponseEnvelope`, `UpstreamAssetSource` and `TerminalDispatch`; `AssetEnvelopeStorageDirectivesTest`, `UpstreamAssetSourceTest`, `UpstreamAssetBodyDeadlineTest`, `TerminalDispatchAssetHeadersTest` and `GatewayEdgeAnswerIntegrityTest` hold it.
 
 === The forward policy does not reach an asset route
 

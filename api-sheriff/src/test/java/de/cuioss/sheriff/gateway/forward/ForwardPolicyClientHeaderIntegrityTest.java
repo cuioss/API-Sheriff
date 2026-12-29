@@ -228,9 +228,10 @@ class ForwardPolicyClientHeaderIntegrityTest {
 
         @ParameterizedTest(name = "{0}")
         @ValueSource(strings = {"X-Forwarded-User", "x-forwarded-user", "X_Forwarded_User", "Authorization"})
-        @DisplayName("a nomination does not remove a never-forward header the route re-admitted")
-        void nominationDoesNotRemoveAReadmittedHeader(String nominated) {
-            // Arrange — a trusted component in front of the gateway sets the headers; the client names one
+        @DisplayName("the stage leaves a re-admitted never-forward header that a nomination names")
+        void stageKeepsAReadmittedHeaderANominationNames(String nominated) {
+            // Arrange — a trusted component in front of the gateway sets the headers; the client names one.
+            // This is the stage alone: at the edge the framing gate refuses a nominated Authorization first.
             Map<String, List<String>> client = Map.of(
                     "Connection", List.of(nominated + ", X-Hop"), "X-Forwarded-User", List.of("alice"),
                     "Authorization", List.of("Bearer t"), "X-Hop", List.of("a"));

@@ -320,8 +320,11 @@ class WebSocketRelayContractTest {
             // Act — the client floods pings and reads nothing, neither a pong nor the relay's close
             // frame, and goes on sending for as long as the relay takes a byte
             try (RawClient client = RawClient.upgrade(relayPort, List.of())) {
-                Flood flood = client.floodWithoutReading(maskedPing());
-                long closedAfterMillis = client.millisUntilClosedWhileSending(maskedPing(), NEVER_READING_CEILING_MILLIS);
+                // One buffer for both phases: the flood can stop inside a frame, and the probe goes on from
+                // that byte, so the relay is never sent a malformed frame it would close the connection for.
+                ByteBuffer pings = RawClient.repeated(maskedPing());
+                Flood flood = client.flood(pings);
+                long closedAfterMillis = client.millisUntilClosedWhileSending(pings, NEVER_READING_CEILING_MILLIS);
 
                 // Assert
                 assertAll("a relay that ended against a client that reads nothing",
@@ -885,11 +888,16 @@ class WebSocketRelayContractTest {
          * {@link #STALL_MILLIS} or {@link #FLOOD_CEILING_BYTES} have been sent.
          */
         Flood floodWithoutReading(byte[] frame) throws IOException {
+            return flood(repeated(frame));
+        }
+
+        /** A buffer of sixty-four copies of {@code frame}, positioned at its start. */
+        static ByteBuffer repeated(byte[] frame) {
             byte[] batch = new byte[frame.length * 64];
             for (int offset = 0; offset < batch.length; offset += frame.length) {
                 System.arraycopy(frame, 0, batch, offset, frame.length);
             }
-            return flood(ByteBuffer.wrap(batch));
+            return ByteBuffer.wrap(batch);
         }
 
         /**
@@ -925,27 +933,30 @@ class WebSocketRelayContractTest {
         }
 
         /**
-         * Goes on writing {@code frame} without ever reading, for as long as the peer takes bytes, until
-         * the peer has closed the connection.
+         * Goes on writing {@code buffer} from its position without ever reading, for as long as the peer
+         * takes bytes, until the peer has closed the connection. The buffer keeps its position from an
+         * earlier {@link #flood}, so the stream of frames is never broken.
          *
          * @return the milliseconds until a write failed because the connection is gone, {@code -1} when
          *         it was still there after {@code ceilingMillis}
          */
-        long millisUntilClosedWhileSending(byte[] frame, long ceilingMillis) throws InterruptedException {
+        long millisUntilClosedWhileSending(ByteBuffer buffer, long ceilingMillis) {
             long startNanos = System.nanoTime();
-            ByteBuffer buffer = ByteBuffer.wrap(frame);
-            while (TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos) < ceilingMillis) {
-                try {
-                    channel.configureBlocking(false);
+            try (Selector writable = Selector.open()) {
+                channel.configureBlocking(false);
+                channel.register(writable, SelectionKey.OP_WRITE);
+                while (TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos) < ceilingMillis) {
                     if (!buffer.hasRemaining()) {
                         buffer.rewind();
                     }
                     if (channel.write(buffer) == 0) {
-                        TimeUnit.MILLISECONDS.sleep(20);
+                        // Waits until the socket takes bytes again or reports the close.
+                        writable.select(20);
+                        writable.selectedKeys().clear();
                     }
-                } catch (IOException _) {
-                    return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
                 }
+            } catch (IOException _) {
+                return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
             }
             return -1;
         }

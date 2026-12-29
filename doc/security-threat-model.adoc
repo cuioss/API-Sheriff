@@ -1567,8 +1567,11 @@ one caller can open that many connections to one upstream; the circuit breaker a
 are the only bounds on it. A WebSocket dial whose client left is not cancelled: it holds a dialer
 connection until the upstream answers or the 10 s handshake bound ends it, outside both permit pools.
 The WebSocket dialer sets no wait-queue bound, unlike the HTTP clients: it may open as many
-connections as the relay sub-budget admits relays, a dial waits only while a relay that ended has
-not yet given its dialer connection back, and the relay sub-budget bounds how many dials exist.
+connections as the relay sub-budget admits relays, so a dial waits only while a dialer connection
+whose relay permit is already returned is still held -- that of a relay that ended, or that of a
+dial whose client left. The relay sub-budget therefore bounds the dials whose client is still
+there, not every dial in flight: each abandoned one adds a connection and, for a later dial, a
+wait of at most the 10 s handshake bound.
 
 A call that a client cancels is forwarded to an HTTP/2 upstream as `RST_STREAM`. The client for such
 an upstream opens a further connection only once 100 streams are open at the same time, so the

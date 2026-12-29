@@ -17,6 +17,7 @@ package de.cuioss.sheriff.gateway.edge;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -217,6 +218,11 @@ class GatewayEdgeAnswerIntegrityTest {
                                 .securityHeaders(headers)
                                 .asset(ResolvedAsset.upstream(new ResolvedUpstream("http", LoopbackHost.ADDRESS,
                                         upstreamServer.actualPort(), "/assets"), AccessLevel.PUBLIC))
+                                .build(),
+                        ConfigFixtures.route("pubpost", "/pubpost").effectiveAllowedMethods(getAndPost)
+                                .securityHeaders(headers)
+                                .asset(ResolvedAsset.upstream(new ResolvedUpstream("http", LoopbackHost.ADDRESS,
+                                        upstreamServer.actualPort(), "/assets"), AccessLevel.PUBLIC))
                                 .build())
                 .gatewayConfig(gatewayConfig)
                 .serve();
@@ -360,6 +366,26 @@ class GatewayEdgeAnswerIntegrityTest {
         }
 
         @Test
+        @DisplayName("an asset 405 names in Allow only the verbs the route admits as well")
+        void assetMethodRefusalNamesOnlyWhatTheRouteAdmits() throws Exception {
+            // Arrange — the route admits GET and POST; the asset source serves GET and HEAD
+            int port = startEdge(HeaderMode.SET);
+            HttpClient http = client(HttpVersion.HTTP_1_1);
+
+            // Act — POST passes the verb gate and is refused by the asset source
+            HttpClientResponse refused = Awaits.connect(
+                    http.request(io.vertx.core.http.HttpMethod.POST, port, LoopbackHost.ADDRESS, "/pubpost/plain.txt")
+                            .compose(HttpClientRequest::send), "the asset source's refusal of POST");
+
+            // Assert
+            assertAll("the asset source's 405 on a route that admits GET and POST",
+                    () -> assertEquals(405, refused.statusCode()),
+                    () -> assertEquals("GET", refused.getHeader("Allow"),
+                            "HEAD is served by the source and refused by this route's verb gate"),
+                    () -> assertEquals(NO_STORE, refused.getHeader(CACHE_CONTROL)));
+        }
+
+        @Test
         @DisplayName("control: a relayed upstream answer keeps the Cache-Control its upstream sent")
         void relayedAnswerKeepsItsCacheControl() throws Exception {
             int port = startEdge(HeaderMode.SET);
@@ -378,7 +404,7 @@ class GatewayEdgeAnswerIntegrityTest {
     class VaryOnARelayedAnswer {
 
         private static List<String> fieldsOf(String vary) {
-            return vary == null ? List.of() : List.of(vary.split("\\s*,\\s*"));
+            return vary == null ? List.of() : Arrays.stream(vary.split(",")).map(String::strip).toList();
         }
 
         @Test

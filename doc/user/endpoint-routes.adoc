@@ -440,7 +440,7 @@ carries `Cache-Control: no-store`. An origin of `source: upstream` that answers 
 is answered `502`: the gateway neither redirects nor challenges a client on behalf of an asset
 origin. Its other statuses are relayed in the envelope.
 Only `GET` and `HEAD` are served; any other verb that the route's `allowed_methods` admits is
-rejected `405` with `Allow: GET, HEAD` by the asset action. A verb outside `allowed_methods` is refused earlier, by the verb
+rejected `405` by the asset action, with an `Allow` field that names those of `GET` and `HEAD` the route's `allowed_methods` admits. A verb outside `allowed_methods` is refused earlier, by the verb
 gate, and an unauthenticated caller sees that refusal as the unrouted `404` (see
 link:edge-security.adoc#_uniform_not_found_operator_note[Why an existing route answers 404]).
 

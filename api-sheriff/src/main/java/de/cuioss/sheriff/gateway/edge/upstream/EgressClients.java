@@ -71,7 +71,9 @@ import org.jspecify.annotations.Nullable;
  * a wait that reaches that bound is the upstream's timeout ({@code UPSTREAM_TIMEOUT}, {@code 504}), which the
  * breaker counts as well. All of them are fixed values, not configuration keys. The WebSocket dialer sets
  * no wait-queue bound: the relay sub-budget admits as many relays as the dialer may open connections, so a
- * dial waits only for the connection of a relay that has just ended (see {@link #webSocketClient()}).
+ * dial waits only for a connection whose relay permit is already returned — that of a relay that has just
+ * ended, or that of a dial whose client left, which is not cancelled and holds its connection until the
+ * upstream answers or the handshake bound ends it (see {@link #webSocketClient()}).
  * <p>
  * Built once at boot and immutable afterwards; the clients it creates are Vert.x's own thread-safe
  * clients.
@@ -257,6 +259,10 @@ public final class EgressClients {
      * connection that is still closing: a relay returns its permit when it ends, and its dialer
      * connection a moment later, once the upstream has answered the close or the closing timeout has
      * passed. A dial admitted in between waits for that connection, for the handshake bound at most.
+     * The same holds for a dial whose client left during the upstream handshake: its permit is
+     * returned at once, the dial is not cancelled, and its connection is held until the upstream
+     * answers or the handshake bound ends it. The sub-budget so bounds the dials whose client is still
+     * there, not every dial in flight.
      * <p>
      * <strong>The largest frame is set, not inherited.</strong> The dialer accepts frames up to
      * {@link #WEBSOCKET_MAX_FRAME_BYTES} from the upstream — the size the listener accepts from the

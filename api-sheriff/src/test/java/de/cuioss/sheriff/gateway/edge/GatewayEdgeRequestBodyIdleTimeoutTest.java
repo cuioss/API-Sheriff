@@ -768,7 +768,6 @@ class GatewayEdgeRequestBodyIdleTimeoutTest {
         return upstreamConnections.stream().map(connection -> List.copyOf(connection.requests())).toList();
     }
 
-    /** The answer to {@code request}: its response, with the body read whole. */
     /**
      * The answer to {@code request} as far as it arrives: its status, the body chunks received, and how
      * the body ended — the failure of a cut-off answer, {@code null} when it ended as a whole one.
@@ -786,6 +785,7 @@ class GatewayEdgeRequestBodyIdleTimeoutTest {
         });
     }
 
+    /** The answer to {@code request}: its response, with the body read whole. */
     private static Future<Answer> answerOf(HttpClientRequest request) {
         return request.response().compose(response -> response.body()
                 .map(body -> new Answer(response, body.toString(), request.connection())));

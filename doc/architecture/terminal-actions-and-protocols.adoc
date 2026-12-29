@@ -117,7 +117,7 @@ image::../resources/diagrams/asset-and-redirect-actions.svg[Asset terminal actio
   `X-Sendfile`, hop-by-hop/framing
   headers, HTTP/2 pseudo-headers, and upstream identity headers (unless `keep_identity_headers:
   true`). The gateway's own security and CORS headers replace a source header of the same name,
-  `Vary` is merged, a `405` carries `Allow: GET, HEAD`, and an answer of status `400` or above
+  `Vary` is merged, a `405` carries an `Allow` field naming those of GET and HEAD the route admits, and an answer of status `400` or above
   carries `Cache-Control: no-store`.
 
 * *Add-only operator extension map.* `asset_defaults.content_types` maps unknown extensions
