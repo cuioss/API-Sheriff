@@ -61,7 +61,7 @@ The upstream fetch has a 5 s connect timeout and one 10 s deadline for the whole
 The envelope, for both sources:
 
 * The content-type map is the gateway's own, extended by the operator's `content_types`; a built-in type is not overridden.
-* For `access: authenticated`, every other storage directive is removed beside the forced `no-store`: `Expires`, `Age`, `X-Accel-Expires`, `Surrogate-Control`, `Edge-Control` and every field whose name ends in `-Cache-Control`.
+* For `access: authenticated`, every other storage directive is removed beside the forced `no-store`: the freshness and cache-targeted fields that `StorageDirectiveHeaders.NAMED` holds, and every field whose name ends in `-Cache-Control`.
 * `Location`, `Refresh`, `WWW-Authenticate`, `Strict-Transport-Security` and every `Access-Control-*` field are stripped beside `Set-Cookie`.
 * The fields by which an answer binds the whole origin are stripped: `Service-Worker-Allowed`, `Clear-Site-Data`, `NEL`, `Report-To`, `Reporting-Endpoints`, `Alt-Svc`, `X-Accel-Redirect` and `X-Sendfile`. The set is an enumeration, bounded by knowledge as link:0037-The_gateway-owned_header_sets_are_enumerated_per_direction_and_bounded_by_knowledge.adoc[ADR-0037] describes.
 * The gateway's own security and CORS headers replace a source header of the same name, and `Vary` is merged.

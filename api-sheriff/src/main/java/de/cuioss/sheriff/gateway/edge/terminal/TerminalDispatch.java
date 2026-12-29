@@ -1321,7 +1321,9 @@ public final class TerminalDispatch {
      * client waiting for bytes that never come. The response is aborted instead
      * ({@link ResponseEnds#abortTruncatedResponse}): an HTTP/1.x connection is closed without the
      * terminating chunk, an HTTP/2 stream is reset with {@code CANCEL}, and either tells the
-     * client that the answer is incomplete.
+     * client that the answer is incomplete. The one exception is a body delimited by the close of the
+     * connection, as an HTTP/1.0 client receives it: there the close is also how a whole answer ends,
+     * so nothing the gateway could send carries the signal.
      * <p>
      * A response whose head is still unwritten is answered {@code 502}, except after a late request-body
      * timeout ({@link #lateBodyRefusal}), where the response ends with the status the upstream sent and no
