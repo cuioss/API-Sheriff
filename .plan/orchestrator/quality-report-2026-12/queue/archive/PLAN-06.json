@@ -1,0 +1,11 @@
+{
+  "id": "PLAN-06",
+  "slug": "management-plane-and-build-wiring",
+  "workstream": "WS-04",
+  "status": "shipped",
+  "lane": "runbook",
+  "plan_marshall_plan_id": "06-management-plane-and-build-wiring",
+  "pr": "763",
+  "landing": "landings/PLAN-06.md",
+  "seq": 6
+}
