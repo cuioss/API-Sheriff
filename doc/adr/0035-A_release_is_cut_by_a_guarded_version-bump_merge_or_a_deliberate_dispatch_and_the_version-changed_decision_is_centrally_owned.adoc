@@ -24,11 +24,11 @@ Supersedes link:0034-Publication_is_triggered_only_by_a_deliberate_standalone_in
 
 ADR-0034 decided that an irreversible publication is fired only by a person deciding to fire it. It realised that decision with one mechanism: `workflow_dispatch` as the release workflow's only trigger. This record states what replaced that mechanism and why the replacement does not reverse ADR-0034's reasoning.
 
-*What ADR-0034 was defending against.* On 2026-07-12 a `pull_request: {types: [closed], paths: ['.github/project.yml']}` trigger fired a real Maven Central release. Merging a pull request that touched the version-declaration file published `de.cuioss.sheriff.api:*:1.0.0`. Central artifacts are superseded, never withdrawn. That version was therefore abandoned and relocation-stubbed at 1.0.1, the coordinates moved to `de.cuioss.sheriff.gateway`, and the version line restarted. The defect was not that an event fired the workflow. The defect was that the event fired on merged-ness. Every merge touching that file was a publication, because nothing in the lane asked whether the declared version had changed. A path filter cannot answer that question. `.github/project.yml` carries `name`, `description`, `maven-build`, `sonar`, `pages` and `github-automation`, and that list is open. Editing any of them matched the filter and cut a release.
+*What ADR-0034 was defending against.* A `pull_request: {types: [closed], paths: ['.github/project.yml']}` trigger fired a real Maven Central release by accident. Merging a pull request that touched the version-declaration file published `de.cuioss.sheriff.api:*:1.0.0`. Central artifacts are superseded, never withdrawn. That version was therefore abandoned and relocation-stubbed at 1.0.1, the coordinates moved to `de.cuioss.sheriff.gateway`, and the version line restarted. The defect was not that an event fired the workflow. The defect was that the event fired on merged-ness. Every merge touching that file was a publication, because nothing in the lane asked whether the declared version had changed. A path filter cannot answer that question. `.github/project.yml` carries `name`, `description`, `maven-build`, `sonar`, `pages` and `github-automation`, and that list is open. Editing any of them matched the filter and cut a release.
 
-*What changed.* The pinned `cuioss-organization` reusable release workflow owns a version-changed guard. The guard refuses to release when the declared version did not move against the parent commit, or when a tag for that version already exists. The first condition is the discrimination the 2026-07-12 trigger lacked. It lives one level up, in a versioned, centrally maintained workflow that every project in the organisation consumes, not in each caller's own YAML.
+*What changed.* The pinned `cuioss-organization` reusable release workflow owns a version-changed guard. The guard refuses to release when the declared version did not move against the parent commit, or when a tag for that version already exists. The first condition is the discrimination the accidental-release trigger lacked. It lives one level up, in a versioned, centrally maintained workflow that every project in the organisation consumes, not in each caller's own YAML.
 
-*Why this reopens the trigger question.* An upstream guard is only as good as the caller's discipline in consuming it. A caller that re-implements the comparison locally gets two answers that can disagree, and the local copy is the one that rots. A caller that treats its `paths:` filter as the decision reproduces the 2026-07-12 defect under a new name. A guard that decides correctly also leaves ADR-0034's other residual risks untouched: nothing rejects a change that both removes a trigger and edits the paths it watches, and nothing enforces a merge hold while a release run is in flight.
+*Why this reopens the trigger question.* An upstream guard is only as good as the caller's discipline in consuming it. A caller that re-implements the comparison locally gets two answers that can disagree, and the local copy is the one that rots. A caller that treats its `paths:` filter as the decision reproduces the accidental-release defect under a new name. A guard that decides correctly also leaves ADR-0034's other residual risks untouched: nothing rejects a change that both removes a trigger and edits the paths it watches, and nothing enforces a merge hold while a release run is in flight.
 
 The choice is therefore narrower than ADR-0034's, and different in kind: given that the release decision can be made correctly and centrally, where does that decision live, and what must the caller refrain from doing?
 
@@ -50,7 +50,7 @@ The caller declares the trigger and delegates the decision. The repository has n
 
 === The `paths:` filter is a prefilter and never the decision
 
-The filter matches every edit to `.github/project.yml`, not just a version bump. A merge arriving at the workflow therefore proves nothing about the version. The filter's only job is to keep unrelated merges from spending a runner. Reading it as the release condition is the 2026-07-12 defect restated, and the workflow says so in-file at the trigger.
+The filter matches every edit to `.github/project.yml`, not just a version bump. A merge arriving at the workflow therefore proves nothing about the version. The filter's only job is to keep unrelated merges from spending a runner. Reading it as the release condition is the accidental-release defect restated, and the workflow says so in-file at the trigger.
 
 === The `branches: [main]` filter bounds who may ask
 
@@ -72,7 +72,7 @@ A change that removes or weakens an event-driven trigger still merges on its own
 
 === Keep `workflow_dispatch` as the only trigger
 
-This is ADR-0034 as it stood. The 2026-07-12 failure mode stays closed by construction, and no upstream is trusted with the release decision.
+This is ADR-0034 as it stood. The accidental-release failure mode stays closed by construction, and no upstream is trusted with the release decision.
 
 *Rejected because* the reason for the ban has been addressed at its root. The trigger fired on merged-ness, and now something asks whether the version moved. Retaining the ban would preserve the remedy after the defect was fixed. Its standing cost is a manual act on every release and a runbook whose pre-dispatch gate asserts a trigger shape that is no longer true. A prohibition kept past its cause becomes folklore.
 
@@ -100,7 +100,7 @@ One less filter to reason about, and the guard is the decision anyway.
 
 * *The publication decision is made where it can be made correctly.* Whether a version moved is a fact about the declaration. The organisation maintains the guard that reads it once, not once per repository, and fixes a defect in it in one place.
 * *The ordinary release path costs no separate act.* Landing the version bump is the release. This re-merges the step ADR-0034 deliberately kept separate, but only because the thing that makes the merge safe is now checked rather than assumed.
-* *Mechanism closes the 2026-07-12 failure mode, not prohibition.* ADR-0034 closed it by forbidding the trigger. This record closes it by answering the question the trigger could not. The earlier defence depended on nobody re-adding an event. This one survives the event being present.
+* *Mechanism closes the accidental-release failure mode, not prohibition.* ADR-0034 closed it by forbidding the trigger. This record closes it by answering the question the trigger could not. The earlier defence depended on nobody re-adding an event. This one survives the event being present.
 * *A fallback exists when the guarded path does not fire.* An operator whose merge cut no release has a documented, unconditional route. The two paths differ in one respect, so the explanation of why the merge did nothing is short.
 
 === Accepted costs

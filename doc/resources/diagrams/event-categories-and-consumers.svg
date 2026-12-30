@@ -9,7 +9,7 @@
      role="img" aria-labelledby="title desc"
      font-family="ui-sans-serif, -apple-system, system-ui, 'Segoe UI', sans-serif">
   <title id="title">Event emission, category classification, and fan-out flow</title>
-  <desc id="desc">A left-to-right flow diagram of the event system. On the left, pipeline stages emit EventType values grouped into six runtime failure categories (input-validation, routing, authentication, authorization, upstream, rate-limiting), boot-only configuration events (CONFIG_INVALID, AUTH_WEAKENED), and informational events with null category (REQUEST_FORWARDED, TOKEN_REFRESHED, SOURCE_TRIPPED). In the center, GatewayException and ErrorResponseWriter resolve the honest HTTP status and category slug, recording the true EventType before any pre-trust uniform-404 rewrite. On the right, each event fans out to four consumers: (1) GatewayEventCounter (lock-free ConcurrentHashMap of AtomicLong) and CuiLogger; (2) Prometheus metrics (sheriff_errors_total{route,category,event} plus cui-http sheriff_security_events_total); (3) SourceGate and ThreatClassifier ledgers; and (4) the wire error contract (urn:api-sheriff:problem:&lt;slug&gt; RFC 9457 JSON, gRPC trailers-only grpc-message, or HTML error page).</desc>
+  <desc id="desc">A left-to-right flow diagram of the event system. On the left, pipeline stages emit EventType values grouped into six runtime failure categories (input-validation, routing, authentication, authorization, upstream, rate-limiting), the boot-only configuration event CONFIG_INVALID, and informational events with null category (REQUEST_FORWARDED, TOKEN_REFRESHED, SOURCE_TRIPPED). In the center, GatewayException and ErrorResponseWriter resolve the honest HTTP status and category slug, recording the true EventType before any pre-trust uniform-404 rewrite. On the right, each event fans out to four consumers: (1) GatewayEventCounter (lock-free ConcurrentHashMap of AtomicLong) and CuiLogger; (2) Prometheus metrics (sheriff_errors_total{route,category,event} plus cui-http sheriff_security_events_total); (3) SourceGate and ThreatClassifier ledgers; and (4) the wire error contract (urn:api-sheriff:problem:&lt;slug&gt; RFC 9457 JSON, gRPC trailers-only grpc-message, or HTML error page).</desc>
 
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5"
@@ -48,7 +48,7 @@
   <text x="198" y="278" class="sub">UPSTREAM_ERROR / TIMEOUT / CIRCUIT · SOURCE_BLOCKED</text>
   <line class="dash" x1="36" y1="288" x2="360" y2="288"/>
   <text x="198" y="306" class="mono">configuration (boot) · informational (null)</text>
-  <text x="198" y="322" class="sub">CONFIG_INVALID / AUTH_WEAKENED · REQUEST_FORWARDED</text>
+  <text x="198" y="322" class="sub">CONFIG_INVALID · REQUEST_FORWARDED</text>
   <text x="198" y="336" class="sub">TOKEN_REFRESHED · CONFIG_LOADED · SOURCE_TRIPPED</text>
 
   <line class="track" x1="376" y1="190" x2="412" y2="190" marker-end="url(#arrow)"/>
