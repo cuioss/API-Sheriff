@@ -125,7 +125,7 @@ collision is reported once.
 defaults to `/bff/jwks`. The boot checks no prefix. Any canonical gateway path works, so an operator
 can still move a reserved path out of a namespace that needs to be proxied.
 
-=== Amendment 2026-12-27: the matrix-parameter refusal no longer rests on the canonical-path guard
+=== Amendment: the matrix-parameter refusal no longer rests on the canonical-path guard
 
 The first version of this record gave one reason for refusing a value with a matrix parameter: the
 canonical-path guard refused every request whose raw path carried a `;`, so a request for the
