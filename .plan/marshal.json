@@ -173,7 +173,8 @@
     "parallelization_scope": 2,
     "effort": {},
     "use_worktree": true,
-    "decision_confidence_threshold": 90
+    "decision_confidence_threshold": 90,
+    "epic_md_warn_bytes": 80000
   },
   "build": {
     "queue": {
@@ -388,7 +389,7 @@
       "no_plan_body_days": 7,
       "build_results_days": 5
     },
-    "provisioned_version": "0.1.2210",
-    "config_seed_fingerprint": "f0ec7e2d"
+    "provisioned_version": "0.1.2367",
+    "config_seed_fingerprint": "a39c97b8"
   }
 }
