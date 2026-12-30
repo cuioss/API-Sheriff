@@ -37,7 +37,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
 
-
 import de.cuioss.sheriff.gateway.config.model.EdgeHardeningConfig;
 import de.cuioss.sheriff.gateway.config.model.GatewayConfig;
 import de.cuioss.sheriff.gateway.config.model.HttpMethod;
@@ -439,15 +438,15 @@ class GatewayEdgeEarlyResponseResetTest {
 
     /**
      * A relay that fails mid-stream, after the response head has been written, on an upload whose body
-     * is still open. The relay leaves the truncated response to its failure path, which ends it through
-     * the one end rule like every other response end: the client receives the end of the head-written
-     * {@code 200} and then the gateway's {@code NO_ERROR} reset, never a reset of its own, and the
-     * connection carries on. The upstream connection is dropped only once the client has received the
+     * is still open. The relay leaves the truncated response to its failure path, which must not end it
+     * as if it were whole: the request body is stopped as the end rule stops it, and the stream is then
+     * reset with {@code CANCEL}, so the client sees a failed response and not a complete one,
+     * and the connection carries on. The upstream connection is dropped only once the client has received the
      * head, so the failure is a mid-stream one and not a relay that failed to start.
      */
     @Test
-    @DisplayName("an upstream body failing mid-stream on an open HTTP/2 upload: the 200 ends, then a NO_ERROR reset")
-    void midStreamRelayFailureIsEndedThroughTheEndRule() throws Exception {
+    @DisplayName("an upstream body failing mid-stream on an open HTTP/2 upload: the stream is reset with CANCEL")
+    void midStreamRelayFailureResetsTheOpenUploadStream() throws Exception {
         HttpClient http2Client = client(HttpVersion.HTTP_2);
         Upload upload = startUpload(http2Client, frontPort, "POST", "/up" + PARTIAL + "-upload", Map.of());
         HttpConnection connection = upload.request().connection();
@@ -460,16 +459,17 @@ class GatewayEdgeEarlyResponseResetTest {
         HttpConnection upstreamConnection = Awaits.connect(partialUpstreamConnection,
                 "the upstream to write the first chunk of its body");
         Awaits.connect(upstreamConnection.close(), "the upstream to drop its connection mid-body");
-        Answer answer = Awaits.connect(truncated, "the truncated response to end");
+        Throwable truncation = truncated.toCompletionStage().toCompletableFuture()
+                .handle((answer, failure) -> failure)
+                .get(Awaits.CONNECT_CEILING_SECONDS, TimeUnit.SECONDS);
         Throwable streamEnd = Awaits.connect(upload.streamEnd(), "the edge to reset the open upload stream");
         Answer after = sendAfter(http2Client, frontPort);
 
         assertAll("a relay failing mid-stream on an open HTTP/2 upload",
-                () -> assertEquals(200, answer.response().statusCode(),
-                        "the head the relay wrote before the failure stands"),
-                () -> assertEquals(partialChunk, answer.body(), "the body relayed before the failure arrives"),
-                () -> assertEquals(0L, assertInstanceOf(StreamResetException.class, streamEnd).getCode(),
-                        "the stream must be reset by the gateway with NO_ERROR"),
+                () -> assertEquals(8L, assertInstanceOf(StreamResetException.class, truncation).getCode(),
+                        "the truncated body must fail at the client, never end as a whole answer"),
+                () -> assertEquals(8L, assertInstanceOf(StreamResetException.class, streamEnd).getCode(),
+                        "the stream must be reset by the gateway with CANCEL"),
                 () -> assertEquals(200, after.response().statusCode(), "a further stream is served"),
                 () -> assertSame(connection, after.connection(), "the further stream reuses the connection"),
                 () -> assertFalse(connectionLost.get(), "the connection must neither close nor receive GOAWAY"),

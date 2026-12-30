@@ -202,7 +202,7 @@ mapping rather than a profile.
 === Carry the prefix into `gateway.yaml`
 
 *This is the step that is easy to miss, and it is what makes the build actually serve.* Route
-selection matches the *raw* inbound path, prefix included -- see
+selection matches the *full* inbound path, prefix included -- see
 <<_route_selection_matches_the_raw_path>>. Every anchor and route `path_prefix` must carry the new
 prefix; the gateway does not reconcile the two for you.
 
@@ -351,7 +351,7 @@ them from the image, and there is no mechanism by which an image reports its own
 
 | Anchor and route `path_prefix` in `gateway.yaml` and `endpoints/*.yaml`
 | the *application* path
-| Route selection matches the raw inbound path; the two are configured independently.
+| Route selection matches the full inbound path, context path included; the two are configured independently.
 
 | `oidc.client_authentication.jwks_path`, when the BFF is configured
 | the *application* path
@@ -421,9 +421,10 @@ Runbook].
 |===
 
 [[_route_selection_matches_the_raw_path]]
-=== Route selection matches the raw path, prefix included
+=== Route selection matches the full path, prefix included
 
-The route table is matched against the raw inbound URI, never a root-path-relative path. So a build
+The route table is matched against the canonical form of the full inbound path, never a
+root-path-relative path. So a build
 carrying `-Dsheriff.context-path=/gw` does *not* make `path_prefix: /api` answer at `/gw/api`: that
 request reaches the gateway and fails deny-by-default route selection with a `problem+json` `404`.
 Anchor and route `path_prefix` values must carry the prefix -- `path_prefix: /gw/api`. Both halves

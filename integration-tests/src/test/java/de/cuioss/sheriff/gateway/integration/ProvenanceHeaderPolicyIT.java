@@ -90,9 +90,11 @@ class ProvenanceHeaderPolicyIT extends BaseIntegrationTest {
     private static final String UPSTREAM_ECHO_PATH = "/anything" + REMAINDER;
 
     /**
-     * The provenance and URL-override class, in the spelling the client sends it — the names a backend
-     * may read as the client's address, as the scheme, host or server it was reached through, or as the
-     * URL to serve in place of the request line. {@link #listedNamesAreTheWithheldReadmittableClass()}
+     * The provenance and URL-override class and the identity and method-override class, in the spelling
+     * the client sends them — the names a backend may read as the client's address, as the scheme, host
+     * or server it was reached through, as the URL to serve in place of the request line, as the
+     * authenticated user, as a verified client certificate, or as the method to run in place of the
+     * request line's. {@link #listedNamesAreTheWithheldReadmittableClass()}
      * holds this list to {@link ConnectionHeaders#REQUEST_READMITTABLE}, so a member added to or removed
      * from the production class fails the build instead of leaving this list stale.
      */
@@ -100,7 +102,19 @@ class ProvenanceHeaderPolicyIT extends BaseIntegrationTest {
             "X-Forwarded-Server", "X-Forwarded-Ssl", "Front-End-Https", "X-Url-Scheme",
             "X-Forwarded-Scheme", "X-Forwarded-Protocol", "X-Forwarded-Uri", "X-Forwarded-Path",
             "X-Original-URL", "X-Rewrite-URL", "X-Original-Host", "X-Host",
-            "X-Original-Forwarded-For", "X-Cluster-Client-IP", "Fastly-Client-IP");
+            "X-Original-Forwarded-For", "X-Cluster-Client-IP", "Fastly-Client-IP",
+            "X-Forwarded-User", "X-Forwarded-Email", "X-Forwarded-Groups", "X-Forwarded-Preferred-Username",
+            "X-Remote-User", "Remote-User", "X-WebAuth-User", "X-Auth-Request-User", "X-Auth-Request-Email",
+            "X-Auth-Request-Groups", "X-Auth-Request-Preferred-Username",
+            "X-Auth-Request-Access-Token", "X-Forwarded-Access-Token", "X-Authenticated-User",
+            "X-Authenticated-Userid", "X-User", "Remote-Groups", "Remote-Name", "Remote-Email",
+            "X-Remote-Group", "X-WebAuth-Groups", "X-WebAuth-Email", "X-WebAuth-Role",
+            "X-Forwarded-Client-Cert", "X-Client-Cert", "SSL-Client-Cert", "X-SSL-Cert", "X-SSL-Client-Cert",
+            "X-SSL-Client-Verify", "X-SSL-Client-DN", "X-SSL-Client-S-DN", "X-SSL-Client-I-DN", "X-Client-DN",
+            "Client-Cert", "Client-Cert-Chain", "X-Forwarded-Tls-Client-Cert",
+            "X-Forwarded-Tls-Client-Cert-Info", "SSL-Client-Verify", "SSL-Client-Subject-DN",
+            "SSL-Client-Issuer-DN", "SSL-Client-S-DN", "SSL-Client-I-DN",
+            "X-HTTP-Method-Override", "X-HTTP-Method", "X-Method-Override", "X-Original-Method");
 
     /** The one member {@code provenance-positive-list} names in its {@code headers_allow}. */
     private static final String READMITTED = "X-Forwarded-Server";

@@ -30,8 +30,11 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import javax.net.ssl.SSLContext;
-
 
 import de.cuioss.sheriff.gateway.config.model.AccessLevel;
 import de.cuioss.sheriff.gateway.config.model.HttpMethod;
@@ -40,12 +43,15 @@ import de.cuioss.sheriff.gateway.http.PathSlashes;
 import de.cuioss.sheriff.token.commons.transport.BoundedBodyHandler;
 import de.cuioss.sheriff.token.commons.transport.BoundedBodyHandler.BoundedBody;
 import de.cuioss.sheriff.token.commons.transport.BoundedBodyHandler.OverLimitPolicy;
+import org.jspecify.annotations.Nullable;
 
 /**
  * The secondary-origin {@link AssetSource} (decision: ADR-0014).
  * <p>
- * Serves assets from an upstream reached through the same fixed-topology, SSRF-guarded
- * egress the proxy action uses — no parallel fetch stack of its own. The target is a
+ * Serves assets from an upstream named by the same fixed topology the proxy action uses. The
+ * fetch does <em>not</em> ride the proxy data plane: this class builds its own
+ * {@code java.net.http.HttpClient} ({@link HttpUpstreamFetcher}), outside the proxy's pool, circuit
+ * breaker and {@code egress_tls} block, with its own SSRF controls. The target is a
  * {@link ResolvedUpstream} decomposed at boot from a topology alias, so the host is
  * never attacker-controlled; the untrusted request remainder is confined by the shared
  * {@link PathConfinement} (over a synthetic base, rejecting traversal/encoding) BEFORE
@@ -53,7 +59,15 @@ import de.cuioss.sheriff.token.commons.transport.BoundedBodyHandler.OverLimitPol
  * blocking fetch is delegated to an {@link UpstreamFetcher} seam whose
  * {@linkplain #httpFetcher(Duration, Duration, long) default} embodies the SSRF
  * controls: a scheme allowlist ({@code http}/{@code https}), {@code followRedirects}
- * set to {@code NEVER}, a connect/read timeout, and a bounded response body.
+ * set to {@code NEVER}, a connect timeout, a deadline for the whole exchange, and a bounded
+ * response body.
+ * <p>
+ * <strong>What the origin may answer.</strong> A {@code 3xx}, a {@code 401} and a {@code 407} of
+ * the origin are answered {@code 502}: the gateway follows no redirect and holds no credential for
+ * the origin, so each is a fault of the origin leg, and relaying it would let the origin send the
+ * user of the gateway's host to an address of its choosing, or make the browser ask for credentials
+ * in the gateway's name. Every other status is relayed in the governed envelope, which also strips
+ * {@code Location}, {@code Refresh} and {@code WWW-Authenticate} from whatever is relayed.
  * <p>
  * Every response is passed through {@link AssetResponseEnvelope}, so the gateway — not
  * the (possibly hostile) upstream — decides the response metadata: the content type is
@@ -75,11 +89,17 @@ public final class UpstreamAssetSource implements AssetSource {
 
     /** The default upstream connect timeout. */
     public static final Duration DEFAULT_CONNECT_TIMEOUT = Duration.ofSeconds(5);
-    /** The default upstream read timeout. */
+    /**
+     * The default upstream read timeout: the deadline of the whole exchange, from the request to the
+     * last byte of the response body.
+     */
     public static final Duration DEFAULT_READ_TIMEOUT = Duration.ofSeconds(10);
 
+    private static final int UNAUTHORIZED = 401;
     private static final int NOT_FOUND = 404;
     private static final int METHOD_NOT_ALLOWED = 405;
+    private static final int PROXY_AUTHENTICATION_REQUIRED = 407;
+    private static final int LOWEST_REDIRECT_STATUS = 300;
     private static final int PAYLOAD_TOO_LARGE = 413;
     private static final int BAD_GATEWAY = 502;
     private static final int GATEWAY_TIMEOUT = 504;
@@ -102,20 +122,22 @@ public final class UpstreamAssetSource implements AssetSource {
 
     /**
      * Creates a source for a fixed-topology upstream and route access level, using the
-     * default {@link PathConfinement}, the {@linkplain #httpFetcher(Duration, Duration,
-     * long) SSRF-guarded HTTP fetcher}, and the default timeouts and size cap.
+     * {@linkplain #httpFetcher(Duration, Duration, long) SSRF-guarded HTTP fetcher} and the
+     * default timeouts and size cap.
      *
      * @param upstream             the boot-resolved upstream target (mandatory)
      * @param access               the serving route's effective access level (mandatory)
+     * @param confinement          the path confinement (mandatory); the gateway hands every source
+     *                             the one instance that counts on its shared security event counter
      * @param operatorContentTypes the boot-resolved add-only content-type additions
      *                             (mandatory; empty when unconfigured)
      * @param keepIdentityHeaders  whether the serving route keeps the origin's
      *                             {@link de.cuioss.sheriff.gateway.http.UpstreamIdentityHeaders}
      *                             ({@code keep_identity_headers: true}); {@code false} strips them
      */
-    public UpstreamAssetSource(ResolvedUpstream upstream, AccessLevel access,
+    public UpstreamAssetSource(ResolvedUpstream upstream, AccessLevel access, PathConfinement confinement,
             Map<String, String> operatorContentTypes, boolean keepIdentityHeaders) {
-        this(upstream, access, new PathConfinement(),
+        this(upstream, access, confinement,
                 httpFetcher(DEFAULT_CONNECT_TIMEOUT, DEFAULT_READ_TIMEOUT, AssetSource.DEFAULT_MAX_BYTES),
                 AssetSource.DEFAULT_MAX_BYTES, operatorContentTypes, keepIdentityHeaders);
     }
@@ -139,7 +161,7 @@ public final class UpstreamAssetSource implements AssetSource {
      * otherwise serve.
      * <p>
      * The production path keeps the caps aligned anyway: the {@linkplain
-     * #UpstreamAssetSource(ResolvedUpstream, AccessLevel, Map, boolean) short constructor} passes
+     * #UpstreamAssetSource(ResolvedUpstream, AccessLevel, PathConfinement, Map, boolean) short constructor} passes
      * {@link AssetSource#DEFAULT_MAX_BYTES} to both, so both derive from the one shared seam.
      *
      * @param upstream             the boot-resolved upstream target (mandatory)
@@ -174,7 +196,8 @@ public final class UpstreamAssetSource implements AssetSource {
      * The fetch seam this source will use — the one supplied to the
      * {@linkplain #UpstreamAssetSource(ResolvedUpstream, AccessLevel, PathConfinement, UpstreamFetcher,
      * long, Map, boolean) explicit-seam constructor}, or the one the
-     * {@linkplain #UpstreamAssetSource(ResolvedUpstream, AccessLevel, Map, boolean) short constructor} built.
+     * {@linkplain #UpstreamAssetSource(ResolvedUpstream, AccessLevel, PathConfinement, Map, boolean) short
+     * constructor} built.
      * <p>
      * It exists so the short constructor's wiring is verifiable: paired with
      * {@link HttpUpstreamFetcher}'s budget accessors it makes the timeouts that constructor actually
@@ -197,14 +220,15 @@ public final class UpstreamAssetSource implements AssetSource {
      * @param remainder the untrusted request path remainder after the route prefix
      * @return the governed {@link Served} response — {@code 405} for a non-read verb,
      *         {@code 404} for a confinement rejection, {@code 502} for a disallowed
-     *         scheme or fetch error, {@code 504} on a timeout, {@code 413} for an
+     *         scheme, a fetch error, or an origin answering {@code 3xx}, {@code 401} or
+     *         {@code 407}, {@code 504} on a timeout, {@code 413} for an
      *         oversized <em>or truncated</em> body, otherwise the governed upstream status
      */
     @Override
     public Served serve(HttpMethod method, String remainder) {
         Objects.requireNonNull(method, "method");
         if (!AssetResponseEnvelope.isAllowedMethod(method)) {
-            return new Served(METHOD_NOT_ALLOWED, Map.of(), EMPTY_BODY);
+            return new Served(METHOD_NOT_ALLOWED, AssetResponseEnvelope.methodNotAllowedHeaders(), EMPTY_BODY);
         }
         if (!isAllowedScheme(upstream.scheme())) {
             return new Served(BAD_GATEWAY, Map.of(), EMPTY_BODY);
@@ -225,6 +249,11 @@ public final class UpstreamAssetSource implements AssetSource {
         } catch (UpstreamTimeoutException _) {
             return new Served(GATEWAY_TIMEOUT, Map.of(), EMPTY_BODY);
         } catch (IOException _) {
+            return new Served(BAD_GATEWAY, Map.of(), EMPTY_BODY);
+        }
+        // An origin-leg fault is answered 502 whatever the size of its body: the body is never served,
+        // so its length decides nothing, and a 413 would hide the redirect or challenge behind it.
+        if (isOriginLegFault(fetched.status())) {
             return new Served(BAD_GATEWAY, Map.of(), EMPTY_BODY);
         }
         // Two independent refusals, both landing on 413 — consistent with the directory source's
@@ -263,13 +292,27 @@ public final class UpstreamAssetSource implements AssetSource {
         return lastSlash < 0 ? urlRemainder : urlRemainder.substring(lastSlash + 1);
     }
 
+    /**
+     * Whether an origin status is a fault of the gateway's own leg to the origin rather than an
+     * answer for the client: a redirect the fetch does not follow ({@code 3xx}), or a demand for
+     * credentials the gateway does not hold ({@code 401}, {@code 407}).
+     *
+     * @param status the status the origin answered
+     * @return {@code true} when the status is answered {@code 502}
+     */
+    private static boolean isOriginLegFault(int status) {
+        return status >= LOWEST_REDIRECT_STATUS && status < LOWEST_ERROR_STATUS
+                || status == UNAUTHORIZED
+                || status == PROXY_AUTHENTICATION_REQUIRED;
+    }
+
     private static boolean isAllowedScheme(String scheme) {
         return "http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme);
     }
 
     /**
      * The SSRF-guarded default fetch seam: a blocking JDK HTTP client that never follows
-     * redirects, honours a connect and read timeout, and reads a <strong>streamed</strong>,
+     * redirects, honours a connect timeout and a deadline for the whole exchange, and reads a <strong>streamed</strong>,
      * mid-flight-abort-capped body — consistent with the proxy data plane's
      * {@code DispatchStage.ByteCappedBodyStream} (ADR-0006): the fetch never buffers the whole
      * upstream body before enforcing {@code maxBytes}. The body is read through the library's
@@ -291,7 +334,8 @@ public final class UpstreamAssetSource implements AssetSource {
      * upstream change could move.
      *
      * @param connectTimeout the connect timeout
-     * @param readTimeout    the per-request read timeout
+     * @param readTimeout    the deadline of the whole exchange — the response head <em>and</em> its
+     *                       body must have arrived within it
      * @param maxBytes       the response body cap in bytes
      * @return the SSRF-guarded fetch seam
      * @throws IllegalArgumentException when {@code maxBytes} is negative or above
@@ -344,21 +388,37 @@ public final class UpstreamAssetSource implements AssetSource {
         }
 
         /**
-         * @return the per-request read budget this seam was built with
+         * @return the whole-exchange read budget this seam was built with
          */
         Duration readTimeout() {
             return readTimeout;
         }
 
+        /**
+         * Fetches the target within the read budget.
+         * <p>
+         * <strong>The budget bounds the whole exchange, the body included.</strong> The request timeout
+         * of the JDK client ({@link HttpRequest.Builder#timeout}) bounds the wait for the response
+         * head; whether it also bounds a body that stalls after the head depends on the Java version.
+         * An origin that sends its head and then stops would otherwise hold this thread and the
+         * request's admission permit for as long as it likes. So the exchange runs asynchronously and
+         * this method waits for it no longer than the budget; at the deadline the exchange is
+         * cancelled, which closes its connection, and the fetch fails as a timeout.
+         */
         @Override
         public Fetched fetch(URI target) throws IOException {
             HttpRequest request = HttpRequest.newBuilder(target).timeout(readTimeout).GET().build();
+            CompletableFuture<HttpResponse<BoundedBody>> exchange = client.sendAsync(request, bodyHandler);
             HttpResponse<BoundedBody> response;
             try {
-                response = client.send(request, bodyHandler);
-            } catch (HttpTimeoutException timeout) {
+                response = exchange.get(readTimeout.toNanos(), TimeUnit.NANOSECONDS);
+            } catch (TimeoutException timeout) {
+                exchange.cancel(true);
                 throw new UpstreamTimeoutException(timeout);
+            } catch (ExecutionException failed) {
+                throw fetchFailure(failed.getCause());
             } catch (InterruptedException interrupted) {
+                exchange.cancel(true);
                 Thread.currentThread().interrupt();
                 throw new IOException("upstream fetch interrupted", interrupted);
             }
@@ -368,10 +428,27 @@ public final class UpstreamAssetSource implements AssetSource {
             Map<String, String> headers = new LinkedHashMap<>();
             response.headers().map().forEach((name, values) -> {
                 if (!values.isEmpty()) {
-                    headers.put(name, values.getFirst());
+                    // Every line of a repeated field, as the one line RFC 9110 section 5.3 defines as
+                    // equivalent: a second Vary or Cache-Control line of the origin is not dropped.
+                    headers.put(name, String.join(", ", values));
                 }
             });
             return new UpstreamFetcher.Fetched(response.statusCode(), headers, body.bytes(), body.truncated());
+        }
+
+        /**
+         * Maps the failure of an asynchronous exchange to the failure {@link #fetch} reports: a
+         * timeout of the JDK client as an {@link UpstreamTimeoutException}, an {@link IOException} as
+         * itself, anything else wrapped in one.
+         */
+        private static IOException fetchFailure(@Nullable Throwable cause) {
+            if (cause instanceof HttpTimeoutException timeout) {
+                return new UpstreamTimeoutException(timeout);
+            }
+            if (cause instanceof IOException transport) {
+                return transport;
+            }
+            return new IOException("upstream fetch failed", cause);
         }
 
         /**
@@ -418,7 +495,7 @@ public final class UpstreamAssetSource implements AssetSource {
          * A raw upstream response, before gateway governance.
          *
          * @param status    the upstream HTTP status
-         * @param headers   the upstream response headers (first value per name)
+         * @param headers   the upstream response headers (the lines of a repeated name joined by {@code ", "})
          * @param body      the upstream response body, possibly truncated at the seam's own cap
          * @param truncated {@code true} when the fetch stopped at its own body cap, so {@code body}
          *                  is a PREFIX of the upstream response rather than the whole of it. This is

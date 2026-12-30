@@ -31,7 +31,6 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
-
 import de.cuioss.sheriff.gateway.config.model.AuthConfig;
 import de.cuioss.sheriff.gateway.config.model.EdgeHardeningConfig;
 import de.cuioss.sheriff.gateway.config.model.EnumerationDetectionConfig;
@@ -79,8 +78,8 @@ import org.junit.jupiter.api.extension.RegisterExtension;
  * <p>
  * <strong>The sources.</strong> The test client is a trusted proxy, so every request names its source
  * in {@code X-Forwarded-For}: each request of a burst comes from a source of its own, which keeps the
- * per-source share out of the burst, and a request without the header is keyed on the proxy itself,
- * which never trips.
+ * per-source share out of the burst, and a request without the header is keyed on the shared unknown
+ * source, which is counted but never held or refused.
  * <p>
  * <strong>The sizes.</strong> {@code admission_cap} is {@value #ADMISSION_CAP}, so the held-answer
  * sub-budget is one permit and the whole general pool fits through the stub upstream's and the test
@@ -115,7 +114,7 @@ class GatewayEdgeHeldAnswerBudgetTest {
             "203.0.113.4");
     private static final String SCANNER = "203.0.113.70";
     private static final String NEIGHBOUR = "203.0.113.71";
-    private static final String HONEST = "198.51.100.9";
+    private static final String UNTRIPPED = "198.51.100.9";
     private static final Duration ADMITTED_WAIT = Duration.ofSeconds(1);
 
     private Vertx vertx;
@@ -193,8 +192,8 @@ class GatewayEdgeHeldAnswerBudgetTest {
                         () -> "a refused answer does not wait for the hold: " + refused),
                 () -> assertTrue(!refusedUnrouted.isEmpty() && !refusedRouted.isEmpty(),
                         () -> "both kinds were refused: " + refused),
-                () -> assertEquals(refusedUnrouted.getFirst(), refusedRouted.getFirst(),
-                        "an unrouted and a routed refusal are answered byte for byte alike"),
+                () -> assertEquals(1L, refused.stream().map(Timed::response).distinct().count(),
+                        () -> "every refusal, unrouted or routed, is answered byte for byte alike: " + refused),
                 () -> assertEquals(List.of(200, 200, 200, 200), whileHeld,
                         "while the answer is held every general permit is free: the authenticated requests are all served"));
     }
@@ -220,7 +219,7 @@ class GatewayEdgeHeldAnswerBudgetTest {
     }
 
     @Test
-    @DisplayName("a tripped source past its share is answered 429 before admission; another tripped source and an honest one are not")
+    @DisplayName("a tripped source past its share is answered 429; another tripped source and one that had not tripped are not")
     void sourcePastItsShareIsRefusedWhileOthersKeepTheirs() throws Exception {
         start(SHARED_ADMISSION_CAP);
         trip(List.of(SCANNER, NEIGHBOUR));
@@ -233,7 +232,7 @@ class GatewayEdgeHeldAnswerBudgetTest {
         Awaitility.await().atMost(Duration.ofMillis(HOLD_MILLIS / 2)).pollInterval(Duration.ofMillis(50))
                 .until(() -> refusedAtTheGate(refusal));
         Response neighbour = send(SECURE, forwardedFor(NEIGHBOUR));
-        Response honest = send(UNROUTED, forwardedFor(HONEST));
+        Response untripped = send(UNROUTED, forwardedFor(UNTRIPPED));
         for (CompletableFuture<Response> hold : sharedHolds) {
             // Which of the scanner's requests took the two units depends on their order; only that the
             // share was used up, and what came of it, is asserted.
@@ -248,7 +247,7 @@ class GatewayEdgeHeldAnswerBudgetTest {
                         "Retry-After is the whole seconds of delay_millis"),
                 () -> assertTrue(refused.body().contains("urn:api-sheriff:problem:rate-limiting"), refused.body()),
                 () -> assertEquals(404, neighbour.status(), "another tripped source keeps its own share"),
-                () -> assertEquals(404, honest.status(), "an untripped source is answered as before"));
+                () -> assertEquals(404, untripped.status(), "a source that had not tripped is answered as before"));
     }
 
     /**

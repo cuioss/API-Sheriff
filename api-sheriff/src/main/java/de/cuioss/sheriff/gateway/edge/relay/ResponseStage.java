@@ -16,6 +16,8 @@
 package de.cuioss.sheriff.gateway.edge.relay;
 
 import java.io.Serial;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
@@ -29,6 +31,7 @@ import de.cuioss.sheriff.gateway.edge.upstream.DispatchStage;
 import de.cuioss.sheriff.gateway.http.ConnectionHeaders;
 import de.cuioss.sheriff.gateway.http.GatewayCookies;
 import de.cuioss.sheriff.gateway.http.UpstreamIdentityHeaders;
+import de.cuioss.sheriff.gateway.pipeline.SecurityHeadersStage;
 import de.cuioss.sheriff.gateway.routing.LocationRewriter;
 import io.vertx.core.Context;
 import io.vertx.core.Future;
@@ -102,6 +105,8 @@ public final class ResponseStage {
     /** Conditional-response validators stripped unless the route enables {@code not_modified}. */
     private static final Set<String> CONDITIONAL_RESPONSE_HEADERS = Set.of("etag", "last-modified");
 
+    /** The {@code Vary} response header, merged rather than overwritten by the gateway headers. */
+    private static final String VARY_HEADER = "Vary";
     private static final String LOCATION_HEADER = "Location";
 
     /** The trailer carrying the status a gRPC call ends with. */
@@ -210,6 +215,7 @@ public final class ResponseStage {
      *                           ({@code keep_identity_headers: true}); with {@code false} they are
      *                           stripped
      * @param setHeaders         the set-mode gateway headers, overwriting an upstream value of the same name
+     *                           ({@code Vary} is merged)
      * @param defaultHeaders     the default-mode gateway headers, added only for a name the upstream
      *                           response did not carry
      * @param end                ends the client response once the upstream body has been streamed
@@ -288,15 +294,46 @@ public final class ResponseStage {
      * Applies the gateway headers to a relayed response: every set-header overwrites, every
      * default-header is added only when the upstream response carried no value for that name. The
      * upstream check is case-insensitive, as header names are.
+     * <p>
+     * <strong>{@code Vary} is merged, never overwritten.</strong> The gateway's {@code Vary} names the
+     * request fields the gateway itself selected on — a route's {@code match.headers}, the CORS
+     * {@code Origin} — and the upstream's names the fields its own answer depends on
+     * ({@code Accept-Encoding}, {@code Cookie}, …). A shared cache needs both: an overwrite would let
+     * it serve one upstream variant to a request that should have got another. The upstream's value —
+     * every line of it — keeps its place and the gateway's names are appended
+     * ({@link SecurityHeadersStage#mergedVary}); an upstream {@code Vary: *} stands as it is.
      */
     private static void applyGatewayHeaders(HttpClientResponse upstream, HttpServerResponse client,
             Map<String, String> setHeaders, Map<String, String> defaultHeaders) {
-        setHeaders.forEach((name, value) -> client.headers().set(name, value));
+        setHeaders.forEach((name, value) -> {
+            if (VARY_HEADER.equalsIgnoreCase(name)) {
+                client.headers().set(name, mergedVary(client.headers().getAll(name), value));
+            } else {
+                client.headers().set(name, value);
+            }
+        });
         defaultHeaders.forEach((name, value) -> {
             if (!upstream.headers().contains(name)) {
                 client.headers().set(name, value);
             }
         });
+    }
+
+    /**
+     * The {@code Vary} a relayed response carries: the upstream's field names followed by the gateway's.
+     *
+     * @param upstreamLines every {@code Vary} line the relay copied from the upstream, possibly none
+     * @param gatewayValue  the gateway's own {@code Vary} value, a comma-separated list of field names
+     * @return the merged value; {@code *} when the upstream sent that
+     */
+    static String mergedVary(List<String> upstreamLines, String gatewayValue) {
+        @Nullable String upstreamValue = upstreamLines.isEmpty() ? null : String.join(", ", upstreamLines);
+        if (upstreamLines.stream().anyMatch(line -> "*".equals(line.trim()))) {
+            upstreamValue = "*";
+        }
+        List<String> gatewayNames = Arrays.stream(gatewayValue.split(",")).map(String::trim)
+                .filter(field -> !field.isEmpty()).toList();
+        return SecurityHeadersStage.mergedVary(upstreamValue, gatewayNames);
     }
 
     /**
@@ -353,6 +390,7 @@ public final class ResponseStage {
      * @param keepIdentityHeaders whether the route keeps the upstream's {@link UpstreamIdentityHeaders}
      *                           — leading header or trailer; with {@code false} they are stripped
      * @param setHeaders         the set-mode gateway headers, overwriting an upstream value of the same name
+     *                           ({@code Vary} is merged)
      * @param defaultHeaders     the default-mode gateway headers, added only for a name the upstream
      *                           response did not carry in its leading headers
      * @param end                ends the client response once the trailers have been copied onto it

@@ -110,17 +110,26 @@ image::../resources/diagrams/asset-and-redirect-actions.svg[Asset terminal actio
 * *Shared response envelope.* Both sources serve `GET` and `HEAD` only (after canonicalizing and
   confining the sub-path under the configured root) through one gateway-owned envelope:
   `Content-Type` from the extension map, `X-Content-Type-Options: nosniff`, `Cache-Control:
-  no-store` on authenticated routes, and stripping of any source `Set-Cookie`, hop-by-hop/framing
+  no-store` on authenticated routes with every other storage directive of the source removed there,
+  and stripping of any source `Set-Cookie`, `Location`, `Refresh`, `WWW-Authenticate`,
+  `Strict-Transport-Security`, `Access-Control-*` and the origin-wide fields `Service-Worker-Allowed`,
+  `Clear-Site-Data`, `NEL`, `Report-To`, `Reporting-Endpoints`, `Alt-Svc`, `X-Accel-Redirect` and
+  `X-Sendfile`, hop-by-hop/framing
   headers, HTTP/2 pseudo-headers, and upstream identity headers (unless `keep_identity_headers:
-  true`).
+  true`). The gateway's own security and CORS headers replace a source header of the same name,
+  `Vary` is merged, a `405` carries an `Allow` field naming those of GET and HEAD the route admits, and an answer of status `400` or above
+  carries `Cache-Control: no-store`.
 
 * *Add-only operator extension map.* `asset_defaults.content_types` maps unknown extensions
   (otherwise `application/octet-stream`), while refusing any entry that restates a built-in
   extension at boot so types such as `svg` cannot be remapped onto `text/html`.
 
 * *Upstream and directory sources.* `source: upstream` resolves its target through the topology model
-  with a scheme allowlist, `followRedirects(NEVER)`, a 5 s connect / 10 s read timeout, and a
-  bounded response byte cap (link:../security-threat-model.adoc#gw-05[GW-05]). `source: directory`
+  with a scheme allowlist, `followRedirects(NEVER)`, a 5 s connect timeout, a 10 s deadline for the
+  whole exchange (body included), and a
+  bounded response byte cap (link:../security-threat-model.adoc#gw-05[GW-05]); an origin `3xx`,
+  `401` or `407` is answered `502`. `source: directory` serves no path with a segment that begins
+  with `.` (except `.well-known`) and
   supports optional `index` and `fallback` files that re-enter the same path-confinement check.
 
 [[_redirect_terminal_action]]

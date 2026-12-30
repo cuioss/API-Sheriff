@@ -115,6 +115,26 @@ class WebSocketRelayContractTest {
      */
     private static final int STREAM_FRAME_WIRE_BYTES = STREAM_FRAME_BYTES + 4;
 
+    /** The payload of one frame of a data flood. */
+    private static final int FLOOD_FRAME_BYTES = 60_000;
+
+    /** How many frames the upstream reads between two holds, round after round. */
+    private static final int[] HOLD_STEPS = {1, 2, 3, 4, 1, 2, 3, 4};
+
+    /** A socket buffer that holds less than one frame of the flood. */
+    private static final int SMALL_SOCKET_BUFFER = 16 * 1024;
+
+    /** The idle timeout of a relay that is to end while it is held back. */
+    private static final int HELD_IDLE_SECONDS = 2;
+
+    /** Far below Vert.x's closing timeout of ten seconds, which ends a close nobody completes. */
+    private static final long CLOSE_COMPLETION_CEILING_MILLIS = 5_000;
+    /**
+     * How long the relay may take to end the connection of a client that never reads: the idle
+     * timeout, the relay's closing deadline and a margin, well below the idle timeout of a listener.
+     */
+    private static final long NEVER_READING_CEILING_MILLIS = 25_000;
+
     private static final String SUBPROTOCOL = "graphql-transport-ws";
 
     private Vertx vertx;
@@ -193,6 +213,126 @@ class WebSocketRelayContractTest {
             assertAll("pings of a client that reads",
                     () -> assertEquals(pings, pingsAtUpstream.get(), "every ping reached the upstream"),
                     () -> assertTrue(pongs.get() >= pings, "every ping was answered"));
+        }
+
+        @Test
+        @DisplayName("a flooding client stays held back while its upstream reads a little and stops, again and again")
+        void floodStaysHeldBackAcrossRepeatedHolds() throws Exception {
+            // Arrange — an upstream that reads only as many frames as the test lets it
+            AtomicReference<ServerWebSocket> upstreamLeg = new AtomicReference<>();
+            AtomicInteger received = new AtomicInteger();
+            AtomicInteger readUntil = new AtomicInteger();
+            HttpServerOptions smallReceiveBuffer = new HttpServerOptions().setReceiveBufferSize(SMALL_SOCKET_BUFFER);
+            int upstreamPort = listen(vertx.createHttpServer(smallReceiveBuffer).webSocketHandler(ws -> {
+                ws.pause();
+                ws.frameHandler(_ -> {
+                    if (received.incrementAndGet() >= readUntil.get()) {
+                        ws.pause();
+                    }
+                });
+                upstreamLeg.set(ws);
+            }));
+            // Small buffers on the upstream leg: one frame the upstream reads makes room for about one
+            // frame, so the relay resumes and is held again at once, with the client's frames queued.
+            Awaits.teardown(dialer.close(), "the default dialer to close");
+            dialer = vertx.createWebSocketClient(new WebSocketClientOptions().setSendBufferSize(SMALL_SOCKET_BUFFER));
+            int relayPort = relayOver(upstreamPort);
+            ByteBuffer frames = maskedBinaryFrames(FLOOD_FRAME_BYTES, 16);
+            List<String> rounds = new ArrayList<>();
+            Flood flood;
+
+            // Act — every step frees a little room, so the relay resumes and is held again with frames queued
+            try (RawClient client = RawClient.upgrade(relayPort, List.of())) {
+                flood = client.flood(frames);
+                rounds.add("first hold: " + flood);
+                for (int step : HOLD_STEPS) {
+                    if (!flood.heldBack()) {
+                        break;
+                    }
+                    int target = received.get() + step;
+                    readUntil.set(target);
+                    upstreamLeg.get().resume();
+                    Awaits.until(() -> received.get() >= target, "the upstream to read " + step + " more frames", 30);
+                    flood = client.flood(frames);
+                    rounds.add("after " + step + " frames read: " + flood);
+                }
+            }
+            // The client is gone while the relay still holds queued frames for the upstream, which it
+            // hands over only as fast as the small socket buffers allow. The upstream ends the relay
+            // from its side, so nothing of it is left for the teardown to wait for.
+            readUntil.set(Integer.MAX_VALUE);
+            upstreamLeg.get().resume();
+            upstreamLeg.get().close();
+            Awaits.until(() -> upstreamLeg.get().isClosed(), "the upstream leg to close", 30);
+            Flood last = flood;
+
+            // Assert
+            assertTrue(last.heldBack(), "the relay read the flood on without bound once it had resumed with "
+                    + "frames still queued: " + rounds);
+        }
+
+        @Test
+        @DisplayName("a relay closed while it is held back completes the close with a client that answers it")
+        void closeWhileHeldBackCompletesWithAClientThatAnswers() throws Exception {
+            // Arrange — the upstream reads nothing, and the relay gives an idle relay up after two seconds
+            AtomicReference<ServerWebSocket> upstreamLeg = new AtomicReference<>();
+            int upstreamPort = listen(vertx.createHttpServer().webSocketHandler(ws -> {
+                ws.pause();
+                upstreamLeg.set(ws);
+            }));
+            int relayPort = relayOver(upstreamPort, WebSocketRelayStage.UPSTREAM_HANDSHAKE_TIMEOUT_MILLIS,
+                    HELD_IDLE_SECONDS);
+            WebSocket socket = Awaits.connect(wsClient.connect(relayOptions(relayPort)), "the upgrade");
+            AtomicLong closeFrameNanos = new AtomicLong();
+            AtomicLong closedNanos = new AtomicLong();
+            socket.frameHandler(frame -> {
+                if (frame.isClose()) {
+                    closeFrameNanos.compareAndSet(0, System.nanoTime());
+                }
+            });
+            socket.closeHandler(_ -> closedNanos.set(System.nanoTime()));
+            FramePump pump = new FramePump(socket);
+
+            // Act — held back, the relay sees no frame, so its idle timer ends it
+            pump.start();
+            boolean heldBack = pump.awaitHeldBack();
+            Awaits.until(() -> closedNanos.get() != 0, "the client's leg to close", 30);
+            long closeTookMillis = TimeUnit.NANOSECONDS.toMillis(closedNanos.get() - closeFrameNanos.get());
+            // The upstream reads from here on, so its own leg can close with the test.
+            upstreamLeg.get().resume();
+
+            // Assert
+            assertAll("a relay that ends while it is held back",
+                    () -> assertTrue(heldBack, "the client was held back"),
+                    () -> assertNotEquals(0L, closeFrameNanos.get(), "the client received the relay's close frame"),
+                    () -> assertTrue(closeTookMillis < CLOSE_COMPLETION_CEILING_MILLIS, "the close took "
+                            + closeTookMillis + " ms from the relay's close frame: a relay that leaves the leg "
+                            + "paused never reads the client's answer and waits out the closing timeout"));
+        }
+
+        @Test
+        @DisplayName("a relay closed while it is held back ends the connection of a client that never reads")
+        void closeWhileHeldBackEndsAClientThatNeverReads() throws Exception {
+            // Arrange — the relay gives an idle relay up after two seconds
+            int relayPort = relayOver(echoUpstream(_ -> {
+            }), WebSocketRelayStage.UPSTREAM_HANDSHAKE_TIMEOUT_MILLIS, HELD_IDLE_SECONDS);
+
+            // Act — the client floods pings and reads nothing, neither a pong nor the relay's close
+            // frame, and goes on sending for as long as the relay takes a byte
+            try (RawClient client = RawClient.upgrade(relayPort, List.of())) {
+                // One buffer for both phases: the flood can stop inside a frame, and the probe goes on from
+                // that byte, so the relay is never sent a malformed frame it would close the connection for.
+                ByteBuffer pings = RawClient.repeated(maskedPing());
+                Flood flood = client.flood(pings);
+                long closedAfterMillis = client.millisUntilClosedWhileSending(pings, NEVER_READING_CEILING_MILLIS);
+
+                // Assert
+                assertAll("a relay that ended against a client that reads nothing",
+                        () -> assertTrue(flood.heldBack(), "the client was held back"),
+                        () -> assertTrue(closedAfterMillis >= 0, "the relay never closed the client's connection within "
+                                + NEVER_READING_CEILING_MILLIS + " ms: its close frame waits for a peer that takes "
+                                + "nothing, and nothing else ends the connection"));
+            }
         }
 
         @Test
@@ -551,13 +691,17 @@ class WebSocketRelayContractTest {
     }
 
     private int relayOver(int upstreamPort, long handshakeTimeoutMillis) throws Exception {
+        return relayOver(upstreamPort, handshakeTimeoutMillis, 300);
+    }
+
+    private int relayOver(int upstreamPort, long handshakeTimeoutMillis, int idleSeconds) throws Exception {
         Route route = Route.builder()
                 .id("relay-contract")
                 .protocol(Protocol.WEBSOCKET)
                 .match(MatchConfig.builder().pathPrefix("/relay").build())
                 .effectiveAuth(AuthConfig.builder().require(Require.NONE).build())
                 .upstream(new ResolvedUpstream("http", LoopbackHost.ADDRESS, upstreamPort, ""))
-                .effectiveWebSocketIdleTimeoutSeconds(300)
+                .effectiveWebSocketIdleTimeoutSeconds(idleSeconds)
                 .build();
         WebSocketRelayStage stage = new WebSocketRelayStage(dialer,
                 new UpstreamFailureMapper(new GatewayEventCounter()), new GatewayEventCounter(), RelayObserver.NO_OP,
@@ -599,6 +743,20 @@ class WebSocketRelayContractTest {
         frame[1] = (byte) (0x80 | payload.length);
         System.arraycopy(payload, 0, frame, 6, payload.length);
         return frame;
+    }
+
+    /**
+     * A client binary frame of {@code payloadBytes} zero bytes (126 to 65,535) under the all-zero mask,
+     * repeated to fill a buffer a flood writes from.
+     */
+    private static ByteBuffer maskedBinaryFrames(int payloadBytes, int frames) {
+        int frameBytes = 8 + payloadBytes;
+        ByteBuffer batch = ByteBuffer.allocate(frameBytes * frames);
+        for (int index = 0; index < frames; index++) {
+            batch.put(index * frameBytes, (byte) 0x82).put(index * frameBytes + 1, (byte) (0x80 | 126))
+                    .putShort(index * frameBytes + 2, (short) payloadBytes);
+        }
+        return batch;
     }
 
     /** Answers a raw upstream's WebSocket handshake, then writes {@code afterHandshake} and keeps the socket open. */
@@ -730,12 +888,25 @@ class WebSocketRelayContractTest {
          * {@link #STALL_MILLIS} or {@link #FLOOD_CEILING_BYTES} have been sent.
          */
         Flood floodWithoutReading(byte[] frame) throws IOException {
+            return flood(repeated(frame));
+        }
+
+        /** A buffer of sixty-four copies of {@code frame}, positioned at its start. */
+        static ByteBuffer repeated(byte[] frame) {
             byte[] batch = new byte[frame.length * 64];
             for (int offset = 0; offset < batch.length; offset += frame.length) {
                 System.arraycopy(frame, 0, batch, offset, frame.length);
             }
+            return ByteBuffer.wrap(batch);
+        }
+
+        /**
+         * Writes {@code buffer} over and over from its position without ever reading, until the peer
+         * takes no byte for {@link #STALL_MILLIS} or {@link #FLOOD_CEILING_BYTES} have been sent. The
+         * buffer keeps its position, so a further call goes on inside the frame the last one stopped in.
+         */
+        Flood flood(ByteBuffer buffer) throws IOException {
             channel.configureBlocking(false);
-            ByteBuffer buffer = ByteBuffer.wrap(batch);
             long sent = 0;
             long lastProgressNanos = System.nanoTime();
             // The selector waits for the socket to take bytes again; closing it frees the channel for
@@ -759,6 +930,35 @@ class WebSocketRelayContractTest {
                 }
             }
             return new Flood(false, sent);
+        }
+
+        /**
+         * Goes on writing {@code buffer} from its position without ever reading, for as long as the peer
+         * takes bytes, until the peer has closed the connection. The buffer keeps its position from an
+         * earlier {@link #flood}, so the stream of frames is never broken.
+         *
+         * @return the milliseconds until a write failed because the connection is gone, {@code -1} when
+         *         it was still there after {@code ceilingMillis}
+         */
+        long millisUntilClosedWhileSending(ByteBuffer buffer, long ceilingMillis) {
+            long startNanos = System.nanoTime();
+            try (Selector writable = Selector.open()) {
+                channel.configureBlocking(false);
+                channel.register(writable, SelectionKey.OP_WRITE);
+                while (TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos) < ceilingMillis) {
+                    if (!buffer.hasRemaining()) {
+                        buffer.rewind();
+                    }
+                    if (channel.write(buffer) == 0) {
+                        // Waits until the socket takes bytes again or reports the close.
+                        writable.select(20);
+                        writable.selectedKeys().clear();
+                    }
+                }
+            } catch (IOException _) {
+                return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
+            }
+            return -1;
         }
 
         /**

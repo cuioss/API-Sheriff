@@ -29,9 +29,9 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 
-
 import de.cuioss.http.security.config.SecurityConfiguration;
 import de.cuioss.sheriff.gateway.asset.DirectoryAssetSource;
+import de.cuioss.sheriff.gateway.asset.PathConfinement;
 import de.cuioss.sheriff.gateway.config.model.AccessLevel;
 import de.cuioss.sheriff.gateway.config.model.AuthConfig;
 import de.cuioss.sheriff.gateway.config.model.ForwardConfig;
@@ -85,7 +85,7 @@ class RouteAssemblerTest {
         guardFactory = _ -> new StoredOnlyGuard();
         assetSourceFactory = (asset, keepIdentityHeaders) -> new DirectoryAssetSource(
                 Path.of(Objects.requireNonNullElse(asset.directory(), "/tmp")), asset.access(), asset.index(),
-                asset.fallback(), Map.of());
+                asset.fallback(), new PathConfinement(), Map.of());
     }
 
     @AfterEach

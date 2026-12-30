@@ -20,7 +20,6 @@ import static de.cuioss.sheriff.gateway.config.validation.rule.RuleSupport.*;
 import java.util.ArrayList;
 import java.util.List;
 
-
 import de.cuioss.sheriff.gateway.config.ConfigLogMessages;
 import de.cuioss.sheriff.gateway.config.PolicyBlock;
 import de.cuioss.sheriff.gateway.config.PolicyBlock.ScopeChain;
@@ -77,7 +76,8 @@ import org.jspecify.annotations.Nullable;
  * {@link ConfigLogMessages.WARN#RATE_LIMIT_NOT_ENFORCED} for every route that declares the
  * {@code rate_limit} block, because the block is parsed but never enforced. Every {@code 429} the
  * gateway sends comes from the per-source detection substrate under {@code enumeration_detection}
- * (action {@code block}, or action {@code delay} for a source whose held-answer share is used up),
+ * (action {@code block}, action {@code delay} for a source whose held-answer share is used up, or
+ * under either a source the full ledger has no room to track),
  * never from {@code rate_limit}.
  * <p>
  * Every refusing rule appends file- and pointer-annotated {@link ConfigError}s to the shared list and
@@ -396,8 +396,9 @@ public class LimitRules {
      * {@code RateLimitConfig}, but no request-time component reads it: no rate limit is applied to the
      * route and the block never causes a {@code 429}. Every {@code 429} the gateway sends
      * comes from {@code enumeration_detection} (the opt-in {@code block} action, and under
-     * {@code delay} a tripped source whose held-answer share is used up), answered by the per-source
-     * detection substrate for a tripped source, not by {@code rate_limit}. A configuration key that parses but
+     * {@code delay} a tripped source whose held-answer share is used up, and under either a source
+     * the full ledger has no room to track), answered by the per-source
+     * detection substrate, not by {@code rate_limit}. A configuration key that parses but
      * does not act reads like a control the operator has in force, so the gap is announced at every
      * boot instead of being left for the operator to discover under load.
      * <p>

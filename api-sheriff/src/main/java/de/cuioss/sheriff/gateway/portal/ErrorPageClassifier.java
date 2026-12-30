@@ -18,7 +18,6 @@ package de.cuioss.sheriff.gateway.portal;
 import java.util.Locale;
 import java.util.regex.Pattern;
 
-
 import de.cuioss.sheriff.gateway.events.EventType;
 import lombok.experimental.UtilityClass;
 import org.jspecify.annotations.Nullable;
@@ -44,8 +43,8 @@ import org.jspecify.annotations.Nullable;
  *       reachable by navigation, and a browser shown a JSON document for it has no page to read.</li>
  *   <li>{@link Classification#KEEP_SHAPE} — every other exit keeps its current body and content
  *       type. That includes, above all, every response <strong>relayed from an origin</strong>
- *       ({@link Exit#ORIGIN_RELAY}, {@link Exit#UPSTREAM_ASSET}): the gateway never replaces what an
- *       upstream said. {@link EventType#SOURCE_BLOCKED} keeps its shape too: a blocked source is
+ *       ({@link Exit#ORIGIN_RELAY}, {@link Exit#UPSTREAM_ASSET}): the gateway never renders a page
+ *       in place of what an upstream said. {@link EventType#SOURCE_BLOCKED} keeps its shape too: a blocked source is
  *       answered {@code 429} before admission, before any pipeline request exists to negotiate
  *       with. {@link EventType#UPSTREAM_STEP_UP_REQUIRED} keeps its shape because its
  *       {@code step_up_url} extension member is the answer, and an HTML page carries no extension
@@ -116,7 +115,10 @@ public class ErrorPageClassifier {
         /** A response relayed from the route's origin — never replaced. */
         ORIGIN_RELAY,
 
-        /** A {@code source: upstream} asset response relayed from a secondary origin — never replaced. */
+        /**
+         * An answer of a {@code source: upstream} asset route — the origin's governed answer or the
+         * source's own refusal, never rendered as a page.
+         */
         UPSTREAM_ASSET,
 
         /** A gRPC rejection, answered trailers-only in the gRPC status vocabulary. */

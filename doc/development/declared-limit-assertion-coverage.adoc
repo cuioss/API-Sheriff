@@ -1046,7 +1046,7 @@ declaration's *existence* is proven while its *boundary* is not.
 | COVERED
 | `ProvenanceHeaderPolicyIT` against go-httpbin's `/anything` echo, each key with a leg that goes red
   if the key is deleted. *Forward-all and negative-list*: every name of the provenance and URL-override
-  class, in canonical and `_` spelling, is absent from the echo while an unrelated header crosses as
+  class and of the identity and method-override class, in canonical and `_` spelling, is absent from the echo while an unrelated header crosses as
   the matched control; on the negative-list route the denied `X-Sheriff-Provenance-Denied` is absent
   too, so deleting `headers_deny` turns that leg red. *Positive-list*: `X-Forwarded-Server` crosses
   and no other withheld name does, so deleting `headers_allow` leaves it withheld and the leg red.

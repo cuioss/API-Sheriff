@@ -48,6 +48,10 @@ A request on a `protocol: websocket` route that is no valid opening handshake is
 body as well -- `405`, `426`, `400` or `413`, decided after the route's pipeline and its `Origin`
 check. Such a refusal has no `EventType` and carries the route's security headers and the headers
 named in its row below.
+A problem document, and every bare-status rejection written through the edge's rejection seam
+(`ResponseEnds.reject`), the source gate's `429` and the refusal of a WebSocket upgrade included,
+carries `Cache-Control: no-store`: a shared cache never keeps a rejection of the gateway for the
+next caller.
 
 image::../resources/diagrams/rejection-rendering-and-trust-boundary.svg[Rejection rendering: record true event, apply pre-trust uniform 404 with timing floor, and select response shape, align=center]
 

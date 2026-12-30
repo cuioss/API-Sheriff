@@ -24,9 +24,10 @@
  *       to lie inside a configured root, rejecting the whole traversal/encoding attack
  *       class before any source is touched.</li>
  *   <li>{@link de.cuioss.sheriff.gateway.asset.AssetResponseEnvelope} — the gateway-owned
- *       response governance: a fixed content-type map, {@code nosniff}, forced
- *       {@code no-store} for authenticated access, stripped {@code Set-Cookie}, and
- *       {@code GET}/{@code HEAD}-only serving.</li>
+ *       response governance: a gateway-owned content-type map, {@code nosniff}, forced
+ *       {@code no-store} for authenticated access with every other storage directive removed,
+ *       stripped {@code Set-Cookie}, redirect, challenge, HSTS and {@code Access-Control-*}
+ *       headers of the source, and {@code GET}/{@code HEAD}-only serving.</li>
  *   <li>{@link de.cuioss.sheriff.gateway.asset.AssetSource} — the sealed source seam
  *       permitting the local-directory and secondary-origin sources, carrying the
  *       auth-before-source-resolution ordering contract.</li>

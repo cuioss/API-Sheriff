@@ -19,7 +19,6 @@ import java.util.Arrays;
 import java.util.Map;
 import java.util.Objects;
 
-
 import de.cuioss.sheriff.gateway.config.model.AccessLevel;
 import de.cuioss.sheriff.gateway.config.model.HttpMethod;
 
@@ -98,8 +97,8 @@ public sealed interface AssetSource permits DirectoryAssetSource, UpstreamAssetS
      *
      * @param status  the HTTP status code
      * @param headers the governed response headers (never source-dictated)
-     * @param body    the response body; empty for {@code HEAD} and every non-200
-     *                outcome
+     * @param body    the response body; empty for {@code HEAD} and for every refusal of the
+     *                source itself
      * @author API Sheriff Team
      * @since 1.0
      */

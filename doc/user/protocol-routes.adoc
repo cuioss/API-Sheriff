@@ -26,8 +26,9 @@ gateway-owned never-forward set does not withhold* -- so a protocol route needs 
 its own mechanics to work, and the routes shown below deliberately declare none. Neither of the
 example routes on this page is thereby unguarded: the hop-by-hop, framing and provenance names of
 the link:../configuration/routing-and-forwarding.adoc#_never_forward_set[never-forward set] are withheld under every mode.
-The re-admittable members are an inbound `Authorization` and the provenance and URL-override class
-(`X-Forwarded-Server`, `X-Original-URL` and the rest), each re-admitted only where a route declares a
+The re-admittable members are an inbound `Authorization`, the provenance and URL-override class
+(`X-Forwarded-Server`, `X-Original-URL` and the rest) and the identity and method-override class
+(`X-Forwarded-User`, `X-HTTP-Method-Override` and the rest), each re-admitted only where a route declares a
 `headers_allow` naming it; the routes below declare no list at all, so all of them are withheld here. The
 browser `Cookie` is decided by the route's link:../configuration/routing-and-forwarding.adoc#_cookies[`cookies`] block,
 not by `forward`; the routes below declare none, so they resolve `allow: none` and forward no
