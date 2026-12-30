@@ -22,6 +22,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -29,7 +30,6 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Function;
 import java.util.stream.Stream;
-
 
 import de.cuioss.http.forwarded.ForwardedHeaderResolver;
 import de.cuioss.http.forwarded.ResolvedForwarding;
@@ -76,12 +76,27 @@ import org.jspecify.annotations.Nullable;
  *   <li><strong>The gateway-owned never-forward set.</strong> Whatever mode a route resolves, the
  *       {@link ConnectionHeaders#REQUEST_STRIP} names are withheld from the upstream, for every
  *       peer — this is what makes the forward-all baseline safe. The
- *       {@link ConnectionHeaders#REQUEST_READMITTABLE} members — {@code Authorization} and the
- *       provenance and URL-override class — are re-admitted only under a positive-list naming the
+ *       {@link ConnectionHeaders#REQUEST_READMITTABLE} members — {@code Authorization}, the
+ *       provenance and URL-override class and the identity and method-override class — are
+ *       re-admitted only under a positive-list naming the
  *       member (membership compared separator-folded; the client header is then looked up under the
  *       entry's own spelling, case-insensitively), and only the named member crosses; forward-all and a
  *       negative-list never re-admit one. {@code TE} crosses only as the {@code trailers}
  *       token.</li>
+ *   <li><strong>A repeated header crosses whole.</strong> A client may send a field on several
+ *       lines (RFC 9110 section 5.3). Every line of a copied header crosses, joined in order by
+ *       {@code ", "} into the one line the section defines as equivalent — never the first line
+ *       alone, which would cut a list-valued field such as {@code Accept} short. The exception is a
+ *       header of which the gateway itself judges one value — {@code Authorization},
+ *       {@code Sec-Fetch-Site}, {@code Sec-Fetch-Mode} and {@code Sec-Fetch-Dest}: it crosses as the
+ *       judged first line alone.</li>
+ *   <li><strong>A header the client's {@code Connection} field nominates does not cross.</strong>
+ *       Each token of the request's {@code Connection} names a field meant for the hop the gateway
+ *       terminates (RFC 9110 section 7.6.1), so the client's copy of that field is removed. Only
+ *       what the client sent is removed: the nomination is read before {@code set_headers}, the
+ *       regenerated forwarding headers and the mediated bearer are applied, so a client cannot use
+ *       it to strip a header the gateway adds, and a re-admitted member of the never-forward set
+ *       is not removed either.</li>
  *   <li><strong>The {@code Cookie} header is rebuilt, never copied.</strong> No forward mode copies
  *       the client's {@code Cookie}: the header is governed by the route's {@code cookies} block
  *       alone, and {@link #admittedCookiePairs} decides which of its pairs cross. The gateway's own
@@ -145,7 +160,8 @@ import org.jspecify.annotations.Nullable;
  * {@link #process} runs: the mode copy, the never-forward strip and — on a {@code GET} or
  * {@code HEAD} when {@code not_modified} is off — the withholding of the conditional validators,
  * then the rebuilt {@code Cookie},
- * then the protocol set, then {@code set_headers}, then the regenerated forwarding headers, then the
+ * then the protocol set, then the removal of the client's copy of every header its {@code Connection}
+ * field nominates, then {@code set_headers}, then the regenerated forwarding headers, then the
  * mediated bearer. Two sentences explain every step of it — <em>operator configuration beats client input</em>, so
  * {@code set_headers} is merged after everything sourced from the request; and <em>gateway-owned
  * transport truth beats operator configuration</em>, so regeneration and the mediated bearer are
@@ -171,6 +187,18 @@ public final class ForwardPolicyStage {
     private static final String TRAILERS = "trailers";
     /** The request cookie header — governed by the route's {@code cookies} block, never by a mode. */
     private static final String COOKIE = "Cookie";
+    /** The request header whose tokens nominate hop-by-hop fields (RFC 9110 section 7.6.1). */
+    private static final String CONNECTION = "Connection";
+    /** The separator that joins the lines of a repeated header into one (RFC 9110 section 5.3). */
+    private static final String FIELD_LINE_SEPARATOR = ", ";
+    /**
+     * The copied headers of which the gateway itself judges exactly one value, the first line, all
+     * lower case: the bearer token it validates and the fetch metadata its CSRF defence reads. Each
+     * crosses as that judged line alone, so the upstream is handed no value the gateway did not
+     * judge; none of them is a list-valued field, so nothing of a well-formed request is lost.
+     */
+    private static final Set<String> JUDGED_ON_FIRST_LINE = Set.of("authorization", "sec-fetch-site",
+            "sec-fetch-mode", "sec-fetch-dest");
     /** The separator the rebuilt {@code Cookie} header joins its kept pairs with (RFC 6265 §5.4). */
     private static final String COOKIE_PAIR_SEPARATOR = "; ";
 
@@ -343,6 +371,7 @@ public final class ForwardPolicyStage {
         }
         applyCookiePolicy(request, cookies, headers);
         applyProtocolHeaders(request, denied, validatorsCross, headers);
+        removeConnectionNominated(request, headers);
         headers.putAll(forwardConfig.setHeaders());
         applyRegeneratedForwarding(request, headers);
         applyMediatedBearer(request, headers);
@@ -394,7 +423,61 @@ public final class ForwardPolicyStage {
             if (isSkippedByModeCopy(name)) {
                 continue;
             }
-            request.firstHeader(name).ifPresent(value -> headers.put(name, value));
+            forwardedValue(name, request.headerValues(name)).ifPresent(value -> headers.put(name, value));
+        }
+    }
+
+    /**
+     * The one field line a repeated client header crosses as: every line the client sent, in order,
+     * joined by {@code ", "} — the combination RFC 9110 section 5.3 defines as equivalent to the
+     * separate lines. A header sent once crosses as it is.
+     *
+     * <p>
+     * A header of {@link #JUDGED_ON_FIRST_LINE} is the exception: it crosses as its first line alone,
+     * the one the gateway judged.
+     *
+     * @param name   the header's name
+     * @param values every line of that client header, in arrival order
+     * @return the value to forward, empty when the client sent no line of that header
+     */
+    private static Optional<String> forwardedValue(String name, List<String> values) {
+        if (values.isEmpty()) {
+            return Optional.empty();
+        }
+        if (JUDGED_ON_FIRST_LINE.contains(name.toLowerCase(Locale.ROOT))) {
+            return Optional.of(values.getFirst());
+        }
+        return Optional.of(String.join(FIELD_LINE_SEPARATOR, values));
+    }
+
+    /**
+     * Removes the client's copy of every header its {@code Connection} field nominates: such a field
+     * is addressed to the hop the gateway terminates (RFC 9110 section 7.6.1). Every line of
+     * {@code Connection} is read, each split on commas; a token is compared with the copied names
+     * case-insensitively.
+     * <p>
+     * A re-admittable member of the never-forward set is left alone: it is in the copy only because the
+     * route's positive-list re-admitted it, as a header a trusted component in front of the gateway sets, and
+     * a client must not be able to delete that component's statement by naming it.
+     * <p>
+     * This is the rule of the stage for every caller. At the edge the framing gate runs first and
+     * refuses, with {@code 400}, a request whose {@code Connection} field names {@code Authorization},
+     * {@code Forwarded} or one of the four {@code X-Forwarded-For/-Host/-Proto/-Port} headers
+     * ({@code FramingGate}), so a nomination of those never reaches this method there; a nomination of
+     * any other re-admitted name does.
+     * <p>
+     * Runs after everything copied from the client — the mode copy, the rebuilt {@code Cookie}, the
+     * protocol set — and before everything the gateway adds, so no nomination reaches
+     * {@code set_headers}, a regenerated forwarding header or the mediated bearer.
+     */
+    private static void removeConnectionNominated(PipelineRequest request, Map<String, String> headers) {
+        for (String line : request.headerValues(CONNECTION)) {
+            for (String token : line.split(",")) {
+                String nominated = token.strip();
+                if (!nominated.isEmpty() && !ConnectionHeaders.isRequestReadmittable(nominated)) {
+                    headers.remove(nominated);
+                }
+            }
         }
     }
 
@@ -413,7 +496,7 @@ public final class ForwardPolicyStage {
             if (values.isEmpty() || isSkippedByModeCopy(name) || isDenied(name, denied)) {
                 continue;
             }
-            headers.put(name, values.getFirst());
+            forwardedValue(name, values).ifPresent(value -> headers.put(name, value));
         }
     }
 
@@ -448,8 +531,9 @@ public final class ForwardPolicyStage {
      * guard and the rebuild can never disagree about what the upstream receives.
      * <ol>
      *   <li><strong>The first {@code Cookie} value is read.</strong> RFC 6265 §5.4 has a user agent
-     *       send one {@code Cookie} header; on HTTP/1.1 a repeated header is read by its first value,
-     *       the same first-value rule the mode copy applies to every header. An HTTP/2 request whose
+     *       send one {@code Cookie} header; on HTTP/1.1 a repeated {@code Cookie} is read by its first
+     *       value — unlike a copied header, whose lines cross joined, because {@code Cookie} pairs are
+     *       separated by {@code ;} and a comma-join would not be a cookie string. An HTTP/2 request whose
      *       cookies arrive as separate fields reaches this method already joined into that one
      *       value by the transport.</li>
      *   <li><strong>The value is split into pairs on {@code ;}.</strong> Spaces and horizontal tabs
@@ -524,8 +608,8 @@ public final class ForwardPolicyStage {
      * the set literal:
      * <ul>
      *   <li><strong>A {@link ConnectionHeaders#REQUEST_READMITTABLE} member crosses only when the
-     *       route's positive-list names it</strong> — {@code Authorization} and the provenance and
-     *       URL-override class alike, compared
+     *       route's positive-list names it</strong> — {@code Authorization}, the provenance and
+     *       URL-override class and the identity and method-override class alike, compared
      *       {@linkplain ConnectionHeaders#separatorFolded separator-folded}. Only the named member is
      *       re-admitted; every other withheld name stays withheld on the same route. Under a
      *       negative-list or forward-all the route declares no {@code headers_allow}, so nothing is
@@ -668,7 +752,7 @@ public final class ForwardPolicyStage {
             if (isDenied(name, denied)) {
                 continue;
             }
-            request.firstHeader(name).ifPresent(value -> headers.put(name, value));
+            forwardedValue(name, request.headerValues(name)).ifPresent(value -> headers.put(name, value));
         }
     }
 

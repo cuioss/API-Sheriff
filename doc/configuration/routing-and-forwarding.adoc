@@ -236,20 +236,50 @@ URL-override class* `X-Forwarded-Server`, `X-Forwarded-Ssl`, `Front-End-Https`, 
 the scheme, host or server it was reached through, or as the URL to serve in place of the request
 line. They are withheld for every peer, a trusted proxy included: unless a route re-admits a member by
 naming it in its positive-list (the re-admission rule below), the gateway is the only provenance authority
-an upstream hears. Every name in the set is matched on its *separator-folded* spelling --
+an upstream hears.
+
+The set holds, last, the *identity and method-override class*: the asserted-identity names
+`X-Forwarded-User`, `X-Forwarded-Email`, `X-Forwarded-Groups`, `X-Forwarded-Preferred-Username`,
+`X-Remote-User`, `Remote-User`, `X-WebAuth-User`, `X-Auth-Request-User`, `X-Auth-Request-Email`,
+`X-Auth-Request-Groups`, `X-Auth-Request-Preferred-Username`, `X-Auth-Request-Access-Token`,
+`X-Forwarded-Access-Token`, `X-Authenticated-User`, `X-Authenticated-Userid`, `X-User`,
+`Remote-Groups`, `Remote-Name`, `Remote-Email`, `X-Remote-Group`, `X-WebAuth-Groups`,
+`X-WebAuth-Email` and `X-WebAuth-Role`; the client-certificate names
+`X-Forwarded-Client-Cert`, `X-Client-Cert`, `SSL-Client-Cert`, `X-SSL-Cert`, `X-SSL-Client-Cert`,
+`X-SSL-Client-Verify`, `X-SSL-Client-DN`, `X-SSL-Client-S-DN`, `X-SSL-Client-I-DN`, `X-Client-DN`,
+`Client-Cert`, `Client-Cert-Chain`, `X-Forwarded-Tls-Client-Cert`, `X-Forwarded-Tls-Client-Cert-Info`,
+`SSL-Client-Verify`, `SSL-Client-Subject-DN`, `SSL-Client-Issuer-DN`, `SSL-Client-S-DN` and
+`SSL-Client-I-DN`; and the method-override names `X-HTTP-Method-Override`, `X-HTTP-Method`,
+`X-Method-Override` and `X-Original-Method` -- names a
+backend may read as the authenticated user, as a client certificate a proxy in front of it verified,
+or as the method to run in place of the one on the request line. The gateway makes none of these
+statements itself, so a copy that reached an upstream would be the caller's own: an upstream that
+trusts `X-Remote-User` would take an anonymous caller's word for it, and a framework that honours
+`X-HTTP-Method-Override` would run a method the route's allowed methods never admitted. The class
+lists the names the gateway knows; a header of the same kind that is not listed is an ordinary client
+header, which a route withholds with a negative-list entry or by declaring a positive-list. The
+principal headers of a cloud platform or an API-management product (`X-Amzn-Oidc-*`,
+`X-MS-Client-Principal*`, `X-Goog-Authenticated-User-*`, `Cf-Access-*`, `X-Consumer-*`) are such
+headers: a deployment whose upstream trusts one of them withholds it that way.
+
+Every name in the set is matched on its *separator-folded* spelling --
 lower-cased with each `_` mapped to `-` -- so `X_Real_IP` and `X-Real_IP` are withheld exactly as
 `X-Real-IP` is.
 
 Two behaviours depend on the value or the mode:
 
-* *Re-admission.* `Authorization` and the provenance and URL-override class are the re-admittable
+* *Re-admission.* `Authorization`, the provenance and URL-override class and the identity and
+  method-override class are the re-admittable
   members. A route re-admits one only by naming it in `headers_allow` -- a *positive*-list -- and
   only the named member crosses; every other withheld name stays withheld on that route. Membership
   is tested separator-folded, but the copy then looks the client header up under the entry's own
   spelling, case-insensitively, so the entry must use the separators the client sends:
   `headers_allow: [X-Original-URL]` does not copy an inbound `X_Original_URL`. There is no global switch, and a negative-list or forward-all never
   re-admits a member, so a permissive baseline passes neither an inbound credential nor a client's
-  provenance claim. A typical use is `Authorization` on a pure-proxy route. The vendor client-IP
+  provenance, identity or method claim. A typical use is `Authorization` on a pure-proxy route; another
+  is `X-Forwarded-User` on a route whose callers all arrive through an authenticating proxy that sets
+  it -- the gateway cannot tell that proxy's value from a caller's, so name the header only where no
+  caller reaches the gateway past that proxy. The vendor client-IP
   aliases, the underscore spellings of the regenerated forwarding names and every other member are
   never re-admitted. On a `require: session` route the mediated bearer is merged last and
   overwrites a re-admitted `Authorization`.
@@ -336,6 +366,19 @@ or `X-Real-IP`. The value is a fixed string from the configuration, never the ca
 . `set_headers` -- operator configuration replaces client input;
 . the regenerated forwarding headers;
 . the mediated bearer -- gateway-owned transport truth replaces operator configuration.
+
+Two rules hold for what steps 1 to 3 take from the client. A header the client sent on several lines
+crosses with every line, joined with a comma and a space; no line of a list-valued field is
+dropped. `Authorization`, `Sec-Fetch-Site`, `Sec-Fetch-Mode` and `Sec-Fetch-Dest` are one exception:
+the gateway judges their first line, and only that line crosses. `Cookie` is the other: it is
+rebuilt from the pairs of its first line that the route's `cookies` block admits. And the client's own
+copy of every header that its `Connection` field nominates is removed before step 4 (RFC 9110,
+section 7.6.1), so a nomination never removes a `set_headers` value, a regenerated forwarding
+header or the mediated bearer. It does not remove a member of the never-forward set that
+`headers_allow` re-admitted either: such a header is the statement of a trusted component in front
+of the gateway, which a client must not be able to delete by naming it. A request whose
+`Connection` field names one of the nine framing and forwarding headers the framing gate protects,
+`Authorization` among them, is refused with `400` before this step.
 
 [[_cookies]]
 == `cookies`
@@ -610,14 +653,18 @@ route declaring an `asset` block rides a `type: asset` anchor.
 
 | `source`
 | *Mandatory.* `directory` (a local directory / volume mount) or `upstream` (a secondary origin
-  reached through the SSRF-controlled data plane).
+  reached by the gateway's dedicated, SSRF-guarded asset fetch, not the proxy data plane).
 
 | `directory`
 | Required by `source: directory`: the root. The request sub-path is canonicalized and confined under
-  it; any escape is a `404`.
+  it; any escape is a `404`. A sub-path with a segment that begins with `.` is a `404` as well, whether
+  or not the file exists; the one exception is the segment `.well-known`.
 
 | `upstream`
-| Required by `source: upstream`: the topology alias of the origin; must resolve at boot.
+| Required by `source: upstream`: the topology alias of the origin; must resolve at boot. The fetch
+  follows no redirect and is bounded by a 5 s connect timeout, a 10 s deadline for the whole exchange
+  and a 10 MiB response cap. An origin that answers `3xx`, `401` or `407` is answered `502`; its other
+  statuses are relayed in the asset envelope.
 
 | `index`
 | *Optional, `source: directory` only.* A file name answering a *directory address* -- the bare
@@ -634,6 +681,11 @@ route declaring an `asset` block rides a `type: asset` anchor.
 `index` and `fallback` are served through the same confinement chain as any other asset, and each
 must be a *single file-name segment* -- no `/`, no `\`, no `..`, no control characters, not empty.
 Either key on a `source: upstream` block, or a value that is not a single segment, fails the boot.
+
+An asset route serves `GET` and `HEAD` only; another method its `allowed_methods` admits is answered
+`405` with an `Allow` field that names those of `GET` and `HEAD` the route's `allowed_methods` admits. Every asset answer of status `400` or above carries
+`Cache-Control: no-store`. What the envelope sets, strips and merges on an asset answer is described
+in the authoring guide linked above.
 
 [[_redirect]]
 == `redirect`

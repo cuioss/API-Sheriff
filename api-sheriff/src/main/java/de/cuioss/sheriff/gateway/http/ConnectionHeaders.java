@@ -20,7 +20,6 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Stream;
 
-
 import lombok.experimental.UtilityClass;
 
 /**
@@ -88,6 +87,46 @@ public class ConnectionHeaders {
             "x-original-forwarded-for", "x-cluster-client-ip", "fastly-client-ip");
 
     /**
+     * The identity and method-override class, all lower case — the client-sendable names a backend
+     * may read as the authenticated user, as the client certificate a front proxy verified, or as the
+     * method to run in place of the request line's:
+     * <ul>
+     *   <li><em>asserted identity</em> — {@code x-forwarded-user}, {@code x-forwarded-email},
+     *       {@code x-forwarded-groups}, {@code x-forwarded-preferred-username},
+     *       {@code x-remote-user}, {@code remote-user}, {@code x-webauth-user} and the
+     *       {@code x-auth-request-*} names of an authenticating proxy;</li>
+     *   <li><em>client certificate</em> — {@code x-forwarded-client-cert}, {@code x-client-cert},
+     *       {@code ssl-client-cert}, {@code x-ssl-cert} and the {@code x-ssl-client-*} names;</li>
+     *   <li><em>method override</em> — {@code x-http-method-override}, {@code x-http-method} and
+     *       {@code x-method-override}.</li>
+     * </ul>
+     * A backend that trusts such a header takes an anonymous caller's value for the verdict of a
+     * component in front of it, and a framework that honours a method override runs a method the
+     * route's {@code allowed_methods} never admitted. Declared once and folded into both
+     * {@link #REQUEST_STRIP} (withheld by default) and {@link #REQUEST_READMITTABLE} (re-admittable
+     * by a positive-list naming the member — the deployment where a trusted component in front of
+     * the gateway sets the header and the upstream needs it).
+     * <p>
+     * Like the provenance class, the enumeration is bounded by knowledge: a name not listed is an
+     * ordinary client header, which a route withholds with {@code headers_deny} or by declaring a
+     * positive-list.
+     */
+    private static final Set<String> IDENTITY_OVERRIDE = Set.of(
+            "x-forwarded-user", "x-forwarded-email", "x-forwarded-groups", "x-forwarded-preferred-username",
+            "x-remote-user", "remote-user", "x-webauth-user",
+            "x-auth-request-user", "x-auth-request-email", "x-auth-request-groups",
+            "x-auth-request-preferred-username", "x-auth-request-access-token", "x-forwarded-access-token",
+            "x-authenticated-user", "x-authenticated-userid", "x-user",
+            "remote-groups", "remote-name", "remote-email", "x-remote-group",
+            "x-webauth-groups", "x-webauth-email", "x-webauth-role",
+            "x-forwarded-client-cert", "x-client-cert", "ssl-client-cert", "x-ssl-cert",
+            "x-ssl-client-cert", "x-ssl-client-verify", "x-ssl-client-dn", "x-ssl-client-s-dn",
+            "x-ssl-client-i-dn", "x-client-dn",
+            "client-cert", "client-cert-chain", "x-forwarded-tls-client-cert", "x-forwarded-tls-client-cert-info",
+            "ssl-client-verify", "ssl-client-subject-dn", "ssl-client-issuer-dn", "ssl-client-s-dn",
+            "ssl-client-i-dn",
+            "x-http-method-override", "x-http-method", "x-method-override", "x-original-method");
+    /**
      * The connection-specific and framing response headers, all lower case.
      * <p>
      * The membership has two independent sources, and it matters which name comes from which:
@@ -117,7 +156,7 @@ public class ConnectionHeaders {
      * The request-direction never-forward set, all lower case — the header names a client may send
      * that the gateway never relays upstream, whatever forward mode the route resolves.
      * <p>
-     * Membership answers one of five questions, and it matters which applies to which name:
+     * Membership answers one of six questions, and it matters which applies to which name:
      * <ul>
      *   <li><strong>Credentials the gateway terminates or mediates.</strong> {@code authorization}
      *       (superseded by the mediated bearer). {@code cookie} is deliberately absent: the gateway's
@@ -152,6 +191,12 @@ public class ConnectionHeaders {
      *       scheme, host or server it was reached through, or as the URL it should serve in place of
      *       the request line. See the placement note below for why these live here rather than beside
      *       the canonical names.</li>
+     *   <li><strong>Identity and method claims a component in front of the upstream is trusted to
+     *       make</strong> — the {@linkplain #IDENTITY_OVERRIDE identity and method-override class}:
+     *       the asserted-identity names ({@code x-forwarded-user}, {@code x-remote-user}, …), the
+     *       client-certificate names ({@code x-forwarded-client-cert}, {@code x-ssl-client-cert}, …)
+     *       and the method-override names ({@code x-http-method-override}, …). The gateway makes none
+     *       of these claims itself, so a client-sent copy is the only one an upstream would see.</li>
      * </ul>
      * <p>
      * <strong>Why the provenance variants are here and not in the forwarding set.</strong> The
@@ -210,7 +255,8 @@ public class ConnectionHeaders {
      * <p>
      * <strong>Two behaviours ride on top of membership.</strong> {@code te} is withheld unless its
      * value is exactly the {@code trailers} token, and the members of {@link #REQUEST_READMITTABLE}
-     * ({@code authorization} and the provenance and URL-override class) cross when — and only when —
+     * ({@code authorization}, the provenance and URL-override class and the identity and
+     * method-override class) cross when — and only when —
      * a route's {@code headers_allow} names them. Both are value- or mode-dependent, so they are
      * applied by the request-direction application in {@code forward.ForwardPolicyStage}, not by a
      * test of this set.
@@ -222,11 +268,11 @@ public class ConnectionHeaders {
             "proxy-connection", "referer", "te", "trailer", "transfer-encoding", "upgrade",
             "x_forwarded_for", "x_forwarded_host", "x_forwarded_proto", "x_forwarded_port",
             "x_forwarded_prefix", "x-real-ip", "x-client-ip", "true-client-ip",
-            "cf-connecting-ip"), PROVENANCE_OVERRIDE);
+            "cf-connecting-ip"), PROVENANCE_OVERRIDE, IDENTITY_OVERRIDE);
 
     /**
-     * The re-admittable subset of {@link #REQUEST_STRIP}, all lower case: {@code authorization} and
-     * the provenance and URL-override class.
+     * The re-admittable subset of {@link #REQUEST_STRIP}, all lower case: {@code authorization}, the
+     * provenance and URL-override class and the identity and method-override class.
      * <p>
      * A member is still withheld under every forward mode by default. It crosses only when the
      * route resolves a positive-list whose {@code headers_allow} names it — membership compared
@@ -244,7 +290,8 @@ public class ConnectionHeaders {
      * client at all.
      */
     @SuppressWarnings("java:S2386") // false positive: union(...) returns Set.copyOf(...), which is unmodifiable
-    public static final Set<String> REQUEST_READMITTABLE = union(Set.of("authorization"), PROVENANCE_OVERRIDE);
+    public static final Set<String> REQUEST_READMITTABLE = union(Set.of("authorization"), PROVENANCE_OVERRIDE,
+            IDENTITY_OVERRIDE);
 
     /**
      * Canonicalizes a client-sent header name to the spelling the gateway-owned sets are written
@@ -320,11 +367,12 @@ public class ConnectionHeaders {
     }
 
     /**
-     * The unmodifiable union of two name sets, used to fold {@link #PROVENANCE_OVERRIDE} into the
-     * two sets that share it.
+     * The unmodifiable union of name sets, used to fold {@link #PROVENANCE_OVERRIDE} and
+     * {@link #IDENTITY_OVERRIDE} into the two sets that share them.
      */
-    private static Set<String> union(Set<String> first, Set<String> second) {
-        return Set.copyOf(Stream.concat(first.stream(), second.stream()).toList());
+    @SafeVarargs
+    private static Set<String> union(Set<String>... sets) {
+        return Set.copyOf(Stream.of(sets).flatMap(Set::stream).toList());
     }
 
     /**

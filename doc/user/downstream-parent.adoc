@@ -415,7 +415,7 @@ version from your own POM (`api-sheriff 1.0.0-SNAPSHOT on JVM ...`). That mixtur
 
 [IMPORTANT]
 ====
-*Route `path_prefix` values are matched against the raw inbound path, prefix included.* With
+*Route `path_prefix` values are matched against the full inbound path, prefix included.* With
 `path_prefix: /api`, `GET /gw/api` is a deny-by-default miss on a `/gw` build; `path_prefix: /gw/api`
 is what makes the route match. Moving your context path means updating your anchor and route prefixes
 to match -- see

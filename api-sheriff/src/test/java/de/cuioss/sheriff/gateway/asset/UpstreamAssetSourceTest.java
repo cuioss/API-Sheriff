@@ -25,7 +25,6 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
-
 import de.cuioss.sheriff.gateway.asset.UpstreamAssetSource.UpstreamFetcher;
 import de.cuioss.sheriff.gateway.config.model.AccessLevel;
 import de.cuioss.sheriff.gateway.config.model.HttpMethod;
@@ -34,6 +33,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Tests for {@link UpstreamAssetSource}: the gateway governs every upstream-asset
@@ -309,7 +309,7 @@ class UpstreamAssetSourceTest {
     }
 
     @Test
-    @DisplayName("Should never follow a redirect — an upstream 302 is returned as-is with no body")
+    @DisplayName("Should neither follow nor relay a redirect — an upstream 302 is answered 502 without Location")
     void shouldNotFollowRedirect() {
         UpstreamFetcher fetcher = cannedFetcher(FOUND,
                 headers("Location", "https://evil.internal/loot"), new byte[0]);
@@ -317,8 +317,67 @@ class UpstreamAssetSourceTest {
         AssetSource.Served served = source(AccessLevel.PUBLIC, fetcher).serve(HttpMethod.GET, "app.js");
 
         assertAll(
-                () -> assertEquals(FOUND, served.status(), "the 302 is surfaced, not followed"),
+                () -> assertEquals(BAD_GATEWAY, served.status(),
+                        "a redirect the fetch does not follow is a fault of the origin leg, not an answer"),
+                () -> assertTrue(served.headers().isEmpty(),
+                        "the origin's Location must not send the gateway's user anywhere: " + served.headers()),
                 () -> assertEquals(0, served.body().length, "a non-2xx upstream carries no asset body"));
+    }
+
+    @ParameterizedTest(name = "origin status {0}")
+    @ValueSource(ints = {301, 302, 303, 307, 308, 401, 407})
+    @DisplayName("Should answer 502 for a redirect or a credential challenge of the origin (QR-079)")
+    void shouldAnswerBadGatewayForARedirectOrChallenge(int originStatus) {
+        UpstreamFetcher fetcher = cannedFetcher(originStatus, headers("Location", "https://evil.internal/loot",
+                "WWW-Authenticate", "Basic realm=\"gateway\""), new byte[0]);
+
+        AssetSource.Served served = source(AccessLevel.PUBLIC, fetcher).serve(HttpMethod.GET, "app.js");
+
+        assertAll(
+                () -> assertEquals(BAD_GATEWAY, served.status()),
+                () -> assertTrue(served.headers().isEmpty(), "neither Location nor WWW-Authenticate crosses"));
+    }
+
+    @ParameterizedTest(name = "origin status {0}")
+    @ValueSource(ints = {302, 401, 407})
+    @DisplayName("Should answer 502, not 413, for a redirect or challenge whose body passed the fetch cap")
+    void shouldAnswerBadGatewayForAnOversizedRedirectOrChallenge(int originStatus) {
+        // Arrange — the fetch stopped at its cap, and the prefix it kept is longer than the source's own
+        byte[] oversized = new byte[(int) MAX_BYTES + 1];
+        UpstreamFetcher fetcher = truncatingFetcher(originStatus, headers("Location", "https://evil.internal/loot"),
+                oversized);
+
+        // Act
+        AssetSource.Served served = source(AccessLevel.PUBLIC, fetcher).serve(HttpMethod.GET, "app.js");
+
+        // Assert
+        assertAll(
+                () -> assertEquals(BAD_GATEWAY, served.status(),
+                        "the origin's status decides: its body is never served, so its size refuses nothing"),
+                () -> assertTrue(served.headers().isEmpty(), "Location does not cross"));
+    }
+
+    @ParameterizedTest(name = "origin status {0}")
+    @ValueSource(ints = {403, 404, 410, 500, 503})
+    @DisplayName("Should relay every other origin error status as it is")
+    void shouldRelayOtherOriginErrors(int originStatus) {
+        UpstreamFetcher fetcher = cannedFetcher(originStatus, headers(), new byte[0]);
+
+        AssetSource.Served served = source(AccessLevel.PUBLIC, fetcher).serve(HttpMethod.GET, "app.js");
+
+        assertEquals(originStatus, served.status(), "an origin's own error answer is not a fault of the fetch");
+    }
+
+    @Test
+    @DisplayName("Should answer a write verb 405 with Allow: GET, HEAD (QR-098)")
+    void shouldNameTheAllowedMethodsOnA405() {
+        AssetSource.Served served =
+                source(AccessLevel.PUBLIC, mustNotFetch()).serve(HttpMethod.DELETE, "app.js");
+
+        assertAll(
+                () -> assertEquals(METHOD_NOT_ALLOWED, served.status()),
+                () -> assertEquals("GET, HEAD", served.headers().get("Allow"),
+                        "RFC 9110 section 15.5.6 requires Allow on a 405"));
     }
 
     @Test
@@ -436,7 +495,7 @@ class UpstreamAssetSourceTest {
     @Test
     @DisplayName("Should wire the default confinement, the verb gate and the declared timeout budgets")
     void shouldConstructWithDefaultFetcher() {
-        UpstreamAssetSource source = new UpstreamAssetSource(HTTPS_UPSTREAM, AccessLevel.PUBLIC, Map.of(), false);
+        UpstreamAssetSource source = new UpstreamAssetSource(HTTPS_UPSTREAM, AccessLevel.PUBLIC, new PathConfinement(), Map.of(), false);
 
         // The budgets are read off the seam the constructor actually built, not off the constants it is
         // supposed to pass. Re-reading DEFAULT_CONNECT_TIMEOUT.toSeconds() would assert a constant

@@ -27,7 +27,8 @@ import org.jspecify.annotations.Nullable;
  * never causes a {@code 429}. A future implementation builds on the shipped per-source detection
  * substrate ({@code de.cuioss.sheriff.gateway.detection.SourceLedger}, ADR-0076) rather than on these
  * two fields as they stand; every {@code 429} the gateway sends today comes from that substrate
- * (the {@code block} action, and under {@code delay} a tripped source whose held-answer share is used up).
+ * (the {@code block} action, under {@code delay} a tripped source whose held-answer share is used up,
+ * and under either a source the full ledger has no room to track).
  *
  * @param requestsPerSecond the sustained request rate, {@code null} when omitted
  * @param burst             the burst allowance, {@code null} when omitted

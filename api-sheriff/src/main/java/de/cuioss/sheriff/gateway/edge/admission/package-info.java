@@ -33,11 +33,14 @@
  *       {@link de.cuioss.sheriff.gateway.edge.admission.ThreatWeights} giving each rejection its weight;</li>
  *   <li>{@link de.cuioss.sheriff.gateway.edge.admission.ThreatAlerts}, which raises one ALERT per threat
  *       episode, rendered by {@link de.cuioss.sheriff.gateway.edge.admission.ThreatAlertDocument} as an
- *       ECS-shaped document.</li>
+ *       ECS-shaped document;</li>
+ *   <li>{@link de.cuioss.sheriff.gateway.edge.admission.ConnectionCapAudit}, which warns at boot
+ *       ({@code ApiSheriff-148}) when the admission cap leaves the listener's connection cap no
+ *       headroom.</li>
  * </ul>
  * <p>
- * <strong>Dependencies.</strong> This package may depend on the edge packages {@code error},
- * {@code end} and {@code request}.
+ * <strong>Dependencies.</strong> This package depends on the edge packages {@code error},
+ * {@code end} and {@code request}, and on no other edge package.
  *
  * @author API Sheriff Team
  * @since 1.0

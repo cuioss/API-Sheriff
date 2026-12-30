@@ -19,7 +19,6 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.Set;
 
-
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -90,7 +89,7 @@ class ConnectionHeadersTest {
     }
 
     @Test
-    @DisplayName("Should carry exactly the 40 request-direction never-forward names")
+    @DisplayName("Should carry exactly the 86 request-direction never-forward names")
     void shouldCarryTheExactRequestSet() {
         assertEquals(
                 ConnectionHeaders.REQUEST_STRIP, Set.of(
@@ -121,7 +120,27 @@ class ConnectionHeadersTest {
                         "x-forwarded-scheme", "x-forwarded-protocol", "x-forwarded-uri",
                         "x-forwarded-path", "x-original-url", "x-rewrite-url", "x-original-host",
                         "x-host", "x-original-forwarded-for", "x-cluster-client-ip",
-                        "fastly-client-ip"),
+                        "fastly-client-ip",
+                        // The identity and method-override class: names a backend may read as the
+                        // authenticated user, as a verified client certificate, or as the method
+                        // to run in place of the request line's.
+                        "x-forwarded-user", "x-forwarded-email", "x-forwarded-groups",
+                        "x-forwarded-preferred-username", "x-remote-user", "remote-user",
+                        "x-webauth-user", "x-auth-request-user", "x-auth-request-email",
+                        "x-auth-request-groups", "x-auth-request-preferred-username",
+                        "x-auth-request-access-token", "x-forwarded-access-token",
+                        "x-authenticated-user", "x-authenticated-userid", "x-user",
+                        "remote-groups", "remote-name", "remote-email", "x-remote-group",
+                        "x-webauth-groups", "x-webauth-email", "x-webauth-role",
+                        "x-forwarded-client-cert", "x-client-cert", "ssl-client-cert", "x-ssl-cert",
+                        "x-ssl-client-cert", "x-ssl-client-verify", "x-ssl-client-dn",
+                        "x-ssl-client-s-dn", "x-ssl-client-i-dn", "x-client-dn",
+                        "client-cert", "client-cert-chain", "x-forwarded-tls-client-cert",
+                        "x-forwarded-tls-client-cert-info", "ssl-client-verify",
+                        "ssl-client-subject-dn", "ssl-client-issuer-dn", "ssl-client-s-dn",
+                        "ssl-client-i-dn",
+                        "x-http-method-override", "x-http-method", "x-method-override",
+                        "x-original-method"),
                 "the request-direction set is what bounds the forward-all baseline — a name removed"
                         + " here silently starts relaying it to every upstream");
     }
@@ -133,7 +152,7 @@ class ConnectionHeadersTest {
                 "the response set stays at its 10 names; the provenance-variant widening is"
                         + " request-direction only and must not propagate here — a response"
                         + " carrying X-Real-IP is the source's business, not the gateway's");
-        assertEquals(40, ConnectionHeaders.REQUEST_STRIP.size(), "the request set carries 40 names");
+        assertEquals(86, ConnectionHeaders.REQUEST_STRIP.size(), "the request set carries 86 names");
         assertTrue(ConnectionHeaders.REQUEST_STRIP.containsAll(ConnectionHeaders.RESPONSE_STRIP),
                 "the request set currently contains every response name — asserted as the OBSERVATION"
                         + " it is, with both sets pinned exhaustively above, so a name added to one"
@@ -268,7 +287,7 @@ class ConnectionHeadersTest {
     }
 
     @Test
-    @DisplayName("Should carry exactly Authorization and the provenance and URL-override class as re-admittable")
+    @DisplayName("Should carry exactly Authorization and the two client-claim classes as re-admittable")
     void shouldCarryTheExactReadmittableSet() {
         assertEquals(
                 ConnectionHeaders.REQUEST_READMITTABLE, Set.of(
@@ -277,7 +296,24 @@ class ConnectionHeadersTest {
                         "x-forwarded-scheme", "x-forwarded-protocol", "x-forwarded-uri",
                         "x-forwarded-path", "x-original-url", "x-rewrite-url", "x-original-host",
                         "x-host", "x-original-forwarded-for", "x-cluster-client-ip",
-                        "fastly-client-ip"),
+                        "fastly-client-ip",
+                        "x-forwarded-user", "x-forwarded-email", "x-forwarded-groups",
+                        "x-forwarded-preferred-username", "x-remote-user", "remote-user",
+                        "x-webauth-user", "x-auth-request-user", "x-auth-request-email",
+                        "x-auth-request-groups", "x-auth-request-preferred-username",
+                        "x-auth-request-access-token", "x-forwarded-access-token",
+                        "x-authenticated-user", "x-authenticated-userid", "x-user",
+                        "remote-groups", "remote-name", "remote-email", "x-remote-group",
+                        "x-webauth-groups", "x-webauth-email", "x-webauth-role",
+                        "x-forwarded-client-cert", "x-client-cert", "ssl-client-cert", "x-ssl-cert",
+                        "x-ssl-client-cert", "x-ssl-client-verify", "x-ssl-client-dn",
+                        "x-ssl-client-s-dn", "x-ssl-client-i-dn", "x-client-dn",
+                        "client-cert", "client-cert-chain", "x-forwarded-tls-client-cert",
+                        "x-forwarded-tls-client-cert-info", "ssl-client-verify",
+                        "ssl-client-subject-dn", "ssl-client-issuer-dn", "ssl-client-s-dn",
+                        "ssl-client-i-dn",
+                        "x-http-method-override", "x-http-method", "x-method-override",
+                        "x-original-method"),
                 "the re-admittable subset decides which withheld names a headers_allow entry can bring"
                         + " back — a name added here silently becomes forwardable on request");
     }

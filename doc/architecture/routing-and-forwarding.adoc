@@ -78,7 +78,8 @@ enumeration of `Accept`, `Content-Type` or `Range`.
   Never-forward set] for the full request and response sets). The set holds the provenance and
   URL-override class (`X-Forwarded-Server`, `X-Original-URL`, `Fastly-Client-IP` and the rest),
   withheld for every peer, a trusted proxy included: the gateway is the only provenance authority an
-  upstream hears. `Authorization` and that class are the re-admittable members
+  upstream hears. `Authorization`, that class and the identity and method-override class (asserted user, client
+  certificate, method override) are the re-admittable members
   (`ConnectionHeaders.REQUEST_READMITTABLE`). A route re-admits one only by naming it in
   `headers_allow`, a *positive*-list, and only the named member crosses; forward-all and a
   negative-list never re-admit one. A mediated session bearer still overwrites a re-admitted
@@ -108,7 +109,11 @@ enumeration of `Accept`, `Content-Type` or `Range`.
 *The merge order encodes a strict precedence rule.* Outbound headers are merged into a
 *case-insensitively keyed* map (RFC 9110) in six steps: (1) mode copy minus never-forward strip, (2)
 rebuilt `Cookie`, (3) gateway-understood protocol set, (4) static `set_headers`, (5) regenerated
-forwarding headers, and (6) mediated session bearer. *Operator configuration beats client input*,
+forwarding headers, and (6) mediated session bearer. A header the client sent on several lines is
+copied with every line joined (`Authorization`, `Sec-Fetch-Site`, `Sec-Fetch-Mode` and `Sec-Fetch-Dest`,
+which the gateway judges by their first line, cross as that line alone), and the client's copy of a header its
+`Connection` field nominates is removed before step 4, a re-admitted member of the never-forward
+set excepted. *Operator configuration beats client input*,
 and *gateway-owned transport truth beats operator configuration*.
 
 [[_cookie_policy]]

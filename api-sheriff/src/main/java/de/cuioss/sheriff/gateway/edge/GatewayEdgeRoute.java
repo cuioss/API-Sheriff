@@ -30,6 +30,7 @@ import de.cuioss.http.forwarded.ForwardedResolverConfig;
 import de.cuioss.http.security.config.SecurityConfiguration;
 import de.cuioss.http.security.monitoring.SecurityEventCounter;
 import de.cuioss.sheriff.gateway.ApiSheriffLogMessages;
+import de.cuioss.sheriff.gateway.asset.PathConfinement;
 import de.cuioss.sheriff.gateway.auth.AuthBranch;
 import de.cuioss.sheriff.gateway.auth.AuthenticationStage;
 import de.cuioss.sheriff.gateway.auth.GatewayValidator;
@@ -468,6 +469,9 @@ public class GatewayEdgeRoute {
         // every asset source the assembler builds — so the request path performs no config lookup
         // and the sources hold an immutable map rather than a live view of configuration.
         Map<String, String> assetContentTypes = AssetSources.assetContentTypesOf(gatewayConfig);
+        // One confinement for every asset route, on the counter bound to the metrics registry below:
+        // a rejected asset path is counted where every other rejected path is.
+        PathConfinement assetConfinement = new PathConfinement(SecurityConfiguration.strict(), securityEventCounter);
 
         // The gateway-global egress-TLS settings (ADR-0040) are resolved ONCE here, with their WARNs,
         // and bound to every governed egress client: the per-tuple clients the assembler builds below
@@ -481,8 +485,8 @@ public class GatewayEdgeRoute {
                 filter -> SecurityPostures.securityPostureFor(filter, globalProfile, allowExtendedAscii),
                 egressClients::clientFor,
                 upstreamGuards::guardFor,
-                (asset, keepIdentityHeaders) -> AssetSources.assetSourceFor(asset, assetContentTypes,
-                        keepIdentityHeaders));
+                (asset, keepIdentityHeaders) -> AssetSources.assetSourceFor(asset, assetConfinement,
+                        assetContentTypes, keepIdentityHeaders));
         this.routes = assembled.routes();
         LOGGER.info(ApiSheriffLogMessages.INFO.ROUTE_TABLE_COMPILED, routes.size());
 

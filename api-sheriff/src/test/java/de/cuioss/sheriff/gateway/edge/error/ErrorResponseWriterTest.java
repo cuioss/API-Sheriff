@@ -33,7 +33,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.LongUnaryOperator;
 
-
 import com.fasterxml.jackson.databind.ObjectMapper;
 import de.cuioss.http.forwarded.ForwardedHeaderResolver;
 import de.cuioss.http.forwarded.ForwardedResolverConfig;
@@ -258,8 +257,8 @@ class ErrorResponseWriterTest {
                     () -> assertNull(response.headers().get(ALLOW), "the Allow header is dropped"),
                     () -> assertNull(response.headers().get(VARY), "the match.headers Vary is dropped"),
                     () -> assertNull(response.headers().get(SET_COOKIE), "the stage cookie is dropped"),
-                    () -> assertNull(response.headers().get(CACHE_CONTROL),
-                            "the no-store a cookie forced leaves with the cookie"));
+                    () -> assertEquals("no-store", response.headers().get(CACHE_CONTROL),
+                            "the uniform 404 is a problem document, which is never storable"));
         }
 
         @Test

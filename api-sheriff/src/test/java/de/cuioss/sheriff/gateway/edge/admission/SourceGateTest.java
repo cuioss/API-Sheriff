@@ -30,7 +30,6 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
-
 import com.fasterxml.jackson.databind.ObjectMapper;
 import de.cuioss.http.forwarded.ForwardedHeaderResolver;
 import de.cuioss.http.forwarded.ForwardedResolverConfig;
@@ -157,6 +156,8 @@ class SourceGateTest {
                 () -> assertTrue(retryAfter >= 1 && retryAfter <= BLOCK_SECONDS,
                         "Retry-After is the whole seconds left of the block: " + retryAfter),
                 () -> assertEquals("application/problem+json", response.headers().get("Content-Type")),
+                () -> assertEquals("no-store", response.headers().get("Cache-Control"),
+                        "a refusal is never a storable answer"),
                 () -> assertEquals(expectedBody, response.body()),
                 () -> assertEquals(1L, eventCounter.getCount(EventType.SOURCE_BLOCKED)),
                 () -> assertNotNull(blocked, "sheriff_errors_total carries SOURCE_BLOCKED under the no-route label"),

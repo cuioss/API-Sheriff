@@ -322,7 +322,8 @@ assumption -- that nothing else is ever mounted there -- is the one a context pa
 making. The cross-referenced discussion is in
 link:../user/context-path.adoc#_off_context_requests_answer_with_a_plain_404[The Context Path].
 
-=== The route table is matched against the raw path, prefix included
+[[_the_route_table_is_matched_against_the_raw_path_prefix_included]]
+=== The route table is matched against the full path, prefix included
 
 This was established by measurement during the run and is the one behaviour a reader is most likely
 to get wrong.

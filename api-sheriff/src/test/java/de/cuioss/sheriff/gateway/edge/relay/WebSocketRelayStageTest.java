@@ -401,6 +401,7 @@ class WebSocketRelayStageTest {
         UpgradeRejectedException rejected = assertInstanceOf(UpgradeRejectedException.class, failure.getCause());
         assertEquals(502, rejected.getStatus(), () -> rejectionReport(failure));
         MultiMap headers = rejected.getHeaders();
+        assertEquals("no-store", headers.get("Cache-Control"), "a refused upgrade is never a storable answer");
         assertEquals("nosniff", headers.get("X-Content-Type-Options"),
                 "a failed WebSocket handshake carries the route's X-Content-Type-Options header");
         assertEquals("DENY", headers.get("X-Frame-Options"),

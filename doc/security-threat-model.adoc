@@ -825,7 +825,16 @@ headers through once the gateway-owned never-relay set below has been applied --
 relay once the route's `cookies` policy has judged each `Set-Cookie` (<<gw-15>>). A third removal
 applies on both paths: the gateway-owned identity set (`Server`, `X-Powered-By`) is dropped on the
 proxy relay and in the asset envelope unless the route sets `keep_identity_headers: true`
-(<<gw-12>>). That direction is
+(<<gw-12>>). The asset envelope removes more, since an asset answer is the gateway's own: the source's
+`Location`, `Refresh`, `WWW-Authenticate`, `Strict-Transport-Security` and every `Access-Control-*`
+header, and on an authenticated asset every storage directive beside the forced `no-store`; the
+gateway's own headers replace a source header of the same name there under both `header_modes`. On
+both paths the gateway's `Vary` is merged with the source's and never replaces it, and the asset
+fetch keeps every line of a repeated origin header, so a shared cache keeps every dimension either
+side declared. The envelope also removes the fields by which an answer binds the whole origin
+(`Service-Worker-Allowed`, `Clear-Site-Data`, `NEL`, `Report-To`, `Reporting-Endpoints`, `Alt-Svc`,
+`X-Accel-Redirect`, `X-Sendfile`); that list is bounded by knowledge, and a field outside it passes
+unless the gateway emits one of the same name. That direction is
 bounded by *which names* cross rather than by re-checking their characters, so the residual is
 scoped to a configured upstream that is already inside the gateway's trust boundary rather than
 to client-supplied input. Never let a client `Connection:` header steer stripping of framing or
@@ -846,12 +855,25 @@ upstream would have received.
 The hop-by-hop and trust-header lists are *gateway-owned and enumerated in full per direction*,
 never derived from a sibling list and never taken from what a client names
 (link:adr/0037-The_gateway-owned_header_sets_are_enumerated_per_direction_and_bounded_by_knowledge.adoc[ADR-0037]).
+One removal does follow what the client names: the client's own copy of a header that its
+`Connection` field nominates is not forwarded (RFC 9110, section 7.6.1). It is applied to what was
+copied from the client only, before `set_headers`, the regenerated forwarding headers and the
+mediated bearer are merged, so a nomination removes nothing the gateway adds. A `Connection`
+token that names one of the nine framing and forwarding headers the framing gate protects is refused
+before it (<<gw-02>>), and a nomination never removes a member of the never-forward set that the
+route's positive-list re-admitted: a client cannot delete the statement of a trusted component in
+front of the gateway by naming it. A request header sent on several lines is forwarded with every
+line, joined with a comma, so a list-valued field is not cut short. Two kinds of header are
+excepted, each forwarded as the one value the gateway judged: `Authorization`, `Sec-Fetch-Site`,
+`Sec-Fetch-Mode` and `Sec-Fetch-Dest` cross as their first line alone, the line the gateway validated, and `Cookie` is rebuilt
+from the pairs the route's `cookies` block admits.
 Two properties carry this control:
 
 * *The request-direction never-forward set applies under every forward mode* -- including the
   permissive forward-all baseline. Its members are listed once, in
   link:configuration/routing-and-forwarding.adoc#_never_forward_set[the never-forward section of the configuration
-  reference]. `Authorization` and the provenance and URL-override class are its re-admittable
+  reference]. `Authorization`, the provenance and URL-override class and the identity and
+  method-override class are its re-admittable
   members (`ConnectionHeaders.REQUEST_READMITTABLE`), each only on a route whose `headers_allow`
   positive-list names it; forward-all and a negative-list never re-admit one (GW-04). No route
   configuration re-admits the hop-by-hop, framing or gateway-owned names from the request. The one path around the set is an operator's *static*
@@ -946,6 +968,20 @@ configuration reference], where `DocumentedHeaderSetsContractTest` binds the lis
 proxy exactly as from a direct client: the gateway is the only provenance authority an upstream
 hears. A route re-admits one only by naming it in `headers_allow`
 (`ConnectionHeaders.REQUEST_READMITTABLE`); forward-all and a negative-list never do.
+
+*Identity and method claims are withheld the same way.* The identity and method-override class --
+the names by which a component in front of an upstream asserts the authenticated user
+(`X-Forwarded-User`, `X-Remote-User` and the rest), the client certificate
+(`X-Forwarded-Client-Cert`, `X-SSL-Client-*`) or another method than the one on the request line
+(`X-HTTP-Method-Override` and its spellings), listed in the same section of the configuration
+reference -- sits in the never-forward set for every peer. The class is an enumeration of the names
+the gateway knows, not a pattern: a header of the same kind that is not listed there, such as the
+principal headers of a cloud platform, crosses as an ordinary client header unless the route
+withholds it. A client that sends one cannot make an
+upstream read it as an identity the gateway established or run a method the route's verb gate did
+not admit. A route whose upstream needs one from a trusted component in front of the gateway
+re-admits it by naming it in `headers_allow`, and only that name crosses
+(`ForwardPolicyClientHeaderIntegrityTest`, `ProvenanceHeaderPolicyIT`).
 
 *Trusted-proxy breadth below trust-all is warned, not refused, and the residual is chosen rather than
 safe*
@@ -1062,19 +1098,28 @@ explicit list also pins the allowance against a later `jwks.url` edit. Operators
 egress-restrict the gateway and avoid pointing a topology alias at link-local/metadata ranges.
 
 The `source: upstream` asset action (link:adr/0014-asset-serving-terminal-action.adoc[ADR-0014])
-reuses this exact posture rather than opening a parallel fetch stack: a fixed, boot-resolved
-topology upstream (never selected by request content), the `http`/`https` scheme allowlist,
-`followRedirects(NEVER)`, and a bounded response size and read/connect timeout. A hostile asset
-upstream can therefore neither redirect the fetch to an internal address nor be chosen by the
-client; its response metadata is additionally overridden by the gateway-owned asset envelope
-(fixed content type, stripped `Set-Cookie`, forced `no-store` for authenticated access).
+fetches through a dedicated JDK client that carries the same data-plane controls: a fixed,
+boot-resolved topology upstream (never selected by request content), the `http`/`https` scheme
+allowlist, `followRedirects(NEVER)`, a 10 MiB response cap, a 5 s connect timeout and a 10 s
+deadline for the whole exchange, response body included. It is a second outbound client: it has no
+connection pool shared with the proxy, no circuit breaker, no `egress_tls` setting and no
+`EgressPolicy`. A hostile asset upstream can therefore neither redirect the fetch to an internal
+address nor be chosen by the client, and it can neither redirect nor challenge the client by a
+status or a header (the body of a `200` it serves is content of the gateway's origin, as every asset is): an origin
+`3xx`, `401` or `407` is answered `502`, and `Location`, `Refresh`, `WWW-Authenticate`,
+`Strict-Transport-Security` and every `Access-Control-*` header are stripped from what is relayed.
+The gateway-owned asset envelope fixes the content type, strips `Set-Cookie`, forces `no-store` on
+authenticated access and removes every other storage directive there, as it does on every asset
+answer of an error status; each security header the gateway emits replaces the origin's header of
+that name, and `Vary` is merged.
 
 *Status:* COVERED. No request-controlled upstream exists; that is a property of the design -- the
 route table holds the resolved upstream and no stage writes it -- and no test proves the absence.
 The parts that can fail are tested: `TopologyResolverTest` refuses a topology alias with a
 non-`http(s)` scheme; `RoutingAndResponseHeadersIT` receives an upstream redirect at the client,
 against the native image, with its `Location` rewritten or untouched and never followed;
-`UpstreamAssetSourceTest` asserts that the asset source returns an upstream `302` as it is, refuses
+`UpstreamAssetSourceTest` asserts that the asset source answers an upstream `302` with `502` and
+without its `Location`, refuses
 a non-allowlisted scheme without a fetch, and bounds the response size and the timeout. The JWKS
 allowance is pinned by the tests the assertion names. The address checks of `EgressPolicy` itself
 are proven by token-sheriff's own suite, in its repository.
@@ -1082,7 +1127,9 @@ are proven by token-sheriff's own suite, in its repository.
 *Assertion.* No request input (path, header, body) can change the resolved upstream host; a
 topology alias with a non-http(s) scheme fails boot; the data-plane client does not follow
 upstream 3xx to a new host; the upstream asset source honours the same no-redirect and
-fixed-topology guarantees and bounds the response size and timeout. On the JWKS leg, an issuer whose
+fixed-topology guarantees and bounds the response size and the whole exchange (10 s, body
+included), and answers an origin `3xx`, `401` or `407` with `502`
+(`UpstreamAssetSourceTest`, `UpstreamAssetBodyDeadlineTest`). On the JWKS leg, an issuer whose
 explicit `allowed_egress_hosts` names a host other than its `jwks.url` host keeps its key set refused
 against a private-address IdP, and the same gateway with only that key removed loads the key set
 through the derived allowance (`JwksEgressMismatchIT`, against the native image, with that
@@ -1511,11 +1558,20 @@ A relay is as exposed as its slowest side. Each case below is bounded in the edg
 | `ResponseStageStalledClientTest` (`idleGrpcCallOfAFinishedUpstreamIsEnded`)
 
 | A WebSocket side that does not read, a client that floods pings without reading the answers included
-| The gateway relays no further frame in either direction and stops reading from the side that takes
-  nothing until it takes frames again; what waits for that side is bounded by the write buffer of its
-  channel. The relay's idle timeout ends the relay and returns its permits
+| The gateway relays no further frame in either direction and pauses the connection it would read
+  from until the side that takes nothing takes frames again. What then waits in the gateway is the
+  write buffer of the channel that takes nothing and the frames already read when the pause took
+  effect; it does not grow while the pause lasts, also when the relay is held back again and again
+  with frames still queued. A relay that ends while it is held back releases both legs, so its close
+  completes with a peer that answers it. A peer that answers nothing is not waited for: from its end
+  on the relay keeps the connection of a side that takes no bytes paused, so pings sent after the
+  end are not answered into a buffer nobody empties, and it closes whatever is left of both
+  connections ten seconds after its end. The relay's idle timeout ends the relay and returns its
+  permits
 | `WebSocketRelayContractTest` (`pingFloodFromANonReadingClientIsHeldBack`,
-  `nonReadingClientHoldsTheUpstreamBack`, `nonReadingUpstreamHoldsTheClientBack`, with
+  `nonReadingClientHoldsTheUpstreamBack`, `nonReadingUpstreamHoldsTheClientBack`,
+  `floodStaysHeldBackAcrossRepeatedHolds`, `closeWhileHeldBackCompletesWithAClientThatAnswers`,
+  `closeWhileHeldBackEndsAClientThatNeverReads`, with
   `pingsFromAReadingClientAllPass` as the control)
 
 | An upstream that accepts a WebSocket connection and never answers the handshake
@@ -1544,10 +1600,9 @@ A relay is as exposed as its slowest side. Each case below is bounded in the edg
 
 *Residual.* An HTTP/2 client whose TCP connection takes nothing holds the reset of its stream unsent
 as well. Its stream is ended in the gateway and the upstream exchange is released, but the connection
-itself stays until the listener's idle timeout closes it. The same holds for the connection of a
-WebSocket peer that reads nothing: the relay ends at its idle timeout and its permits come back, while
-the close frame written to that peer waits for a flush, so its connection stays until the peer takes
-it or the listener's idle timeout closes it.
+itself stays until the listener's idle timeout closes it. For a WebSocket peer that reads nothing,
+the relay ends at its idle timeout and its permits come back; the close frame written to that peer
+waits for a flush, and the relay closes what is left of the connection ten seconds after it ended.
 
 The read-stall bound is a fixed 30 s and is not metered: the cut-off is written to the debug log only.
 A client that drains its queue once in every 30 s is served for as long as it keeps that up, and
@@ -1560,6 +1615,21 @@ An upstream's HTTP/1.x pool holds up to `edge_hardening.admission_cap` connectio
 one caller can open that many connections to one upstream; the circuit breaker and the admission cap
 are the only bounds on it. A WebSocket dial whose client left is not cancelled: it holds a dialer
 connection until the upstream answers or the 10 s handshake bound ends it, outside both permit pools.
+The WebSocket dialer sets no wait-queue bound, unlike the HTTP clients: it may open as many
+connections as the relay sub-budget admits relays, so a dial waits only while a dialer connection
+whose relay permit is already returned is still held -- that of a relay that ended, or that of a
+dial whose client left. The relay sub-budget therefore bounds the dials whose client is still
+there, not every dial in flight: each abandoned one adds a connection and, for a later dial, a
+wait of at most the 10 s handshake bound.
+
+A call that a client cancels is forwarded to an HTTP/2 upstream as `RST_STREAM`. The client for such
+an upstream opens a further connection only once 100 streams are open at the same time, so the
+resets of calls that are cancelled one after the other -- by one client or by many -- travel on one
+connection (`EgressClientsTest`: `callsCancelledInSequenceResetOnOneConnection`,
+`streamsPastTheBoundUseAFurtherConnection`). An upstream that ends a connection for the number of
+resets it carried, as this gateway's own listener does at 200 in 30 s, then ends every call in
+flight on that connection. The gateway neither limits nor spreads the resets it forwards; this
+coupling is an open residual.
 The `Sec-WebSocket-Protocol` offer of the client reaches the upstream whatever the route's forward
 policy says of that header.
 
@@ -1820,9 +1890,10 @@ stream-idle bound]):
 * *A body that keeps arriving.* A body that has not ended 25 s after its upstream attempt started is
   ended there, 5 s before the guard's timeout. Before the response head the dispatch is answered
   `408` (`REQUEST_BODY_TIMEOUT`) and is attributed to the request: the breaker records it as neutral,
-  neither a failure nor a success, and the retry predicate refuses it. After the head the upstream request is reset and the
-  relayed response is ended through the one end rule with the status the upstream sent, also when no
-  body byte of the upstream had been relayed yet; such an answer, whose head was not yet written, is
+  neither a failure nor a success, and the retry predicate refuses it. After the upstream's response head the upstream request is reset. A
+  relayed response whose own head is still unwritten is ended through the one end rule with the status the upstream sent and no
+  body; one whose head is written is aborted, never ended as if it were whole -- an HTTP/1.x connection is closed without
+  the terminating chunk, an HTTP/2 stream is reset with `CANCEL`, a code the transport does not count against its bound on sent resets, so answers an upstream cuts off cannot end the connection other streams share. The first kind of answer, whose head was not yet written, is
   made unstorable -- `Cache-Control: no-store`, with every field a cache could store it by removed:
   the freshness fields `Expires`, `Age` and `X-Accel-Expires`, the validators `ETag` and
   `Last-Modified`, and every cache-targeted directive -- each field whose name ends in
@@ -2671,7 +2742,11 @@ encoded slash, mixed/double encoding, `%00`, overlong UTF-8, backslash, and `..;
 gateway confines the normalized path under the configured root/prefix and rejects any escape.
 Honouring the Gravitee lesson, an enumerated traversal/encoding regression corpus
 (`PathConfinementTest`) asserts the whole *class* is closed for the shared confinement, not one
-spelling.
+spelling. A rejection of the confinement is counted on the gateway's shared security-event counter,
+like every other path rejection. Inside the root, a `source: directory` route serves no hidden name:
+a confined path with a segment that begins with `.` -- `.git`, `.env`, `.htpasswd` in a mounted
+bundle -- is a `404` whether or not the file exists, with `.well-known` as the one exception
+(`DirectoryAssetSourceTest`).
 
 *Status:* COVERED. Part of the failure class is eliminated outright -- no SQL, no SAML, no
 management endpoints -- and the surfaces that do exist are owned by code. The loader builds no
@@ -5768,7 +5843,9 @@ compile-checked classification. A new event type or exit fails compilation until
 eligible set is a missing scope or failed CSRF check (`403`), an unrouted address, a `Host`
 reserved for passthrough or a `source: directory` asset miss (`404`), a method outside the route's
 allowlist (`405`), a body over the route cap (`413`), an upstream failure, an
-open circuit or an upstream timeout (`502`/`503`/`504`), and a failed OIDC callback. On an address
+open circuit, a full upstream connection queue, a login start refused because the
+pending-authorization store is full or an upstream timeout (`502`/`503`/`504`), and a failed OIDC
+callback. On an address
 no route serves, the two `404`s of the unrouted address and of a reserved `Host` negotiate alike,
 so the body shape does not tell them apart
 (link:adr/0059-Routing_rejections_report_under_their_own_ROUTING_problem_category.adoc[ADR-0059]). Every relayed
@@ -5800,17 +5877,17 @@ outstanding hardening work (next section). No row is a GAP.
 | <<gw-01>> | One canonical path for routing+auth+forward (+ encoded-slash under every profile; a path parameter refused unless the gateway-wide profile is `lenient`, where the bypass is an accepted residual risk); the query validated in the raw form it is forwarded in, forward lists matched on the decoded name | cui-http (canonical path, path-parameter policy, parameter pipelines) + gateway pipeline invariant + ADR-0024 + ADR-0047 | PARTIAL
 | <<gw-02>> | Reject ambiguous HTTP framing; nothing behind a rejected request is processed; a bodyless method never carries a body upstream on any protocol; a declared length frames the forwarded body exactly; an upstream request whose inbound body failed is reset and its connection not reused, reported as the client-attributed `INBOUND_BODY_ABORTED`, which the route's circuit breaker records as neutral, neither a failure nor a success | Gateway (`FramingGate`, `ConnectionRetirement`, `ResponseEnds`, `DispatchStage`, `UpstreamCircuitBreaker`) + HTTP transport (cui-http out of scope) | PARTIAL (pinned for HTTP/1.1 and HTTP/2, the h2->h1 declared-length framing included; the upstream reset is pinned against an HTTP/1.1 upstream only)
 | <<gw-03>> | Header CR/LF reject; `strict` refuses a query value decoding to CR/LF; per-direction gateway-owned never-forward sets; hop-by-hop cannot strip framing/trust | cui-http (CR/LF) + gateway (`SecurityProfile.STRICT`, `ConnectionHeaders`, ADR-0037) | PARTIAL
-| <<gw-04>> | TCP-peer forwarded gate over every resolver input, `X-Proxy*` included; regenerate; CIDR validation; breadth warned beyond one provisioned network (chosen `/16` / `/48` residual, same rules for an environment-supplied range); the whole forwarding-name equivalence class withheld under every forward mode; the provenance and URL-override class withheld for every peer, re-admittable only by a `headers_allow` naming it; no forwarded scheme, host, port or prefix honoured | cui-http resolver + ADR-0003 + ADR-0044 + gateway (peer gate, `ForwardPolicyStage` resolver-input mask, trust-all rejection, `ApiSheriff-102`, `ConnectionHeaders`) | COVERED
+| <<gw-04>> | TCP-peer forwarded gate over every resolver input, `X-Proxy*` included; regenerate; CIDR validation; breadth warned beyond one provisioned network (chosen `/16` / `/48` residual, same rules for an environment-supplied range); the whole forwarding-name equivalence class withheld under every forward mode; the provenance and URL-override class and the identity and method-override class withheld for every peer, re-admittable only by a `headers_allow` naming the member; no forwarded scheme, host, port or prefix honoured | cui-http resolver + ADR-0003 + ADR-0044 + gateway (peer gate, `ForwardPolicyStage` resolver-input mask, trust-all rejection, `ApiSheriff-102`, `ConnectionHeaders`) | COVERED
 | <<gw-05>> | Fixed topology upstream; scheme allowlist; egress-policy (control plane) with the JWKS allowance derived from the `jwks.url` host unless an authoritative explicit list is declared (accepted SSRF trade-off, certificate trust unchanged); upstream-asset reuse (no redirect, bounded) | ADR-0004 / ADR-0014 / ADR-0011 / token-sheriff `EgressPolicy` | COVERED
 | <<gw-06>> | Fail-closed SNI/mTLS; verify upstream certs by default; test behaviour not flag | ADR-0017 (front listener) + ADR-0040 (`egress_tls`: upstream verify behaviour-tested, trust profile fail-closed) + ADR-0041 (`jwks_verify_hostname` bound and behaviour-tested; `jwks.tls_profile` collision refused at boot on `http` sources) + ADR-0045 (`oidc_verify_hostname` / `oidc_tls_profile` bound and behaviour-tested on the BFF back-channel; collision refused at boot) + `EgressTlsPostureArchTest` (explicit posture on the mapped egress TLS clients) | PARTIAL (fail-closed SNI, ClientHello reassembly and the mTLS requirement pinned; no test presents a punycode SNI)
 | <<gw-07>> | Streaming + body cap; idle timeout; connection cap (`quarkus.http.limits.max-connections`); admission cap; YAML limits | Gateway (cui-http no streaming body) -- ADR-0006 | PARTIAL
 | <<gw-07-jwks-refresh>> | Unknown key id: at most one JWKS refresh per issuer per `jwks.unknown_kid_refresh_window_seconds` (`5`-`3600`, default `30`), claimed on arrival, never on a request thread; a refresh published only when its key ids include one that neither the loaded set nor a replaced one still inside its grace period held when the window was claimed, and the loaded set has not moved since (an equal, shrunk or empty set, one that only brings back the replaced set's keys, and one fetched while the loaded set moved, discarded); the replaced key set kept for `jwks.key_rotation_grace_period_seconds` (`0`-`3600`); window and grace deadline on a monotonic clock; `jwks.refresh_interval_seconds` (`60`-`86400`) bounds the background re-fetch; the opt-in `jwks.max_staleness_seconds` (`60`-`604800`, omitted = off) bounds how long a loaded key set stays usable while refreshes fail, a stale-degraded issuer rejected fail-closed and read not loaded by readiness (see <<bff-07>>); all four keys bounded at boot and refused on a `file` source; `ApiSheriff-136` limited to one record per window | Gateway (`RetryingJwksLoader`, `TokenValidatorProducer`) + configuration validator -- ADR-0063 | COVERED (an invented key id can bring forward the end of an older replaced key set's grace period on a real key-set change, at most once per issuer per window, accepted)
 | <<gw-07-upstream-ports>> | A gateway-closed HTTP/1.1 upstream connection is closed abortively (`SO_LINGER 0`) and holds no local port in `TIME_WAIT`; the gateway's reset after a complete response falls outside the guarded call and is not counted by the breaker; its `StreamResetException` leaves no `ERROR` record | Gateway (`EgressClients` upstream client, `DispatchStage`) -- ADR-0066 | COVERED (no test observes the gateway's `TIME_WAIT` sockets; the benchmark proof is a recorded run, not a standing guard; the abortive close is pinned for the early answer and the client abort, not for the request-body idle timeout or deadline)
-| <<gw-07-request-body>> | A body that stops ends after 10 s without progress (`408`); a body not ended 25 s after its attempt started ends there -- `408` before the response head, the relayed response ended after it -- neutral to the breaker, neither a failure nor a success, and never retried; the pool wait is not counted by the idle timeout but counts towards the deadline, and a deadline that passed while the body was not being read ends it once it is read again; until its upstream answers, a gRPC call whose next complete request message does not arrive within 10 s ends as the client's `INBOUND_BODY_ABORTED` (`client-idle`) and one whose client still holds its request stream open 25 s after its attempt handed the body over, never later than 29 s after the attempt started, ends as the client's `REQUEST_BODY_TIMEOUT`, rendered `DEADLINE_EXCEEDED`, both neutral to the breaker; a wait for an upstream connection is bounded at 10 s behind a wait queue bounded by `admission_cap`, a 5 s dial timeout and a 4 s TLS-handshake timeout, so a dispatched gRPC call has at least 19 s left before its cap when its attempt obtains its connection, and hands its body over in the callback that receives that connection, without a further wait; an attempt the full queue refuses ends unsent as the gateway's `UPSTREAM_POOL_SATURATED` (`503`), neutral to the breaker, and one whose wait reaches the 10 s ends unsent as the upstream's `UPSTREAM_TIMEOUT` (`504`, gRPC `DEADLINE_EXCEEDED`), counted by the breaker and never retried; a client that leaves ends its dispatch at once, neutral to the breaker, its queued wait keeping its slot until it is handed a connection, reset unsent, or the 10 s passes; every client-ended outcome is neutral to the gateway's own breaker (`UpstreamCircuitBreaker`), so it neither dilutes the closed window nor closes a half-open breaker; the guard's 30 s timeout is reached only as the upstream's, in two ways: by an upstream holding a complete, half-closed request, or by an upstream that stops taking data mid-request and takes no more within the 30 s -- while that backpressure pauses the request stream the message bound is not counted, and the pre-response deadline keeps counting but ends the call only once the upstream takes data again, then as the upstream's `UPSTREAM_TIMEOUT` (`UpstreamStalledRequest`), counted by the breaker, only when the upstream had held the stream paused without a break for at least the fixed 10 s stall threshold, and as the client's `REQUEST_BODY_TIMEOUT` after a shorter, flow-control pause -- so a client out-sending a healthy upstream cannot open its breaker; one silent in both directions for five minutes after its headers ends with `DEADLINE_EXCEEDED`; a refused or client-reset queued HTTP/2 upload returns its connection-window credit and its permit; every value a fixed constant | Gateway (`DispatchStage`, `GrpcDispatchStage`, `EgressClients`, `UpstreamCircuitBreaker`, `UpstreamGuards`, `EdgeHardeningOptions`, `ResponseStage`, `TerminalDispatch`, `RejectionReporter`, `ResponseEnds`) -- ADR-0060 | PARTIAL (no test observes the public `dispatchGrpc` handing its fixed five-minute stream-idle bound to the overload the tests drive)
+| <<gw-07-request-body>> | A body that stops ends after 10 s without progress (`408`); a body not ended 25 s after its attempt started ends there -- `408` before the response head; after it an unwritten answer ended with the upstream's status, a partly written one aborted -- neutral to the breaker, neither a failure nor a success, and never retried; the pool wait is not counted by the idle timeout but counts towards the deadline, and a deadline that passed while the body was not being read ends it once it is read again; until its upstream answers, a gRPC call whose next complete request message does not arrive within 10 s ends as the client's `INBOUND_BODY_ABORTED` (`client-idle`) and one whose client still holds its request stream open 25 s after its attempt handed the body over, never later than 29 s after the attempt started, ends as the client's `REQUEST_BODY_TIMEOUT`, rendered `DEADLINE_EXCEEDED`, both neutral to the breaker; a wait for an upstream connection is bounded at 10 s behind a wait queue bounded by `admission_cap`, a 5 s dial timeout and a 4 s TLS-handshake timeout, so a dispatched gRPC call has at least 19 s left before its cap when its attempt obtains its connection, and hands its body over in the callback that receives that connection, without a further wait; an attempt the full queue refuses ends unsent as the gateway's `UPSTREAM_POOL_SATURATED` (`503`), neutral to the breaker, and one whose wait reaches the 10 s ends unsent as the upstream's `UPSTREAM_TIMEOUT` (`504`, gRPC `DEADLINE_EXCEEDED`), counted by the breaker and never retried; a client that leaves ends its dispatch at once, neutral to the breaker, its queued wait keeping its slot until it is handed a connection, reset unsent, or the 10 s passes; every client-ended outcome is neutral to the gateway's own breaker (`UpstreamCircuitBreaker`), so it neither dilutes the closed window nor closes a half-open breaker; the guard's 30 s timeout is reached only as the upstream's, in two ways: by an upstream holding a complete, half-closed request, or by an upstream that stops taking data mid-request and takes no more within the 30 s -- while that backpressure pauses the request stream the message bound is not counted, and the pre-response deadline keeps counting but ends the call only once the upstream takes data again, then as the upstream's `UPSTREAM_TIMEOUT` (`UpstreamStalledRequest`), counted by the breaker, only when the upstream had held the stream paused without a break for at least the fixed 10 s stall threshold, and as the client's `REQUEST_BODY_TIMEOUT` after a shorter, flow-control pause -- so a client out-sending a healthy upstream cannot open its breaker; one silent in both directions for five minutes after its headers ends with `DEADLINE_EXCEEDED`; a refused or client-reset queued HTTP/2 upload returns its connection-window credit and its permit; every value a fixed constant | Gateway (`DispatchStage`, `GrpcDispatchStage`, `EgressClients`, `UpstreamCircuitBreaker`, `UpstreamGuards`, `EdgeHardeningOptions`, `ResponseStage`, `TerminalDispatch`, `RejectionReporter`, `ResponseEnds`) -- ADR-0060 | PARTIAL (no test observes the public `dispatchGrpc` handing its fixed five-minute stream-idle bound to the overload the tests drive)
 | <<gw-07-sni-front>> | SNI front listener: a connection without a complete ClientHello closed 10 s after accept; at most 1024 undecided connections, one beyond the cap closed at accept (pre-route buffers bounded at about 96 MiB); at most 256 of them per source -- an IPv4 address, the /64 prefix of an IPv6 address -- one beyond its source's share closed at accept; the dial window inside the cap, a routed connection keeping its slots until the backend dial settles, bounded by the resolver's name lookup (with the Quarkus resolver defaults in effect, at most 5 s x 4 queries x (search domains + 1)) plus a fixed 10 s connect timeout; at most 128 connections dialing one passthrough backend, one beyond that dial budget closed at the route decision undialed; every refusal counted on `sheriff_front_connections_refused_total{reason}` (`cap` / `source_share` / `dial_budget`) and logged as `WARN ApiSheriff-146` at most once per 60 s per reason; a per-connection incremental ClientHello parse; both relay legs closed after the derived relay idle timeout -- the longest of `quarkus.http.idle-timeout`, the gRPC stream-idle bound and the longest WebSocket idle timeout, plus 60 s; no gateway configuration key sets any of the front's bounds | Gateway (`SniFrontListener`, `ClientHelloSniParser`, `PassthroughRelay`, `TlsEdgeProducer`) | COVERED (no integration test exercises the cap, the dial budget or the relay idle timeout)
 | <<gw-07-relay-failure-reset>> | A relay that fails to start or fails after the hand-over resets the upstream exchange once before the client is answered, so a client that leaves mid-body cannot keep a pooled upstream connection leased | Gateway (`TerminalDispatch`) | COVERED (driven against an HTTP/1.1 upstream only)
 | <<gw-07-slow-upstream>> | A slow upstream: dial 5 s, TLS handshake 4 s, connection wait 10 s and a 30 s per-attempt bound on the response head, each counted by the breaker; a gRPC call silent in both directions ended after five minutes; a WebSocket handshake bounded at 10 s; every value a fixed constant | Gateway (`EgressClients`, `DispatchStage`, `UpstreamGuards`, `UpstreamCircuitBreaker`, `ResponseStage`) -- ADR-0060 | PARTIAL (no gateway timer bounds the body of a relayed HTTP response after its head; an upstream that trickles it holds its admission permit)
-| <<gw-08>> | Per-connection transport bounds pinned as fixed constants: at most 100 concurrent streams, a 16 KiB header-list bound announced on every data-plane listener (`CONTINUATION` included; a decoded list past it answered `431` with its stream reset, only a compressed block past 1.25 times it ending the connection), the Rapid-Reset guard at the transport default of 200 client resets per 30 s (never raised), the gateway's own `NO_ERROR` resets uncounted while the transport's other sent resets (`STREAM_CLOSED`, `REFUSED_STREAM`, the reset after a `431`) count against Netty's encoder-side limit; `HTTP2-Settings`, `Upgrade` and `Connection` never forwarded; h2->h1 framed by the declared length; the gRPC upstream leg inherits the inbound bounds | Gateway (`EdgeHardeningOptions`, `ConnectionHeaders`, `DispatchStage`) on the HTTP transport -- ADR-0060, ADR-0066 | COVERED
+| <<gw-08>> | Per-connection transport bounds pinned as fixed constants: at most 100 concurrent streams, a 16 KiB header-list bound announced on every data-plane listener (`CONTINUATION` included; a decoded list past it answered `431` with its stream reset, only a compressed block past 1.25 times it ending the connection), the Rapid-Reset guard at the transport default of 200 client resets per 30 s (never raised), the gateway's own `NO_ERROR` resets and the `CANCEL` reset of a cut-off relayed answer uncounted while the transport's other sent resets (`STREAM_CLOSED`, `REFUSED_STREAM`, the reset after a `431`) count against Netty's encoder-side limit; `HTTP2-Settings`, `Upgrade` and `Connection` never forwarded; h2->h1 framed by the declared length; the gRPC upstream leg inherits the inbound bounds | Gateway (`EdgeHardeningOptions`, `ConnectionHeaders`, `DispatchStage`) on the HTTP transport -- ADR-0060, ADR-0066 | COVERED
 | <<gw-09>> | WebSocket Origin validation on upgrade; allowlist mandatory at boot on bearer and session routes, and on a `require: none` route that re-admits `Authorization` through `forward.headers_allow` or forwards a cookie; session cookie `SameSite=Lax`; a request that is no valid opening handshake refused `405`/`426`/`400`/`413` before tracking, relay permit or dial; a failed client upgrade always answered -- `502` where Vert.x has not answered it itself | ADR-0015 + configuration validator + `OriginValidationStage` + `WebSocketUpgradeGate` + `WebSocketRelayStage` | COVERED
 | <<gw-10>> | No admin API / no scripting / no default creds | Design | ELIMINATED
 | <<gw-11>> | No SQL/SAML/mgmt endpoints; no file path built from a configuration value; secrets rule on the raw scalar; asset-path handling (canonicalize-then-confine + corpus) | Design / `ConfigLoader` / ADR-0014 (`PathConfinement`) | COVERED

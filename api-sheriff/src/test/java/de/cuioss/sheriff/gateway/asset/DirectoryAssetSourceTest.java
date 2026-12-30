@@ -27,7 +27,8 @@ import java.nio.file.SecureDirectoryStream;
 import java.util.Map;
 import java.util.stream.Stream;
 
-
+import de.cuioss.http.security.config.SecurityConfiguration;
+import de.cuioss.http.security.monitoring.SecurityEventCounter;
 import de.cuioss.sheriff.gateway.config.model.AccessLevel;
 import de.cuioss.sheriff.gateway.config.model.HttpMethod;
 import org.junit.jupiter.api.BeforeEach;
@@ -72,7 +73,7 @@ class DirectoryAssetSourceTest {
     }
 
     private DirectoryAssetSource publicSource() {
-        return new DirectoryAssetSource(root, AccessLevel.PUBLIC, null, null, Map.of());
+        return new DirectoryAssetSource(root, AccessLevel.PUBLIC, null, null, new PathConfinement(), Map.of());
     }
 
     @Test
@@ -89,6 +90,72 @@ class DirectoryAssetSourceTest {
                 () -> assertEquals(AssetResponseEnvelope.NOSNIFF,
                         served.headers().get(AssetResponseEnvelope.CONTENT_TYPE_OPTIONS),
                         "nosniff is always set"));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {".env", ".git/config", "assets/.htpasswd", ".hidden/page.html", ".well-knownx/a.txt"})
+    @DisplayName("Should answer 404 for a path with a hidden segment although the file exists (QR-183)")
+    void shouldNotServeAHiddenName(String subPath) throws Exception {
+        Path hidden = root.resolve(subPath);
+        Files.createDirectories(hidden.getParent());
+        Files.writeString(hidden, SECRET);
+
+        AssetSource.Served served = publicSource().serve(HttpMethod.GET, subPath);
+
+        assertAll(
+                () -> assertEquals(NOT_FOUND, served.status(), "a dotfile under the root is not an asset"),
+                () -> assertEquals(0, served.body().length, "no byte of it is served"));
+    }
+
+    @Test
+    @DisplayName("Should serve a file under .well-known, the one hidden segment a web root publishes")
+    void shouldServeWellKnown() throws Exception {
+        Files.createDirectories(root.resolve(".well-known"));
+        Files.writeString(root.resolve(".well-known/security.txt"), "Contact: mailto:security@example.org");
+
+        AssetSource.Served served = publicSource().serve(HttpMethod.GET, ".well-known/security.txt");
+
+        assertEquals(OK, served.status());
+    }
+
+    @Test
+    @DisplayName("Should not serve a hidden file below .well-known")
+    void shouldNotServeAHiddenNameBelowWellKnown() throws Exception {
+        Files.createDirectories(root.resolve(".well-known"));
+        Files.writeString(root.resolve(".well-known/.secret"), SECRET);
+
+        AssetSource.Served served = publicSource().serve(HttpMethod.GET, ".well-known/.secret");
+
+        assertEquals(NOT_FOUND, served.status());
+    }
+
+    @Test
+    @DisplayName("Should answer a write verb 405 with Allow: GET, HEAD (QR-098)")
+    void shouldNameTheAllowedMethodsOnA405() {
+        AssetSource.Served served = publicSource().serve(HttpMethod.POST, "index.html");
+
+        assertAll(
+                () -> assertEquals(METHOD_NOT_ALLOWED, served.status()),
+                () -> assertEquals("GET, HEAD", served.headers().get("Allow"),
+                        "RFC 9110 section 15.5.6 requires Allow on a 405"));
+    }
+
+    @Test
+    @DisplayName("Should count a rejected asset path on the counter the confinement was built on (QR-097)")
+    void shouldCountARejectionOnTheSharedCounter() {
+        SecurityEventCounter shared = new SecurityEventCounter();
+        DirectoryAssetSource source = new DirectoryAssetSource(root, AccessLevel.PUBLIC, null, null,
+                new PathConfinement(SecurityConfiguration.strict(), shared), Map.of());
+
+        AssetSource.Served refused = source.serve(HttpMethod.GET, "assets/..%2f..%2fsecret.txt");
+        long afterRefusal = shared.getTotalCount();
+        AssetSource.Served served = source.serve(HttpMethod.GET, "index.html");
+
+        assertAll(
+                () -> assertEquals(NOT_FOUND, refused.status()),
+                () -> assertTrue(afterRefusal > 0, "the rejection is counted where an operator reads it"),
+                () -> assertEquals(OK, served.status()),
+                () -> assertEquals(afterRefusal, shared.getTotalCount(), "a served path counts nothing"));
     }
 
     @Test
@@ -186,7 +253,7 @@ class DirectoryAssetSourceTest {
     @DisplayName("Should serve an operator-declared extension with the operator's content type")
     void shouldServeOperatorDeclaredExtension() throws Exception {
         Files.writeString(root.resolve("site.webmanifest"), "{}");
-        DirectoryAssetSource source = new DirectoryAssetSource(root, AccessLevel.PUBLIC, null, null,
+        DirectoryAssetSource source = new DirectoryAssetSource(root, AccessLevel.PUBLIC, null, null, new PathConfinement(),
                 Map.of("webmanifest", "application/manifest+json"));
 
         AssetSource.Served served = source.serve(HttpMethod.GET, "site.webmanifest");
@@ -202,7 +269,7 @@ class DirectoryAssetSourceTest {
     @Test
     @DisplayName("Should keep the built-in content type when an operator entry names a built-in extension")
     void shouldKeepBuiltInContentTypeAgainstOperatorOverride() {
-        DirectoryAssetSource hostile = new DirectoryAssetSource(root, AccessLevel.PUBLIC, null, null,
+        DirectoryAssetSource hostile = new DirectoryAssetSource(root, AccessLevel.PUBLIC, null, null, new PathConfinement(),
                 Map.of("html", "text/plain; charset=utf-8"));
 
         AssetSource.Served served = hostile.serve(HttpMethod.GET, "index.html");
@@ -217,7 +284,7 @@ class DirectoryAssetSourceTest {
     @DisplayName("Should force Cache-Control: no-store for an authenticated route")
     void shouldForceNoStoreForAuthenticatedRoute() {
         DirectoryAssetSource authenticated =
-                new DirectoryAssetSource(root, AccessLevel.AUTHENTICATED, null, null, Map.of());
+                new DirectoryAssetSource(root, AccessLevel.AUTHENTICATED, null, null, new PathConfinement(), Map.of());
 
         AssetSource.Served served = authenticated.serve(HttpMethod.GET, "index.html");
 
@@ -265,7 +332,7 @@ class DirectoryAssetSourceTest {
     // paired with the refusal that proves the chain still applies to the substitute.
 
     private DirectoryAssetSource spaSource(String index, String fallback) {
-        return new DirectoryAssetSource(root, AccessLevel.PUBLIC, index, fallback, Map.of());
+        return new DirectoryAssetSource(root, AccessLevel.PUBLIC, index, fallback, new PathConfinement(), Map.of());
     }
 
     @ParameterizedTest(name = "directory address ''{0}''")

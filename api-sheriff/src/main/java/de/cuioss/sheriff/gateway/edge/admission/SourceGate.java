@@ -289,6 +289,8 @@ public final class SourceGate implements ErrorResponseWriter.ReconFeed {
         response.setStatusCode(EventType.SOURCE_BLOCKED.httpStatus());
         response.putHeader(ErrorResponseWriter.RETRY_AFTER_HEADER, Long.toString(retryAfterSeconds));
         response.putHeader(CONTENT_TYPE_HEADER, PROBLEM_JSON);
+        // A refusal is never a storable answer (see ErrorResponseWriter's problem document).
+        response.putHeader("Cache-Control", "no-store");
         // Answered before the framing gate judged the request: an HTTP/1.x connection ends with the
         // answer, so that nothing queued behind an unjudged request is processed.
         ConnectionRetirement.retireUnjudgedConnection(ctx);

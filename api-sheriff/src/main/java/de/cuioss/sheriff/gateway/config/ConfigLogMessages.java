@@ -621,8 +621,8 @@ public final class ConfigLogMessages {
          * {@code 429}.
          * <p>
          * Every {@code 429} the gateway sends — for a source blocked under {@code enumeration_detection}
-         * action {@code block}, or under {@code delay} for a tripped source whose held-answer share is
-         * used up — comes from the per-source detection substrate, not from
+         * action {@code block}, under {@code delay} for a tripped source whose held-answer share is
+         * used up, or under either for a source the full ledger has no room to track — comes from the per-source detection substrate, not from
          * {@code rate_limit}, so this record stays true whatever that block declares.
          * <p>
          * It is a {@code WARN} and never a boot refusal: refusing would break every descriptor that
