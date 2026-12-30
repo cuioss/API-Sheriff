@@ -397,17 +397,21 @@ public final class UpstreamAssetSource implements AssetSource {
         /**
          * Fetches the target within the read budget.
          * <p>
-         * <strong>The budget bounds the whole exchange, the body included.</strong> The request timeout
-         * of the JDK client ({@link HttpRequest.Builder#timeout}) bounds the wait for the response
-         * head; whether it also bounds a body that stalls after the head depends on the Java version.
-         * An origin that sends its head and then stops would otherwise hold this thread and the
-         * request's admission permit for as long as it likes. So the exchange runs asynchronously and
-         * this method waits for it no longer than the budget; at the deadline the exchange is
-         * cancelled, which closes its connection, and the fetch fails as a timeout.
+         * <strong>One deadline bounds the whole exchange, the body included, and it is this
+         * method's own.</strong> An origin that sends its head and then stops would otherwise hold
+         * this thread and the request's admission permit for as long as it likes. So the exchange
+         * runs asynchronously and this method waits for it no longer than the budget; at the deadline
+         * the exchange is cancelled, which closes its connection, and the fetch fails as a timeout.
+         * <p>
+         * The request carries no timeout of the JDK client ({@link HttpRequest.Builder#timeout})
+         * beside it. Whether that timeout bounds a body that stalls after the head depends on the Java
+         * version, and where it does, a second timer of the same length races this one: when it wins
+         * inside the body, the exchange fails as a plain {@link IOException} of a short body and the
+         * stall would be answered as a failed fetch on one run and as a timeout on the next.
          */
         @Override
         public Fetched fetch(URI target) throws IOException {
-            HttpRequest request = HttpRequest.newBuilder(target).timeout(readTimeout).GET().build();
+            HttpRequest request = HttpRequest.newBuilder(target).GET().build();
             CompletableFuture<HttpResponse<BoundedBody>> exchange = client.sendAsync(request, bodyHandler);
             HttpResponse<BoundedBody> response;
             try {
