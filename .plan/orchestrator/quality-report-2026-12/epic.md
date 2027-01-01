@@ -28,7 +28,7 @@ project is pre-1.0, so breaking changes are free.
 - PLAN-06 — shipped as #763 (`3c7a194d`); four untrue statements are deliverable 5 of PLAN-07; record `landings/PLAN-06.md`.
 - PLAN-07 — 45 findings (3 MEDIUM, 33 LOW, 9 INFO), 4 deliverables, plus deliverable 5: the statements the PLAN-06 landing left untrue (GW-10 test attribution, the comment on the switched-off binder, QR-213 and QR-210 remainders). Deliverable 5 edits one comment in `application.properties`; the plan changes no production behaviour.
 - PLAN-08 — shipped as #767 (`810d1444`) and #768 (`84e18646`); residue is deliverable 4 of PLAN-09 and deliverable 6 of PLAN-03; record `landings/PLAN-08.md`.
-- PLAN-09 — 8 findings (3 HIGH, 3 MEDIUM, 2 LOW) plus the asset-route gap found in the landing of PLAN-10, 3 deliverables, plus deliverable 4: the residue of the PLAN-02 and PLAN-08 landings (cache-targeted fields beside a gateway cookie, a repeated header a route matches on, one diagram text). PLAN-01, PLAN-02 and PLAN-10 have landed, so nothing blocks it.
+- PLAN-09 — 8 findings (3 HIGH, 3 MEDIUM, 2 LOW) plus the asset-route gap found in the landing of PLAN-10, 3 deliverables, plus deliverable 4: the residue of the PLAN-02 and PLAN-08 landings (cache-targeted fields beside a gateway cookie, a repeated header a route matches on, one diagram text) and deliverable 5 (QR-043). PLAN-01, PLAN-02 and PLAN-10 have landed, so nothing blocks it.
 - PLAN-10 — shipped as #758 (`89ab86e5`); record `landings/PLAN-10.md` (history.md:46-46).
 - Not in this epic: QR-022, QR-023, QR-040 (token validation) were sent to the epic
   `api-sheriff-tokensheriff-dedup` as an inbox finding on 2026-12-25. The library-side changes behind
@@ -149,6 +149,11 @@ project is pre-1.0, so breaking changes are free.
   stays armed. None of the last ten Maven Build runs on `main` (`3c7a194d` to `748f7a59`) failed in it; the one red run
   (`caa0afa0`) had another cause. Confidence 92. Follow-up: a failure on `main` makes it a deliverable of the plan
   that owns `DispatchStage`. QR-043, QR-021 and the ADR-0002 citation in the epic `api-sheriff-0-3-0` go to the operator.
+- 2027-01-01 — handle-open answers of the operator. Item 1, QR-043: proposal 1 (the orchestrator's recommendation,
+  confidence 65), appended to PLAN-09 as deliverable 5: an upstream connection is taken out of use for new calls before
+  it carries a fixed number of resets, after a run confirms that Vert.x allows it; if that is refuted, no behaviour
+  changes and the finding returns to the operator. Not taken: accept the documented residual, leave it open.
+  Follow-up: PLAN-09 deliverable 5.
 
 ## Open Defects
 
@@ -159,7 +164,8 @@ project is pre-1.0, so breaking changes are free.
   (`edge/upstream/EgressClients.java:343`). Owner: operator.
   PLAN-02 (#764) documented it in the Javadoc of `EgressClients` (:342-347) and in the threat model (:1625-1628), pinned it by a test and changed no
   behaviour. `landings/PLAN-02.md` L3-3.
-  [keep: open_item — the behaviour is unchanged on `main` and no plan carries it]
+  Owner since 2027-01-01: PLAN-09 deliverable 5.
+  [decided 2027-01-01, handle-open, operator: deliverable 5 of PLAN-09 — Decisions, 2027-01-01 handle-open answers]
   [decided 2026-12-29, handle-open, orchestrator: stays with PLAN-02 deliverable 4, open until PLAN-02 lands — Decisions, 2026-12-29 handle-open]
 - A refused `oidc.logout.final_redirect` is echoed into the boot error with its user information
   (`config/validation/rule/OidcClientRules.java:525`). Minor; no plan owns it. `landings/PLAN-05.md` L3-1.
