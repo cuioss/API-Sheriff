@@ -158,6 +158,9 @@ project is pre-1.0, so breaking changes are free.
   under `block` and `delay` stays documented (ADR-0076, GW-16, `doc/user/edge-security.adoc`), no code change; QR-021 is
   closed. Not taken: judge a source over all hosts (everyone behind a shared address would be blocked on every host),
   leave it open. No follow-up.
+  Item 3, the citation of the removed ADR-0002 in the epic `api-sheriff-0-3-0` (remainder of QR-132): proposal 1 (the
+  orchestrator's recommendation, confidence 85), sent to that epic's inbox as a finding. Not taken: drop it, leave it
+  open. Follow-up: the next inbox drain of `api-sheriff-0-3-0`.
 
 ## Open Defects
 

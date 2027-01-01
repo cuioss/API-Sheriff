@@ -117,5 +117,5 @@ Routing under the plan profile `consolidating`:
 - L3-1 (major) and L3-3 (false claim): PLAN-09 deliverable 4. It works on the same request and asset classes.
 - L3-2, L3-4 (false claims) and the validator rules of QR-061: PLAN-03 deliverable 6, the plan of the boot rules.
 - QR-021: closed by documentation, as its recommendation allows; confirmed by the operator on 2027-01-01 (handle-open).
-- The ADR-0002 citation in the epic `api-sheriff-0-3-0` (QR-132): that epic's tree is not written from here; named to
-  the operator.
+- The ADR-0002 citation in the epic `api-sheriff-0-3-0` (QR-132): sent to that epic's
+  inbox on 2027-01-01 (operator's decision).

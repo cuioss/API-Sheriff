@@ -4,7 +4,7 @@
 
 ## START HERE
 
-**Resume anchor**: analyze, cleanup and condense of 2027-01-01 are done: PLAN-02 (#764, #769) and PLAN-08 (#767, #768) are shipped and archived; their residue is PLAN-09 deliverable 4 and PLAN-03 deliverable 6. handle-open is running; QR-043 (PLAN-09 deliverable 5) and QR-021 (documented, closed) are decided. OPERATOR DECISIONS: (3) the citation of the removed ADR-0002 in the epic api-sheriff-0-3-0: presented, waiting for the answer. Then land the ledger, then next (PLAN-03, 04, 07, 09 are staged and admitted, two slots free).
+**Resume anchor**: analyze, cleanup, condense and handle-open of 2027-01-01 are done: PLAN-02 (#764, #769) and PLAN-08 (#767, #768) are shipped and archived; their residue is PLAN-09 deliverable 4 and PLAN-03 deliverable 6, QR-043 is PLAN-09 deliverable 5. No operator question is open. Still with the operator: the ad-hoc pull request for a concurrency group in release.yml (QR-248). Next: next. PLAN-03, 04, 07, 09 are staged and admitted, two slots free, PLAN-09 first; every pair needs the overlap question.
 **Phase**: orchestrating
 **Archived**: 6 rows in queue/archive/, 6 files in plans/archive/ and 1 charters in workstreams/archive/
 **Queue** (staged, in order):
