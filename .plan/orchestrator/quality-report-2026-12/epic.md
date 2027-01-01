@@ -21,14 +21,14 @@ project is pre-1.0, so breaking changes are free.
 ## Queue annotations
 
 - PLAN-01 — shipped as #761 (`d55b4f9d`); residue is deliverable 4 of PLAN-02; record `landings/PLAN-01.md` (history.md:37-37).
-- PLAN-02 — 15 findings (1 HIGH, 7 MEDIUM, 6 LOW, 1 INFO), 3 deliverables, plus deliverable 4: the residue of the PLAN-01 landing (WebSocket backpressure, QR-043, QR-108, QR-233).
-- PLAN-03 — 38 findings (3 HIGH, 9 MEDIUM, 23 LOW, 3 INFO), 4 deliverables.
+- PLAN-02 — shipped as #764 (`caa0afa0`) and #769 (`b07134ba`); residue is deliverable 4 of PLAN-09; record `landings/PLAN-02.md`.
+- PLAN-03 — 38 findings (3 HIGH, 9 MEDIUM, 23 LOW, 3 INFO), 4 deliverables, plus deliverable 5 (QR-046, publish wiring) and deliverable 6 (the boot rules of QR-061 and the statements the PLAN-08 landing left untrue). Six deliverables is the cap; nothing more is appended.
 - PLAN-04 — 16 findings (1 HIGH, 2 MEDIUM, 10 LOW, 3 INFO), 3 deliverables.
 - PLAN-05 — shipped as #760 (`3167dab4`); QR-164 remainder is deliverable 6 of PLAN-08; record `landings/PLAN-05.md` (history.md:41-41).
 - PLAN-06 — shipped as #763 (`3c7a194d`); four untrue statements are deliverable 5 of PLAN-07; record `landings/PLAN-06.md`.
 - PLAN-07 — 45 findings (3 MEDIUM, 33 LOW, 9 INFO), 4 deliverables, plus deliverable 5: the statements the PLAN-06 landing left untrue (GW-10 test attribution, the comment on the switched-off binder, QR-213 and QR-210 remainders). Deliverable 5 edits one comment in `application.properties`; the plan changes no production behaviour.
-- PLAN-08 — 43 findings (3 MEDIUM, 33 LOW, 7 INFO), 5 deliverables, plus deliverable 6: the statements the PLAN-05 landing left stale (QR-164 remainder, ADR-0018, ADR-0073, `doc/development/README.adoc`). Six deliverables is the split guard's limit; nothing more is appended. Prefer after PLAN-01..06.
-- PLAN-09 — 8 findings (3 HIGH, 3 MEDIUM, 2 LOW) plus the asset-route gap found in the landing of PLAN-10, 3 deliverables. Runs after PLAN-01 and PLAN-02.
+- PLAN-08 — shipped as #767 (`810d1444`) and #768 (`84e18646`); residue is deliverable 4 of PLAN-09 and deliverable 6 of PLAN-03; record `landings/PLAN-08.md`.
+- PLAN-09 — 8 findings (3 HIGH, 3 MEDIUM, 2 LOW) plus the asset-route gap found in the landing of PLAN-10, 3 deliverables, plus deliverable 4: the residue of the PLAN-02 and PLAN-08 landings (cache-targeted fields beside a gateway cookie, a repeated header a route matches on, one diagram text) and deliverable 5 (QR-043). PLAN-01, PLAN-02 and PLAN-10 have landed, so nothing blocks it.
 - PLAN-10 — shipped as #758 (`89ab86e5`); record `landings/PLAN-10.md` (history.md:46-46).
 - Not in this epic: QR-022, QR-023, QR-040 (token validation) were sent to the epic
   `api-sheriff-tokensheriff-dedup` as an inbox finding on 2026-12-25. The library-side changes behind
@@ -136,31 +136,56 @@ project is pre-1.0, so breaking changes are free.
   Not taken: require the review of the final head in every staged spec, a reviewing agent before the enqueue by a
   runbook line. Accepted cost: a defect of a last push reaches `main` before it is found. No follow-up; the watch is
   settled and the next cleanup may relocate it.
+- 2027-01-01 — PLAN-02 and PLAN-08 landings reconciled. Each was read by a read-only agent on three layers and the
+  points re-read by the orchestrator as listed in the two records. No blocker. One major, which predates both plans:
+  a relayed response with a gateway cookie keeps the upstream's cache-targeted fields (`landings/PLAN-08.md` L3-1).
+  Under the profile `consolidating` the major, the header mismatch of `landings/PLAN-02.md` L3-1 and the diagram text
+  became deliverable 4 of PLAN-09 (same request and asset classes); the untrue statements on `ApiSheriff-200` and on
+  readiness, with the validator rules QR-061 recommends, became deliverable 6 of PLAN-03 (the boot rules). Not taken:
+  a plan of its own for the major, because PLAN-09 is unblocked and next in its workstream.
+- 2027-01-01 — QR-021 counts as closed: its recommendation allows stating the disclosure, and ADR-0076, GW-16 and the
+  operator page state it. A change of the code would be a new decision of the operator.
+- 2027-01-01 — handle-open, decided by the orchestrator (threshold 90, from the knob): the `DispatchStageTest` watch
+  stays armed. None of the last ten Maven Build runs on `main` (`3c7a194d` to `748f7a59`) failed in it; the one red run
+  (`caa0afa0`) had another cause. Confidence 92. Follow-up: a failure on `main` makes it a deliverable of the plan
+  that owns `DispatchStage`. QR-043, QR-021 and the ADR-0002 citation in the epic `api-sheriff-0-3-0` go to the operator.
+- 2027-01-01 — handle-open answers of the operator. Item 1, QR-043: proposal 1 (the orchestrator's recommendation,
+  confidence 65), appended to PLAN-09 as deliverable 5: an upstream connection is taken out of use for new calls before
+  it carries a fixed number of resets, after a run confirms that Vert.x allows it; if that is refuted, no behaviour
+  changes and the finding returns to the operator. Not taken: accept the documented residual, leave it open.
+  Follow-up: PLAN-09 deliverable 5.
+  Item 2, QR-021: proposal 1 (the orchestrator's recommendation, confidence 80). The disclosure of declared host names
+  under `block` and `delay` stays documented (ADR-0076, GW-16, `doc/user/edge-security.adoc`), no code change; QR-021 is
+  closed. Not taken: judge a source over all hosts (everyone behind a shared address would be blocked on every host),
+  leave it open. No follow-up.
+  Item 3, the citation of the removed ADR-0002 in the epic `api-sheriff-0-3-0` (remainder of QR-132): proposal 1 (the
+  orchestrator's recommendation, confidence 85), sent to that epic's inbox as a finding. Not taken: drop it, leave it
+  open. Follow-up: the next inbox drain of `api-sheriff-0-3-0`.
 
 ## Open Defects
 
 > ↪ Archived to history.md § "Incomplete landing messages of PLAN-10, PLAN-01 and PLAN-05 (token count)" — the three plans shipped and the token count cannot be recovered
-- `main` at `d55b4f9d` may let a WebSocket relay buffer without bound after a second hold and resume cycle
-  (`edge/relay/WebSocketRelayStage.java:878-893`), and a held-back relay may not finish its close (`:963-968`).
-  Found by reading, not confirmed by a run. Owner: PLAN-02 deliverable 4. `landings/PLAN-01.md` L3-1, L3-2.
-  [decided 2026-12-29, handle-open, orchestrator: stays with PLAN-02 deliverable 4, open until PLAN-02 lands — Decisions, 2026-12-29 handle-open]
+> ↪ Archived to history.md § "WebSocket relay buffering and close (PLAN-01 residue, fixed by PLAN-02)" — fixed by #764 with a test for each point
+> ↪ Archived to history.md § "Incomplete landing messages of PLAN-02 and PLAN-08 (token count)" — the two plans shipped and the token count cannot be recovered
 - QR-043 is open on `main`: cancelled calls of one caller still put their resets on one HTTP/2 connection
-  (`edge/upstream/EgressClients.java:343`). Owner: PLAN-02 deliverable 4.
+  (`edge/upstream/EgressClients.java:343`). Owner: operator.
+  PLAN-02 (#764) documented it in the Javadoc of `EgressClients` (:342-347) and in the threat model (:1625-1628), pinned it by a test and changed no
+  behaviour. `landings/PLAN-02.md` L3-3.
+  Owner since 2027-01-01: PLAN-09 deliverable 5.
+  [decided 2027-01-01, handle-open, operator: deliverable 5 of PLAN-09 — Decisions, 2027-01-01 handle-open answers]
   [decided 2026-12-29, handle-open, orchestrator: stays with PLAN-02 deliverable 4, open until PLAN-02 lands — Decisions, 2026-12-29 handle-open]
 - A refused `oidc.logout.final_redirect` is echoed into the boot error with its user information
   (`config/validation/rule/OidcClientRules.java:525`). Minor; no plan owns it. `landings/PLAN-05.md` L3-1.
   [keep: open_item — the defect is on `main` and no plan carries it]
   [decided 2026-12-29, handle-open, operator: stays in the landing record only, no plan and no ad-hoc fix — Decisions, 2026-12-29 handle-open answers]
 > ↪ Archived to history.md § "Incomplete landing message of PLAN-06 (token count)" — the plan shipped and the token count cannot be recovered
-- QR-046, publish wiring: a project that inherits `api-sheriff-build-parent` and runs `deploy` still publishes to
-  Maven Central; PLAN-06 added a warning and a contract test only   [decided 2026-12-29, handle-open, operator: concurrency group and `allowed_tools` by an ad-hoc pull request outside the epic, the other two stay — Decisions, 2026-12-29 handle-open answers]
-(`build-parent/pom.xml:135-149`,
-  `doc/user/downstream-parent.adoc`). Deferred by the lane, owner: operator (a release setting). No plan owns it.
-  Owner since 2026-12-29: PLAN-03 deliverable 5.
-  [decided 2026-12-29, handle-open, operator: deliverable 5 of PLAN-03, publishing opt-in for inheritors — Decisions, 2026-12-29 handle-open answers]
+> ↪ Archived to history.md § "QR-046 publish wiring of the build parent (carried by PLAN-03)" — PLAN-03 deliverable 5 carries it
 - QR-248, remainder: no concurrency group for `release.yml`, `egress-policy` still `audit`, the `allowed_tools` of
   `claude.yml`, and `.github/project.yml` unchanged. Deferred by the lane, owner: operator. No plan owns it.
-  [keep: open_item — the four settings are unchanged on `main` and wait for the operator's decision]
+  Since #765 (`e84eb33e`) `claude.yml` sets no `allowed_tools` any more (:82), so that part is settled; the other three
+  are unchanged on `748f7a59`.
+  [keep: open_item — the concurrency group waits for the operator's ad-hoc pull request]
+  [decided 2026-12-29, handle-open, operator: concurrency group and `allowed_tools` by an ad-hoc pull request outside the epic, the other two stay — Decisions, 2026-12-29 handle-open answers]
 
 ## Watches
 
@@ -169,17 +194,17 @@ project is pre-1.0, so breaking changes are free.
   `SniFrontListener`; a second occurrence makes it a deliverable there.
   [keep: open_item — the watch is open until PLAN-04 lands or the test times out a second time]
   [decided 2026-12-29, handle-open, orchestrator: stays armed, no second occurrence on `main` — Decisions, 2026-12-29 handle-open]
-- `verify -Ppre-commit` rewrites blank lines in 450 to 480 files no branch touches, on every run (reported by the
-  lanes of PLAN-01 and PLAN-05; the lane of PLAN-06 reports about 138 files). Every lane reverts it by hand. PLAN-07 (build and CI) is the plan of that surface;
-  Owner since 2026-12-29: PLAN-07 deliverable 6.
-  [decided 2026-12-29, handle-open, operator: deliverable 6 of PLAN-07 — Decisions, 2026-12-29 handle-open answers]
+> ↪ Archived to history.md § "Gate churn of verify -Ppre-commit (carried by PLAN-07)" — PLAN-07 deliverable 6 carries it
 - Two heavy builds of two sessions at once ended one quality-gate run by the kernel's memory killer in each of the
-  two lanes, and again in the lane of PLAN-06, which then built with `--no-parallel`. Parallel plans cost each other build time on this machine.
+  two lanes, and again in the lane of PLAN-06, which then built with `--no-parallel`.
+  It happened again in the lane of PLAN-02 (two runs). Parallel plans cost each other build time on this machine.
   [keep: open_item — the machine still runs two lanes at once and the next pair of plans meets the same limit]
   [decided 2026-12-29, handle-open, operator: the build-slot cap of the machine goes to 1; the operator sets it — Decisions, 2026-12-29 handle-open answers]
-- Neither final head (`de273cfc` of #761, `e238ca2e` of #760) was seen by a full review, and `29ed5c3a` of #763 (two
-  test classes) has no written review; the review rate limit of
-  one per hour for the account makes a last review of two parallel pull requests expensive.
-  [decided 2026-12-29, handle-open, operator: accepted, the post-merge reading of analyze is the control; the watch is settled — Decisions, 2026-12-29 handle-open answers]
+- `DispatchStageTest$BodyDeadlineBehindASlowConnection.connectionWaitIsNotCountedAgainstTheIdleTimeout` failed twice under
+  machine load in the lane of PLAN-02, with different symptoms, and passed in every later run. That plan did not touch it.
+  A failure on `main` makes it a deliverable of the plan that owns `DispatchStage`.
+  [keep: open_item — seen only under load, and no plan carries it]
+  [decided 2027-01-01, handle-open, orchestrator: stays armed, no failure on `main` — Decisions, 2027-01-01 handle-open]
+> ↪ Archived to history.md § "Final heads merged without a full review (PLAN-01, PLAN-05, PLAN-06)" — accepted by the operator on 2026-12-29
 
 <!-- condensed: history.md -->

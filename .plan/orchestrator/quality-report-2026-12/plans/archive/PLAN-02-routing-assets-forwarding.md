@@ -76,9 +76,9 @@ Findings carried: 15 (1 HIGH, 7 MEDIUM, 6 LOW, 1 INFO). This is a deliberately l
 - OBSERVED: `f77c0834` differs from `1547a67d` only by the eight report files, which have since been moved into this epic's `archive/quality-report/` — read at `git diff --stat 1547a67d f77c0834`
   - verdict: corroborated | checked_at: d55b4f9d | by: quality-report-2026-12/cleanup | rescoped: n/a | evidence: git diff --stat 1547a67d f77c0834: 8 files, all under doc/quality-report/
 - HYPOTHESIS: each finding still reproduces at the head the plan starts from — confirm/refute at the first file and symbol each finding names in its Deliverables line (verify-at-outline)
-  - verdict: unverifiable | checked_at: d55b4f9d | by: quality-report-2026-12/cleanup | rescoped: n/a | evidence: not read finding by finding; 6 of 16 files cited under Deliverables changed between f77c0834 and d55b4f9d (#758, #760, #761): ErrorResponseWriter.java, ResponseStage.java, TerminalDispatch.java, security-threat-model.adoc, endpoint-routes.adoc, portal.adoc; the lane confirms each finding before it builds on it
+  - verdict: contradicted | checked_at: 748f7a59 | by: quality-report-2026-12/analyze | rescoped: yes | evidence: 14 of 15 reproduced and were fixed by #764 and #769; QR-241 is a placeholder of the report without a claim; landings/PLAN-02.md L1-2
 - HYPOTHESIS: the recommendation recorded for each finding is the right fix — confirm/refute at `.plan/orchestrator/quality-report-2026-12/archive/quality-report/findings.adoc` § `QR-NNN` Recommendation against the implementing source (verify-at-outline)
-  - verdict: unverifiable | checked_at: d55b4f9d | by: quality-report-2026-12/cleanup | rescoped: n/a | evidence: a recommendation is confirmed by the fix and its test, which the plan writes; nothing to read before
+  - verdict: unverifiable | checked_at: 748f7a59 | by: quality-report-2026-12/analyze | rescoped: n/a | evidence: the merged fixes follow the recommendations by reading; whether each is right rests on the tests of the plan; landings/PLAN-02.md
 
 ## Expected Surface
 

@@ -133,3 +133,40 @@ project is pre-1.0, so breaking changes are free.
 
 - The landing message `rb-06-management-plane-and-build-wiring-001.md` is incomplete: `missing_keys: total_tokens`
   (`unknown`; the harness measured none). Every other required fact was carried. PLAN-06.
+
+## WebSocket relay buffering and close (PLAN-01 residue, fixed by PLAN-02)
+
+- `main` at `d55b4f9d` may let a WebSocket relay buffer without bound after a second hold and resume cycle
+  (`edge/relay/WebSocketRelayStage.java:878-893`), and a held-back relay may not finish its close (`:963-968`).
+  Found by reading, not confirmed by a run. Owner: PLAN-02 deliverable 4. `landings/PLAN-01.md` L3-1, L3-2.
+  [decided 2026-12-29, handle-open, orchestrator: stays with PLAN-02 deliverable 4, open until PLAN-02 lands — Decisions, 2026-12-29 handle-open]
+
+## Final heads merged without a full review (PLAN-01, PLAN-05, PLAN-06)
+
+- Neither final head (`de273cfc` of #761, `e238ca2e` of #760) was seen by a full review, and `29ed5c3a` of #763 (two
+  test classes) has no written review; the review rate limit of
+  one per hour for the account makes a last review of two parallel pull requests expensive.
+  [decided 2026-12-29, handle-open, operator: accepted, the post-merge reading of analyze is the control; the watch is settled — Decisions, 2026-12-29 handle-open answers]
+
+## Incomplete landing messages of PLAN-02 and PLAN-08 (token count)
+
+- The landing messages `rb-02-routing-assets-forwarding-001.md` and `rb-08-documentation-threat-model-adr-001.md` are
+  incomplete: `missing_keys: total_tokens` (`unknown`; the harness measured none). Every other required fact was
+  carried. PLAN-02, PLAN-08.
+
+## QR-046 publish wiring of the build parent (carried by PLAN-03)
+
+- QR-046, publish wiring: a project that inherits `api-sheriff-build-parent` and runs `deploy` still publishes to
+  Maven Central; PLAN-06 added a warning and a contract test only (`build-parent/pom.xml:135-149`,
+  `doc/user/downstream-parent.adoc`). Deferred by the lane, owner: operator (a release setting). No plan owns it.
+  Owner since 2026-12-29: PLAN-03 deliverable 5.
+  [decided 2026-12-29, handle-open, operator: deliverable 5 of PLAN-03, publishing opt-in for inheritors — Decisions, 2026-12-29 handle-open answers]
+
+## Gate churn of verify -Ppre-commit (carried by PLAN-07)
+
+- `verify -Ppre-commit` rewrites blank lines in 450 to 480 files no branch touches, on every run (reported by the
+  lanes of PLAN-01 and PLAN-05; the lane of PLAN-06 reports about 138 files,
+  the lane of PLAN-08 138 and the lane of PLAN-02 169 per run; 433 of 750 Java files on `748f7a59` carry the double
+  blank line between imports). Every lane reverts it by hand. PLAN-07 (build and CI) is the plan of that surface;
+  Owner since 2026-12-29: PLAN-07 deliverable 6.
+  [decided 2026-12-29, handle-open, operator: deliverable 6 of PLAN-07 — Decisions, 2026-12-29 handle-open answers]
