@@ -1,0 +1,11 @@
+{
+  "id": "PLAN-08",
+  "slug": "documentation-threat-model-adr",
+  "workstream": "WS-05",
+  "status": "shipped",
+  "lane": "runbook",
+  "plan_marshall_plan_id": "08-documentation-threat-model-adr",
+  "pr": "767",
+  "landing": "landings/PLAN-08.md",
+  "seq": 8
+}
