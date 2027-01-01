@@ -145,6 +145,10 @@ project is pre-1.0, so breaking changes are free.
   a plan of its own for the major, because PLAN-09 is unblocked and next in its workstream.
 - 2027-01-01 — QR-021 counts as closed: its recommendation allows stating the disclosure, and ADR-0076, GW-16 and the
   operator page state it. A change of the code would be a new decision of the operator.
+- 2027-01-01 — handle-open, decided by the orchestrator (threshold 90, from the knob): the `DispatchStageTest` watch
+  stays armed. None of the last ten Maven Build runs on `main` (`3c7a194d` to `748f7a59`) failed in it; the one red run
+  (`caa0afa0`) had another cause. Confidence 92. Follow-up: a failure on `main` makes it a deliverable of the plan
+  that owns `DispatchStage`. QR-043, QR-021 and the ADR-0002 citation in the epic `api-sheriff-0-3-0` go to the operator.
 
 ## Open Defects
 
@@ -153,7 +157,7 @@ project is pre-1.0, so breaking changes are free.
 > ↪ Archived to history.md § "Incomplete landing messages of PLAN-02 and PLAN-08 (token count)" — the two plans shipped and the token count cannot be recovered
 - QR-043 is open on `main`: cancelled calls of one caller still put their resets on one HTTP/2 connection
   (`edge/upstream/EgressClients.java:343`). Owner: operator.
-  PLAN-02 (#764) documented it in the Javadoc of `EgressClients` (:342-347), pinned it by a test and changed no
+  PLAN-02 (#764) documented it in the Javadoc of `EgressClients` (:342-347) and in the threat model (:1625-1628), pinned it by a test and changed no
   behaviour. `landings/PLAN-02.md` L3-3.
   [keep: open_item — the behaviour is unchanged on `main` and no plan carries it]
   [decided 2026-12-29, handle-open, orchestrator: stays with PLAN-02 deliverable 4, open until PLAN-02 lands — Decisions, 2026-12-29 handle-open]
@@ -165,7 +169,9 @@ project is pre-1.0, so breaking changes are free.
 > ↪ Archived to history.md § "QR-046 publish wiring of the build parent (carried by PLAN-03)" — PLAN-03 deliverable 5 carries it
 - QR-248, remainder: no concurrency group for `release.yml`, `egress-policy` still `audit`, the `allowed_tools` of
   `claude.yml`, and `.github/project.yml` unchanged. Deferred by the lane, owner: operator. No plan owns it.
-  [keep: open_item — the four settings are unchanged on `main` and wait for the operator's decision]
+  Since #765 (`e84eb33e`) `claude.yml` sets no `allowed_tools` any more (:82), so that part is settled; the other three
+  are unchanged on `748f7a59`.
+  [keep: open_item — the concurrency group waits for the operator's ad-hoc pull request]
   [decided 2026-12-29, handle-open, operator: concurrency group and `allowed_tools` by an ad-hoc pull request outside the epic, the other two stay — Decisions, 2026-12-29 handle-open answers]
 
 ## Watches
@@ -185,6 +191,7 @@ project is pre-1.0, so breaking changes are free.
   machine load in the lane of PLAN-02, with different symptoms, and passed in every later run. That plan did not touch it.
   A failure on `main` makes it a deliverable of the plan that owns `DispatchStage`.
   [keep: open_item — seen only under load, and no plan carries it]
+  [decided 2027-01-01, handle-open, orchestrator: stays armed, no failure on `main` — Decisions, 2027-01-01 handle-open]
 > ↪ Archived to history.md § "Final heads merged without a full review (PLAN-01, PLAN-05, PLAN-06)" — accepted by the operator on 2026-12-29
 
 <!-- condensed: history.md -->

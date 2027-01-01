@@ -59,7 +59,7 @@ Javadoc-only changes no deliverable names: `ConfigLogMessages`, `RateLimitConfig
 |--------|-----------|------------------|--------|----------|
 | L3-1 | `pipeline/RouteSelectionStage.java:67`, `forward/ForwardPolicyStage.java:200,442-451` and its Javadoc (:89-93), `doc/configuration/routing-and-forwarding.adoc:369-374` | a client sends a header of a route's `match.headers` on two lines | The route is chosen on the first line, the upstream receives both, joined. Before #764 only the first line crossed, so the plan brought this in. Javadoc and page name four headers as the only ones the gateway judges on one line; a matched header is a fifth case | minor, false claim |
 | L3-2 | `http/ConnectionHeaders.java:100-101` | — | The Javadoc list of method-override names omits `x-original-method`, which the set holds (:128) | info |
-| L3-3 | `edge/upstream/EgressClients.java:342-347` | callers cancel calls one after the other | QR-043: the resets reach one HTTP/2 connection. Stated truthfully in the Javadoc; no operator page says it | open finding |
+| L3-3 | `edge/upstream/EgressClients.java:342-347` | callers cancel calls one after the other | QR-043: the resets reach one HTTP/2 connection. Stated truthfully in the Javadoc and the threat model (:1625-1628); no operator page says it | open finding |
 
 Read and found sound: the truncation abort on HTTP/1 and HTTP/2; a `Connection` nomination cannot strip a gateway
 header; `no-store` on refusals; the confinement of hidden paths; the single asset deadline.

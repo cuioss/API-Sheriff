@@ -4,7 +4,7 @@
 
 ## START HERE
 
-**Resume anchor**: analyze, cleanup and condense of 2027-01-01 are done: PLAN-02 (#764, #769) and PLAN-08 (#767, #768) are shipped and archived; their residue is PLAN-09 deliverable 4 and PLAN-03 deliverable 6. Next: handle-open (QR-043 first), then land the ledger, then next (PLAN-03, 04, 07, 09 are staged and admitted, two slots free).
+**Resume anchor**: analyze, cleanup and condense of 2027-01-01 are done: PLAN-02 (#764, #769) and PLAN-08 (#767, #768) are shipped and archived; their residue is PLAN-09 deliverable 4 and PLAN-03 deliverable 6. handle-open is running. OPERATOR DECISIONS, one per turn: (1) QR-043, resets of cancelled calls on one upstream connection: presented, waiting for the answer; (2) QR-021, whether the code changes or the documented disclosure is enough; (3) the citation of the removed ADR-0002 in the epic api-sheriff-0-3-0. Then land the ledger, then next (PLAN-03, 04, 07, 09 are staged and admitted, two slots free).
 **Phase**: orchestrating
 **Archived**: 6 rows in queue/archive/, 6 files in plans/archive/ and 1 charters in workstreams/archive/
 **Queue** (staged, in order):
