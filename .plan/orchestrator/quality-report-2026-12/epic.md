@@ -154,6 +154,10 @@ project is pre-1.0, so breaking changes are free.
   it carries a fixed number of resets, after a run confirms that Vert.x allows it; if that is refuted, no behaviour
   changes and the finding returns to the operator. Not taken: accept the documented residual, leave it open.
   Follow-up: PLAN-09 deliverable 5.
+  Item 2, QR-021: proposal 1 (the orchestrator's recommendation, confidence 80). The disclosure of declared host names
+  under `block` and `delay` stays documented (ADR-0076, GW-16, `doc/user/edge-security.adoc`), no code change; QR-021 is
+  closed. Not taken: judge a source over all hosts (everyone behind a shared address would be blocked on every host),
+  leave it open. No follow-up.
 
 ## Open Defects
 
