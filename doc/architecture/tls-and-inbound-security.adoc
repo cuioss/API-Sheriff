@@ -89,8 +89,8 @@ and a route that resolves to `strict` or `paranoid` refuses it in its post-route
 gateway keeps no check of its own for it: the canonical-path guard behind the floor refuses the
 percent-encoded separators `%2F` and `%5C` alone. The two rules differ under `lenient`. A `;` in the
 query is still forwarded as `%3B` on every route, so the upstream cannot split a pair on it. A `;`
-in the path is forwarded live, `%3B` included, because the gateway forwards the decoded path and
-does not strip the parameter; an upstream that strips path parameters then serves another path than
+in the path is forwarded live, `%3B` included, because the gateway forwards the wire form of the
+decoded path, in which a `;` needs no escape, and does not strip the parameter; an upstream that strips path parameters then serves another path than
 the one the gateway routed (see
 link:../configuration/security-and-edge-hardening.adoc#_the_lenient_profile[What `lenient` admits in a path]
 and link:../security-threat-model.adoc#gw-01[GW-01]).

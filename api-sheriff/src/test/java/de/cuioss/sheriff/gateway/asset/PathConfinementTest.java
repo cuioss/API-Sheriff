@@ -15,25 +15,33 @@
  */
 package de.cuioss.sheriff.gateway.asset;
 
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.*;
 
 import java.io.IOException;
+import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Optional;
 import java.util.stream.Stream;
 
 
+import de.cuioss.http.security.data.CanonicalPath;
+import de.cuioss.http.security.monitoring.SecurityEventCounter;
+import de.cuioss.sheriff.gateway.http.PathParameterPolicy;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Tests for {@link PathConfinement}: the canonicalize-and-confine boundary that must
  * let no request sub-path escape its configured root.
+ * <p>
+ * The sub-path is handed over decoded: an encoded vector of the corpus is what a doubly encoded request
+ * leaves after the gateway's one decoding. Each vector runs under both path-parameter policies.
  * <p>
  * The adversarial corpus is an <em>explicit, auditable</em> set of representative
  * vectors per attack class — encoded traversal, encoded slash, single/double/mixed
@@ -47,7 +55,9 @@ import org.junit.jupiter.params.provider.MethodSource;
  */
 class PathConfinementTest {
 
-    private final PathConfinement confinement = new PathConfinement();
+    private final SecurityEventCounter eventCounter = new SecurityEventCounter();
+    private final PathConfinement confinement = new PathConfinement(PathParameterPolicy.REFUSE, eventCounter);
+    private final PathConfinement admitting = new PathConfinement(PathParameterPolicy.ADMIT, eventCounter);
 
     @TempDir
     Path tempDir;
@@ -105,13 +115,20 @@ class PathConfinementTest {
     void shouldNeverEscapeConfinedRoot(String attack) throws Exception {
         Path confinedRoot = root().toAbsolutePath().normalize();
 
-        Optional<Path> confined = confinement.confine(root(), attack);
+        for (PathParameterPolicy policy : PathParameterPolicy.values()) {
+            PathConfinement either = new PathConfinement(policy, eventCounter);
+            Optional<Path> confined = either.confine(root(), attack);
+            Optional<CanonicalPath> remote = either.confineRemote(attack);
 
-        confined.ifPresent(resolved -> {
-            assertTrue(resolved.startsWith(confinedRoot),
-                    () -> "attack '" + attack + "' escaped confinement to: " + resolved);
-            assertNotEquals(resolved, outsideSentinel.toAbsolutePath().normalize(), () -> "attack '" + attack + "' reached the out-of-root sentinel");
-        });
+            confined.ifPresent(resolved -> {
+                assertTrue(resolved.startsWith(confinedRoot),
+                        () -> "attack '" + attack + "' escaped confinement to: " + resolved);
+                assertNotEquals(resolved, outsideSentinel.toAbsolutePath().normalize(), () -> "attack '" + attack + "' reached the out-of-root sentinel");
+            });
+            remote.ifPresent(canonical -> assertEquals(canonical.wire(),
+                    URI.create("https://origin.example" + canonical.wire()).normalize().getRawPath(),
+                    () -> "attack '" + attack + "' leaves a dot segment for the upstream to resolve"));
+        }
     }
 
     @Test
@@ -158,5 +175,58 @@ class PathConfinementTest {
         assertTrue(confined.isPresent(), "a leading-slash sub-path must confine root-relatively");
         assertTrue(confined.get().startsWith(root().toAbsolutePath().normalize()),
                 () -> "a leading slash must not escape to the filesystem root, got: " + confined.get());
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"app;v=1.js", "dir;x/app.js", "a;/b"})
+    @DisplayName("A path parameter is admitted under ADMIT alone, in both forms of the path")
+    void pathParameterFollowsThePolicy(String subPath) throws Exception {
+        Path confinedRoot = root().toAbsolutePath().normalize();
+
+        assertAll("one policy per route",
+                () -> assertEquals(Optional.of(confinedRoot.resolve(subPath)), admitting.confine(root(), subPath)),
+                () -> assertEquals(Optional.of(new CanonicalPath("/" + subPath, "/" + subPath)),
+                        admitting.confineRemote(subPath)),
+                () -> assertEquals(0, eventCounter.getTotalCount(), "an admitted path counts nothing"),
+                () -> assertTrue(confinement.confine(root(), subPath).isEmpty(), "refused under strict"),
+                () -> assertTrue(confinement.confineRemote(subPath).isEmpty(), "refused under strict"),
+                () -> assertEquals(2, eventCounter.getTotalCount(), "each refusal is counted once"));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"..;/secret.txt", "a/..;/b", "a/.;x/b", "a/..;x=1/b", ".;x", "a\\b", "a/%2e%2e/b", "a%2Fb",
+            "a?b", "a#b", "a\0b", "ｉnternal/x", "ﬁle.js"})
+    @DisplayName("Every other refusal is the same under both policies, and counted")
+    void everyOtherRefusalStays(String subPath) {
+        assertAll("refused whatever the path-parameter policy",
+                () -> assertTrue(confinement.confine(root(), subPath).isEmpty()),
+                () -> assertTrue(confinement.confineRemote(subPath).isEmpty()),
+                () -> assertTrue(admitting.confine(root(), subPath).isEmpty()),
+                () -> assertTrue(admitting.confineRemote(subPath).isEmpty()),
+                () -> assertEquals(4, eventCounter.getTotalCount()));
+    }
+
+    @ParameterizedTest(name = "[{0}] is requested as [{1}]")
+    @CsvSource(delimiter = '|', value = {
+            "my app.js      | /my%20app.js",
+            "100% done.js   | /100%25%20done.js",
+            "grüße.js | /gr%C3%BC%C3%9Fe.js",
+            "a+b.js         | /a+b.js",
+            "dir/           | /dir/",
+            "''             | /"})
+    @DisplayName("A decoded name is served as it reads and requested in its wire form")
+    void decodedNameHasAWireForm(String subPath, String wire) throws Exception {
+        Path confinedRoot = root().toAbsolutePath().normalize();
+
+        assertAll(
+                () -> assertEquals(Optional.of(confinedRoot.resolve(subPath)), confinement.confine(root(), subPath)),
+                () -> assertEquals(Optional.of(new CanonicalPath("/" + subPath, wire)),
+                        confinement.confineRemote(subPath)));
+    }
+
+    @Test
+    @DisplayName("A null sub-path has no remote form")
+    void shouldRejectNullRemoteSubPath() {
+        assertTrue(confinement.confineRemote(null).isEmpty());
     }
 }

@@ -8,7 +8,7 @@
      role="img" aria-labelledby="title desc"
      font-family="ui-sans-serif, -apple-system, system-ui, 'Segoe UI', sans-serif">
   <title id="title">Asset and redirect terminal action pipeline flow after Stage 4 authentication</title>
-  <desc id="desc">A branching left-to-right flow diagram. Both asset and redirect routes execute Stages 0 through 4 (headers, floor, route match, verb gate, thorough filter, and authentication), rejecting unauthorized callers before touching any asset source or disclosing a redirect Location. After Stage 4, the flow branches. On the top track (Asset Terminal Action), requests run Stage 5 ForwardPolicyStage (GET and HEAD only, sub-path canonicalized and confined under the root), read from either DirectoryAssetSource (with confined index and fallback) or UpstreamAssetSource (scheme allowlist, followRedirects NEVER, 5 s connect / 10 s read, response byte cap), and exit through the shared AssetResponseEnvelope (Content-Type from the add-only extension map where restating a built-in extension is refused at boot, X-Content-Type-Options: nosniff, Set-Cookie and identity headers stripped, and Cache-Control: no-store for authenticated routes). On the bottom track (Redirect Terminal Action), RedirectStage answers immediately before Stage 5 (REQUEST_FORWARDED not counted), applying boot-validated open-redirect rules (single-slash internal path, or allow_external http/https without user-info and without keep_query) and emitting 301/302/303/307/308 with Cache-Control: no-store when authenticated or carrying Set-Cookie.</desc>
+  <desc id="desc">A branching left-to-right flow diagram. Both asset and redirect routes execute Stages 0 through 4 (headers, floor, route match, verb gate, thorough filter, and authentication), rejecting unauthorized callers before touching any asset source or disclosing a redirect Location. After Stage 4, the flow branches. On the top track (Asset Terminal Action), requests run Stage 5 ForwardPolicyStage (GET and HEAD only, sub-path canonicalized and confined under the root), read from either DirectoryAssetSource (with confined index and fallback) or UpstreamAssetSource (scheme allowlist, followRedirects NEVER, 5 s to connect, 10 s for the whole exchange, response byte cap), and exit through the shared AssetResponseEnvelope (Content-Type from the add-only extension map where restating a built-in extension is refused at boot, X-Content-Type-Options: nosniff, Set-Cookie and identity headers stripped, and Cache-Control: no-store for authenticated routes). On the bottom track (Redirect Terminal Action), RedirectStage answers immediately before Stage 5 (REQUEST_FORWARDED not counted), applying boot-validated open-redirect rules (single-slash internal path, or allow_external http/https without user-info and without keep_query) and emitting 301/302/303/307/308 with Cache-Control: no-store when authenticated or carrying Set-Cookie.</desc>
 
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5"
@@ -68,8 +68,8 @@
   <!-- Source B: UpstreamAssetSource -->
   <rect class="stroke" x="480" y="120" width="288" height="72" rx="6"/>
   <text x="624" y="142" class="stage">UpstreamAssetSource (source: upstream)</text>
-  <text x="624" y="160" class="mono">scheme allowlist · no redirects · 5s/10s</text>
-  <text x="624" y="178" class="sub">bounded by AssetSource.DEFAULT_MAX_BYTES</text>
+  <text x="624" y="160" class="mono">scheme allowlist · no redirects · 5s dial</text>
+  <text x="624" y="178" class="sub">10 s per exchange · DEFAULT_MAX_BYTES cap</text>
 
   <!-- Converge into AssetResponseEnvelope -->
   <path class="track" d="M 768 72 L 788 72 L 788 106 L 808 106" marker-end="url(#arrow)"/>

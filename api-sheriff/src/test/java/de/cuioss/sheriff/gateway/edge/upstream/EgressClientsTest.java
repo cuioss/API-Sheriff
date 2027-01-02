@@ -19,12 +19,14 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.LogRecord;
+
 
 import de.cuioss.sheriff.gateway.config.ConfigLogMessages;
 import de.cuioss.sheriff.gateway.config.model.EgressTlsConfig;
@@ -65,6 +67,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /**
@@ -235,9 +238,6 @@ class EgressClientsTest {
     @Nested
     @DisplayName("the clients as built")
     class ClientsAsBuilt {
-
-        /** How many calls the sequence test opens and cancels, one after the other. */
-        private static final int CANCELLED_CALLS = 20;
 
         /** More than the fifty connections Vert.x gives a WebSocket client by default. */
         private static final int RELAY_CAP = 60;
@@ -430,18 +430,24 @@ class EgressClientsTest {
                     "the call past the bound travels on a second connection, as do its resets");
         }
 
-        @Test
-        @DisplayName("calls cancelled one after the other are reset on one HTTP/2 connection")
-        void callsCancelledInSequenceResetOnOneConnection() throws Exception {
-            // Arrange — an upstream that answers nobody, and counts its connections and the resets it is sent
-            Set<HttpConnection> connections = ConcurrentHashMap.newKeySet();
+        @ParameterizedTest(name = "{0} cancelled calls on {1} connections")
+        @CsvSource({"99, 1", "100, 1", "101, 2", "250, 3"})
+        @DisplayName("calls cancelled one after the other move to a further HTTP/2 connection at the reset bound")
+        void callsCancelledInSequenceLeaveTheConnectionAtTheBound(int cancelledCalls, int expectedConnections)
+                throws Exception {
+            // Arrange — an upstream that answers nobody, and counts the resets each connection is sent
+            Map<HttpConnection, AtomicInteger> connections = new ConcurrentHashMap<>();
             AtomicInteger requests = new AtomicInteger();
             AtomicInteger resets = new AtomicInteger();
             HttpServer upstream = Awaits.connect(vertx.createHttpServer()
                     .requestHandler(request -> {
-                        connections.add(request.connection());
+                        AtomicInteger onConnection = connections.computeIfAbsent(request.connection(),
+                                _ -> new AtomicInteger());
                         // Never answered, so a stream of this upstream closes only by the client's reset
-                        request.response().closeHandler(_ -> resets.incrementAndGet());
+                        request.response().closeHandler(_ -> {
+                            onConnection.incrementAndGet();
+                            resets.incrementAndGet();
+                        });
                         requests.incrementAndGet();
                     }).listen(0, LoopbackHost.ADDRESS), "the h2c upstream to listen");
             HttpClient client = egress.clientFor(
@@ -449,24 +455,23 @@ class EgressClientsTest {
 
             // Act — each call reaches the upstream and is cancelled before the next one starts, as the
             // calls of a caller that gives each one up do: never more than one stream is open
-            for (int call = 1; call <= CANCELLED_CALLS; call++) {
+            for (int call = 1; call <= cancelledCalls; call++) {
                 int reached = call;
                 HttpClientRequest request = Awaits.connect(
                         client.request(HttpMethod.POST, upstream.actualPort(), LoopbackHost.ADDRESS, "/"),
                         "a call to open");
-                request.send();
+                UpstreamConnectionRetirement.leavingAfter(HttpClientRequest::send).apply(request);
                 Awaits.until(() -> requests.get() == reached, "the call to reach the upstream", 30);
-                request.reset();
+                DispatchStage.resetUpstreamRequest(request);
                 Awaits.until(() -> resets.get() == reached, "the reset to reach the upstream", 30);
             }
 
-            // Assert — the bound on streams per connection spreads streams that are open together, and
-            // nothing else: every one of these resets reached the upstream on the same connection
+            // Assert
             assertAll("the resets of calls cancelled in sequence",
-                    () -> assertEquals(CANCELLED_CALLS, resets.get()),
-                    () -> assertEquals(1, connections.size(),
-                            "they are spread over no further connection, so an upstream that counts "
-                                    + "resets per connection counts all of them together"));
+                    () -> assertEquals(expectedConnections, connections.size()),
+                    () -> assertTrue(connections.values().stream()
+                                    .allMatch(sent -> sent.get() <= UpstreamConnectionRetirement.RESETS_PER_CONNECTION),
+                            () -> "no connection carries more than the bound: " + connections.values()));
         }
     }
 }

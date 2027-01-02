@@ -41,6 +41,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Tests for the route-matching rules of {@link RouteMatchingRules} — route disjointness (D5, ADR-0009),
@@ -833,6 +835,60 @@ class RouteMatchingRulesTest {
 
             assertEscaped(refusalContaining(errors, "can never hold together"),
                     label + ESCAPED_LINE_BREAK + "forged");
+        }
+    }
+
+    @Nested
+    @DisplayName("two spellings of one matched header name")
+    class MatchedHeaderSpellings {
+
+        private static final String SPELLING_MESSAGE = "differ only in '-' and '_'";
+
+        private List<ConfigError> validateNames(String first, String second) {
+            return validateEndpoint(
+                    route("first", MatchConfig.builder().pathPrefix("/a").headers(List.of(headerWithPresence(first, true))).build()),
+                    route("second", MatchConfig.builder().pathPrefix("/b").headers(List.of(headerWithPresence(second, true))).build()));
+        }
+
+        @Test
+        @DisplayName("refuses names of two routes that differ only in '-' and '_', naming both")
+        void refusesTwoSpellings() {
+            List<ConfigError> errors = validateNames("X-Variant", "x_variant");
+
+            assertAll(
+                    () -> assertEquals(1, errors.size(), errors::toString),
+                    () -> assertTrue(errors.getFirst().message().contains(SPELLING_MESSAGE), errors::toString),
+                    () -> assertTrue(errors.getFirst().message().contains("'X-Variant'"), errors::toString),
+                    () -> assertTrue(errors.getFirst().message().contains("'x_variant'"), errors::toString));
+        }
+
+        @Test
+        @DisplayName("refuses them within one route as well")
+        void refusesTwoSpellingsOfOneRoute() {
+            List<ConfigError> errors = validateEndpoint(route("only", MatchConfig.builder().pathPrefix("/a")
+                    .headers(List.of(headerWithPresence("X_Variant", true), headerWithPresence("X-Variant", true))).build()));
+
+            assertTrue(errors.stream().anyMatch(error -> error.message().contains(SPELLING_MESSAGE)), errors::toString);
+        }
+
+        @ParameterizedTest(name = "{0}")
+        @ValueSource(strings = {"Sec_WebSocket_Protocol", "sec-websocket_protocol", "Sec_Fetch_Site", "Sec-Fetch_Mode",
+                "sec_fetch_dest", "Content_Type", "If_None_Match"})
+        @DisplayName("refuses another spelling of a header the gateway knows itself")
+        void refusesSpellingOfAHeaderTheGatewayKnows(String name) {
+            List<ConfigError> errors = validateEndpoint(route("only", MatchConfig.builder().pathPrefix("/a")
+                    .headers(List.of(headerWithPresence(name, true))).build()));
+
+            assertAll(
+                    () -> assertEquals(1, errors.size(), errors::toString),
+                    () -> assertTrue(errors.getFirst().message().contains(SPELLING_MESSAGE), errors::toString));
+        }
+
+        @ParameterizedTest(name = "{0} and {1}")
+        @CsvSource({"Sec-WebSocket-Protocol,Sec-Fetch-Site", "Authorization,SEC-FETCH-MODE", "X-Variant,x-variant", "X_Variant,X_VARIANT", "X-Variant,XVariant", "X-Variant,X-Variants"})
+        @DisplayName("accepts one name in two letter cases, and two different names")
+        void acceptsOtherNames(String first, String second) {
+            assertEquals(List.of(), validateNames(first, second));
         }
     }
 }

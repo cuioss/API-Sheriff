@@ -21,10 +21,14 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -50,6 +54,7 @@ import de.cuioss.sheriff.gateway.config.model.Protocol;
 import de.cuioss.sheriff.gateway.config.model.Require;
 import de.cuioss.sheriff.gateway.config.model.ResolvedUpstream;
 import de.cuioss.sheriff.gateway.edge.error.ErrorResponseWriter;
+import de.cuioss.sheriff.gateway.http.StorageDirectiveHeaders;
 import de.cuioss.sheriff.gateway.pipeline.PipelineRequest;
 import de.cuioss.sheriff.gateway.portal.PortalEndpoint;
 import de.cuioss.sheriff.gateway.portal.PortalResponseEnvelope;
@@ -61,6 +66,7 @@ import de.cuioss.sheriff.gateway.testsupport.ConfigFixtures;
 import de.cuioss.sheriff.gateway.testsupport.LoopbackHost;
 import de.cuioss.test.generator.Generators;
 import de.cuioss.test.generator.junit.EnableGeneratorController;
+import io.vertx.core.MultiMap;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.HttpClient;
@@ -145,6 +151,10 @@ class GatewayEdgeGatewayCookieTest {
 
     /** The {@code Set-Cookie} lines the stub upstream adds to its next responses. */
     private final List<String> upstreamSetCookies = new CopyOnWriteArrayList<>();
+    /** The further response header fields the stub upstream adds to its next responses. */
+    private final Map<String, String> upstreamExtraHeaders = new ConcurrentHashMap<>();
+    /** The trailer fields the stub upstream ends its next responses with. */
+    private final Map<String, String> upstreamTrailers = new ConcurrentHashMap<>();
     /** The {@code Cookie} header fields the stub upstream received, one list per request. */
     private final List<List<String>> upstreamCookieFields = new CopyOnWriteArrayList<>();
 
@@ -164,6 +174,11 @@ class GatewayEdgeGatewayCookieTest {
                     upstreamCookieFields.add(List.copyOf(request.headers().getAll(COOKIE)));
                     request.response().putHeader(CACHE_CONTROL, UPSTREAM_CACHE_POLICY);
                     upstreamSetCookies.forEach(line -> request.response().headers().add(SET_COOKIE, line));
+                    upstreamExtraHeaders.forEach(request.response()::putHeader);
+                    if (!upstreamTrailers.isEmpty()) {
+                        request.response().setChunked(true);
+                        upstreamTrailers.forEach(request.response()::putTrailer);
+                    }
                     request.response().end(UPSTREAM_BODY);
                 })).listen(0, LoopbackHost.ADDRESS), "the stub upstream server to start listening");
         client = vertx.createHttpClient();
@@ -264,6 +279,55 @@ class GatewayEdgeGatewayCookieTest {
                             "precondition of the control: no gateway cookie"),
                     () -> assertEquals(List.of(UPSTREAM_CACHE_POLICY), withoutCookie.cacheControl(),
                             "control: the upstream's policy is relayed unchanged"));
+        }
+
+        /** Every field a cache may obey in place of {@code Cache-Control}, as an upstream can spell it. */
+        private static final Map<String, String> CACHE_TARGETED = cacheTargeted();
+
+        private static Map<String, String> cacheTargeted() {
+            Map<String, String> ownFormat = Map.of("x-accel-expires", "600", "age", "1",
+                    "expires", "Thu, 01 Jan 2099 00:00:00 GMT");
+            Map<String, String> fields = new HashMap<>(Map.of("CDN-Cache-Control", "max-age=600",
+                    "cloudflare-cdn-cache-control", "max-age=600"));
+            StorageDirectiveHeaders.NAMED.forEach(name -> fields.put(name, ownFormat.getOrDefault(name, "max-age=600")));
+            return Map.copyOf(fields);
+        }
+
+        @Test
+        @DisplayName("a proxied response the activity cookie is added to carries none of the upstream's cache-targeted fields, and one without it keeps them all")
+        void cacheTargetedFieldsLeaveWithTheGatewayCookie() throws Exception {
+            upstreamExtraHeaders.putAll(CACHE_TARGETED);
+            upstreamExtraHeaders.put("X-App", "kept");
+
+            Answer withCookie = get(SESSION_ROUTE + "/orders", sessionBoundSecondsAgo(ACTIVITY_COOKIE_DUE));
+            Answer withoutCookie = get(SESSION_ROUTE + "/orders", sessionBoundSecondsAgo(INSIDE_THE_ACTIVITY_INTERVAL));
+
+            assertAll("a cache that follows one of these fields would store the gateway's cookie",
+                    () -> assertEquals(200, withCookie.status()),
+                    () -> assertEquals(1, gatewayActivityCookies(withCookie).size(), "precondition"),
+                    () -> assertEquals(Map.of(), withCookie.cacheHeaders()),
+                    () -> assertEquals(List.of(NO_STORE), withCookie.cacheControl()),
+                    () -> assertEquals(List.of(), withoutCookie.setCookies(), "precondition of the control"),
+                    () -> assertEquals(CACHE_TARGETED.size(), withoutCookie.cacheHeaders().size(),
+                            "control: the upstream's policy is relayed whole: " + withoutCookie.cacheHeaders()));
+        }
+
+        @Test
+        @DisplayName("a gRPC response follows the same rule, in its headers and in its trailers")
+        void grpcCacheTargetedFieldsLeaveWithTheGatewayCookie() throws Exception {
+            upstreamExtraHeaders.putAll(CACHE_TARGETED);
+            upstreamTrailers.putAll(Map.of("grpc-status", "0", "CDN-Cache-Control", "max-age=600"));
+
+            Answer withCookie = grpc(sessionBoundSecondsAgo(ACTIVITY_COOKIE_DUE));
+            Answer withoutCookie = grpc(sessionBoundSecondsAgo(INSIDE_THE_ACTIVITY_INTERVAL));
+
+            assertAll("the gRPC relay",
+                    () -> assertEquals(1, gatewayActivityCookies(withCookie).size(), "precondition"),
+                    () -> assertEquals(Map.of(), withCookie.cacheHeaders()),
+                    () -> assertEquals(Map.of(), withCookie.cacheTrailers()),
+                    () -> assertEquals(List.of(), withoutCookie.setCookies(), "precondition of the control"),
+                    () -> assertEquals(CACHE_TARGETED.size(), withoutCookie.cacheHeaders().size()),
+                    () -> assertEquals(Map.of("cdn-cache-control", "max-age=600"), withoutCookie.cacheTrailers()));
         }
 
         @Test
@@ -954,12 +1018,25 @@ class GatewayEdgeGatewayCookieTest {
                                 List.copyOf(response.headers().getAll(CACHE_CONTROL)),
                                 List.copyOf(response.headers().getAll(SET_COOKIE)),
                                 List.copyOf(response.headers().getAll(REFERRER_POLICY)),
+                                cacheFields(response.headers()), cacheFields(response.trailers()),
                                 response.getHeader("Location"), buffer.toString()))),
                 "the edge response to " + method + " " + uri);
     }
 
+    /** The fields of {@code fields} a cache may obey in place of {@code Cache-Control}, in lower case. */
+    private static Map<String, String> cacheFields(MultiMap fields) {
+        Map<String, String> found = new TreeMap<>();
+        fields.forEach(field -> {
+            if (StorageDirectiveHeaders.defeatsNoStore(field.getKey())) {
+                found.put(field.getKey().toLowerCase(Locale.ROOT), field.getValue());
+            }
+        });
+        return found;
+    }
+
     /** What the client saw of one edge response. */
     private record Answer(int status, List<String> cacheControl, List<String> setCookies,
-    List<String> referrerPolicy, @Nullable String location, String body) {
+    List<String> referrerPolicy, Map<String, String> cacheHeaders, Map<String, String> cacheTrailers,
+    @Nullable String location, String body) {
     }
 }

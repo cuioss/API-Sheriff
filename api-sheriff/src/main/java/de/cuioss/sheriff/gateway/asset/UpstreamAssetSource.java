@@ -22,7 +22,6 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
-import java.nio.file.Path;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.Arrays;
@@ -36,6 +35,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import javax.net.ssl.SSLContext;
 
+
+import de.cuioss.http.security.data.CanonicalPath;
 import de.cuioss.sheriff.gateway.config.model.AccessLevel;
 import de.cuioss.sheriff.gateway.config.model.HttpMethod;
 import de.cuioss.sheriff.gateway.config.model.ResolvedUpstream;
@@ -54,8 +55,9 @@ import org.jspecify.annotations.Nullable;
  * breaker and {@code egress_tls} block, with its own SSRF controls. The target is a
  * {@link ResolvedUpstream} decomposed at boot from a topology alias, so the host is
  * never attacker-controlled; the untrusted request remainder is confined by the shared
- * {@link PathConfinement} (over a synthetic base, rejecting traversal/encoding) BEFORE
- * the upstream is touched, and only appended to the resolved base path. The single
+ * {@link PathConfinement} ({@link PathConfinement#confineRemote}) BEFORE the upstream is touched,
+ * and only its wire form — percent-encoded once, from the decoded path the gateway routed on — is
+ * appended to the resolved base path. The single
  * blocking fetch is delegated to an {@link UpstreamFetcher} seam whose
  * {@linkplain #httpFetcher(Duration, Duration, long) default} embodies the SSRF
  * controls: a scheme allowlist ({@code http}/{@code https}), {@code followRedirects}
@@ -105,12 +107,6 @@ public final class UpstreamAssetSource implements AssetSource {
     private static final int GATEWAY_TIMEOUT = 504;
     private static final int LOWEST_ERROR_STATUS = 400;
     private static final byte[] EMPTY_BODY = new byte[0];
-    /**
-     * The synthetic confinement base: it never touches the filesystem, but gives the
-     * shared {@link PathConfinement} a non-root anchor so a remainder that traverses
-     * above it is rejected (a {@code "/"} anchor would confine nothing).
-     */
-    private static final Path CONFINEMENT_BASE = Path.of("/__sheriff_asset_base__");
 
     private final ResolvedUpstream upstream;
     private final AccessLevel access;
@@ -127,8 +123,9 @@ public final class UpstreamAssetSource implements AssetSource {
      *
      * @param upstream             the boot-resolved upstream target (mandatory)
      * @param access               the serving route's effective access level (mandatory)
-     * @param confinement          the path confinement (mandatory); the gateway hands every source
-     *                             the one instance that counts on its shared security event counter
+     * @param confinement          the path confinement (mandatory); the gateway hands a source the
+     *                             one of its route's path-parameter policy, which counts on its shared
+     *                             security event counter
      * @param operatorContentTypes the boot-resolved add-only content-type additions
      *                             (mandatory; empty when unconfigured)
      * @param keepIdentityHeaders  whether the serving route keeps the origin's
@@ -217,7 +214,8 @@ public final class UpstreamAssetSource implements AssetSource {
      * Serves the confined upstream asset addressed by {@code remainder}.
      *
      * @param method    the request verb; only {@code GET} and {@code HEAD} are served
-     * @param remainder the untrusted request path remainder after the route prefix
+     * @param remainder the untrusted, already percent-decoded request path remainder after the route
+     *                  prefix
      * @return the governed {@link Served} response — {@code 405} for a non-read verb,
      *         {@code 404} for a confinement rejection, {@code 502} for a disallowed
      *         scheme, a fetch error, or an origin answering {@code 3xx}, {@code 401} or
@@ -233,13 +231,13 @@ public final class UpstreamAssetSource implements AssetSource {
         if (!isAllowedScheme(upstream.scheme())) {
             return new Served(BAD_GATEWAY, Map.of(), EMPTY_BODY);
         }
-        Optional<String> confined = confinedRemainder(remainder);
+        Optional<CanonicalPath> confined = confinement.confineRemote(remainder);
         if (confined.isEmpty()) {
             return new Served(NOT_FOUND, Map.of(), EMPTY_BODY);
         }
         URI target;
         try {
-            target = upstreamUri(confined.get());
+            target = upstreamUri(confined.get().wire());
         } catch (URISyntaxException _) {
             return new Served(BAD_GATEWAY, Map.of(), EMPTY_BODY);
         }
@@ -265,26 +263,23 @@ public final class UpstreamAssetSource implements AssetSource {
             return new Served(PAYLOAD_TOO_LARGE, Map.of(), EMPTY_BODY);
         }
         Map<String, String> governed = AssetResponseEnvelope.governedHeaders(
-                filenameOf(confined.get()), access, fetched.headers(), operatorContentTypes, keepIdentityHeaders);
+                filenameOf(confined.get().decoded()), access, fetched.headers(), operatorContentTypes, keepIdentityHeaders);
         boolean serveBody = method == HttpMethod.GET && fetched.status() < LOWEST_ERROR_STATUS;
         byte[] body = serveBody ? fetched.body() : EMPTY_BODY;
         return new Served(fetched.status(), governed, body);
     }
 
-    private Optional<String> confinedRemainder(String remainder) {
-        return confinement.confine(CONFINEMENT_BASE, remainder)
-                .map(confined -> "/" + CONFINEMENT_BASE.relativize(confined).toString().replace('\\', '/'));
-    }
-
     /**
-     * Joins the confined remainder onto the upstream base path. The base loses its whole trailing run
+     * Joins the confined wire-form remainder onto the upstream base path, which is held in its wire form
+     * as well, so nothing is escaped here: the multi-argument {@link URI} constructors quote a {@code %}
+     * and would encode the path a second time. The base loses its whole trailing run
      * of slashes, exactly as the proxy dispatch strips the same base ({@link PathSlashes}), so one
      * topology alias reaches one upstream path whichever terminal action serves it.
      */
-    private URI upstreamUri(String urlRemainder) throws URISyntaxException {
+    private URI upstreamUri(String wireRemainder) throws URISyntaxException {
         String prefix = PathSlashes.stripTrailing(upstream.basePath());
-        String path = "/".equals(urlRemainder) && prefix.isEmpty() ? "/" : prefix + urlRemainder;
-        return new URI(upstream.scheme(), null, upstream.host(), upstream.port(), path, null, null);
+        URI origin = new URI(upstream.scheme(), null, upstream.host(), upstream.port(), null, null, null);
+        return new URI(origin + prefix + wireRemainder);
     }
 
     private static String filenameOf(String urlRemainder) {

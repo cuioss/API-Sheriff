@@ -22,9 +22,11 @@ import java.util.Objects;
 
 import de.cuioss.http.security.config.SecurityConfiguration;
 import de.cuioss.http.security.core.HttpSecurityValidator;
+import de.cuioss.http.security.data.CanonicalPath;
 import de.cuioss.http.security.exceptions.UrlSecurityException;
 import de.cuioss.http.security.monitoring.SecurityEventCounter;
 import de.cuioss.http.security.pipeline.PipelineFactory;
+import de.cuioss.http.security.pipeline.URLPathValidationPipeline;
 import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.events.GatewayException;
 import de.cuioss.sheriff.gateway.forward.ForwardedClientResolution;
@@ -37,10 +39,14 @@ import org.jspecify.annotations.Nullable;
  * <p>
  * The stage validates the raw path and every header name / value through the shared
  * {@link PipelineFactory.PipelineSet} built from the gateway's resolved baseline
- * {@link SecurityConfiguration}. The path pipeline yields the <strong>single canonical path</strong>
- * ({@link PipelineRequest#canonicalPath(String)}) that GW-01 requires every later stage to consume —
- * and that route selection hard-requires, which is precisely why this floor cannot be made skippable
- * or moved behind route selection. A pipeline violation ({@link UrlSecurityException}) becomes a
+ * {@link SecurityConfiguration}. The path pipeline decodes the raw path once and yields the
+ * <strong>single canonical path</strong> ({@link PipelineRequest#canonicalPath(CanonicalPath)}) that
+ * GW-01 requires every later stage to consume — and that route selection hard-requires, which is
+ * precisely why this floor cannot be made skippable or moved behind route selection. It has two
+ * forms: every stage decides on the decoded one, and the dispatch paths forward the wire form, which
+ * the pipeline rebuilt from the decoded one and validated too. A path whose wire form exceeds the
+ * length limit is therefore refused here, though the spelling the client sent may be within it. A
+ * pipeline violation ({@link UrlSecurityException}) becomes a
  * {@link EventType#SECURITY_FILTER_VIOLATION} (400); a parameter- or header-count overflow beyond
  * the configured caps becomes a {@link EventType#PARAMETER_LIMIT_EXCEEDED} (400) — both without ever
  * echoing the offending value.
@@ -113,6 +119,7 @@ public final class BasicChecksStage {
 
     private final SecurityConfiguration configuration;
     private final PipelineFactory.PipelineSet pipelines;
+    private final URLPathValidationPipeline pathPipeline;
     private final HttpSecurityValidator cookieHeaderValuePipeline;
     private final HttpSecurityValidator authorizationHeaderValuePipeline;
 
@@ -137,6 +144,7 @@ public final class BasicChecksStage {
         SecurityEventCounter counter = Objects.requireNonNull(eventCounter, "eventCounter");
         Objects.requireNonNull(authorizationHeaderConfiguration, "authorizationHeaderConfiguration");
         this.pipelines = PipelineFactory.createCommonPipelines(configuration, counter);
+        this.pathPipeline = PipelineFactory.createCanonicalUrlPathPipeline(configuration, counter);
         this.cookieHeaderValuePipeline = cookieHeaderConfiguration == null
                 ? this.pipelines.headerValuePipeline()
                 : PipelineFactory.createHeaderValuePipeline(cookieHeaderConfiguration, counter);
@@ -172,9 +180,14 @@ public final class BasicChecksStage {
         }
     }
 
-    private String validatePath(String rawPath) {
+    /**
+     * Validates the path as it stood on the request line, decoding it exactly once, and returns both
+     * of its forms: the decoded one to route on and the validated wire form to forward.
+     */
+    private CanonicalPath validatePath(String rawPath) {
         try {
-            return pipelines.urlPathPipeline().validate(rawPath).orElse(rawPath);
+            return pathPipeline.validateWirePath(rawPath).orElseThrow(
+                    () -> new IllegalStateException("The path pipeline returned no result for a request path"));
         } catch (UrlSecurityException violation) {
             throw rejected(violation);
         }

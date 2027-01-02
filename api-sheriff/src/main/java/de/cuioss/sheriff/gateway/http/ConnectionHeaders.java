@@ -15,10 +15,13 @@
  */
 package de.cuioss.sheriff.gateway.http;
 
+import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
+
 
 import lombok.experimental.UtilityClass;
 
@@ -70,6 +73,8 @@ import lombok.experimental.UtilityClass;
  */
 @UtilityClass
 public class ConnectionHeaders {
+
+    private static final String AUTHORIZATION = "authorization";
 
     private static final String PARAM_HEADER_NAME = "headerName";
 
@@ -263,7 +268,7 @@ public class ConnectionHeaders {
      */
     @SuppressWarnings("java:S2386") // false positive: union(...) returns Set.copyOf(...), which is unmodifiable
     public static final Set<String> REQUEST_STRIP = union(Set.of(
-            "authorization", "connection", "content-length", "date", "host",
+            AUTHORIZATION, "connection", "content-length", "date", "host",
             "http2-settings", "keep-alive", "origin", "proxy-authenticate", "proxy-authorization",
             "proxy-connection", "referer", "te", "trailer", "transfer-encoding", "upgrade",
             "x_forwarded_for", "x_forwarded_host", "x_forwarded_proto", "x_forwarded_port",
@@ -290,8 +295,42 @@ public class ConnectionHeaders {
      * client at all.
      */
     @SuppressWarnings("java:S2386") // false positive: union(...) returns Set.copyOf(...), which is unmodifiable
-    public static final Set<String> REQUEST_READMITTABLE = union(Set.of("authorization"), PROVENANCE_OVERRIDE,
+    public static final Set<String> REQUEST_READMITTABLE = union(Set.of(AUTHORIZATION), PROVENANCE_OVERRIDE,
             IDENTITY_OVERRIDE);
+
+    /**
+     * The request headers the gateway judges on every request, all lower case: the credential it validates and
+     * the fetch metadata its CSRF defence reads. Only the line it read crosses to an upstream
+     * ({@code forward.JudgedHeaders}).
+     */
+    public static final Set<String> GATEWAY_JUDGED = Set.of(AUTHORIZATION, "sec-fetch-site", "sec-fetch-mode",
+            "sec-fetch-dest");
+
+    /**
+     * The protocol headers every route forwards whatever it configures. Why each is a member is explained
+     * where they are applied, in {@code forward.ForwardPolicyStage}.
+     */
+    public static final List<String> UNCONDITIONAL_PROTOCOL = List.of(
+            "Accept", "Accept-Encoding", "Accept-Language", "Content-Type", "Range", "If-Range",
+            "If-Match", "If-Unmodified-Since");
+
+    /**
+     * The protocol headers a route forwards unless its {@code not_modified} policy withholds them: the two
+     * validators answered with a {@code 304}.
+     */
+    public static final List<String> CONDITIONAL = List.of("If-None-Match", "If-Modified-Since");
+
+    /**
+     * The request headers a route must not match on under another {@code -}/{@code _} spelling, all lower case:
+     * {@link #GATEWAY_JUDGED}; the WebSocket subprotocol offer, which the relay passes on from the request
+     * itself; and the protocol headers every route forwards ({@code forward.ForwardPolicyStage}). Of two
+     * spellings the forward policy lets only the matched one cross, so a route that matches on
+     * {@code Content_Type} would take the {@code Content-Type} from every request of the gateway; and an upstream
+     * that folds the two characters would read a subprotocol offer the route did not look at.
+     */
+    @SuppressWarnings("java:S2386") // false positive: union(...) returns Set.copyOf(...), which is unmodifiable
+    public static final Set<String> SINGLE_SPELLING = union(GATEWAY_JUDGED, Set.of("sec-websocket-protocol"),
+            lowerCased(UNCONDITIONAL_PROTOCOL), lowerCased(CONDITIONAL));
 
     /**
      * Canonicalizes a client-sent header name to the spelling the gateway-owned sets are written
@@ -364,6 +403,10 @@ public class ConnectionHeaders {
     public static boolean isRequestReadmittable(String headerName) {
         Objects.requireNonNull(headerName, PARAM_HEADER_NAME);
         return REQUEST_READMITTABLE.contains(separatorFolded(headerName));
+    }
+
+    private static Set<String> lowerCased(List<String> names) {
+        return names.stream().map(name -> name.toLowerCase(Locale.ROOT)).collect(Collectors.toUnmodifiableSet());
     }
 
     /**

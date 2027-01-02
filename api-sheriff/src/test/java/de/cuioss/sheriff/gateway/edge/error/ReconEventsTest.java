@@ -23,6 +23,7 @@ import java.util.Map;
 import java.util.Set;
 
 
+import de.cuioss.http.security.data.CanonicalPath;
 import de.cuioss.sheriff.gateway.config.model.AccessLevel;
 import de.cuioss.sheriff.gateway.config.model.AssetConfig;
 import de.cuioss.sheriff.gateway.config.model.AuthConfig;
@@ -297,7 +298,7 @@ class ReconEventsTest {
 
     private static PipelineRequest routedRequest(String path, @Nullable ResolvedAsset asset) {
         PipelineRequest request = PipelineRequest.builder().method(HttpMethod.GET).requestPath(path).build();
-        request.canonicalPath(path);
+        request.canonicalPath(new CanonicalPath(path, path));
         Route.RouteBuilder route = Route.builder()
                 .id(dynamicSegment())
                 .match(MatchConfig.builder().pathPrefix("/").build())

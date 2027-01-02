@@ -15,6 +15,8 @@
  */
 package de.cuioss.sheriff.gateway.edge.relay;
 
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -30,6 +32,7 @@ import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
+
 import de.cuioss.sheriff.gateway.ApiSheriffLogMessages;
 import de.cuioss.sheriff.gateway.bff.session.SessionRelayRegistry;
 import de.cuioss.sheriff.gateway.config.model.ResolvedUpstream;
@@ -39,6 +42,7 @@ import de.cuioss.sheriff.gateway.edge.upstream.EgressClients;
 import de.cuioss.sheriff.gateway.edge.upstream.UpstreamFailureMapper;
 import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.events.GatewayEventCounter;
+import de.cuioss.sheriff.gateway.forward.JudgedHeaders;
 import de.cuioss.sheriff.gateway.routing.Route;
 import de.cuioss.tools.logging.CuiLogger;
 import io.netty.channel.Channel;
@@ -254,6 +258,7 @@ public final class WebSocketRelayStage {
     private final UpstreamFailureMapper failureMapper;
     private final GatewayEventCounter eventCounter;
     private final RelayObserver observer;
+    private final JudgedHeaders judgedHeaders;
     private final long handshakeTimeoutMillis;
 
     /**
@@ -269,10 +274,12 @@ public final class WebSocketRelayStage {
      * @param failureMapper the shared mapper turning an upstream dial failure into the error contract
      * @param eventCounter  the shared in-process event counter
      * @param observer      the test observer every established relay hands its wiring to
+     * @param judgedHeaders the headers the gateway judges one line of; a subprotocol offer route
+     *                      selection matched on is passed on as the judged line alone
      */
     public WebSocketRelayStage(WebSocketClient webSocketClient, UpstreamFailureMapper failureMapper,
-            GatewayEventCounter eventCounter, RelayObserver observer) {
-        this(webSocketClient, failureMapper, eventCounter, observer, UPSTREAM_HANDSHAKE_TIMEOUT_MILLIS);
+            GatewayEventCounter eventCounter, RelayObserver observer, JudgedHeaders judgedHeaders) {
+        this(webSocketClient, failureMapper, eventCounter, observer, judgedHeaders, UPSTREAM_HANDSHAKE_TIMEOUT_MILLIS);
     }
 
     /**
@@ -283,7 +290,8 @@ public final class WebSocketRelayStage {
      * @param handshakeTimeoutMillis how long the upstream may take to answer the handshake, positive
      */
     WebSocketRelayStage(WebSocketClient webSocketClient, UpstreamFailureMapper failureMapper,
-            GatewayEventCounter eventCounter, RelayObserver observer, long handshakeTimeoutMillis) {
+            GatewayEventCounter eventCounter, RelayObserver observer, JudgedHeaders judgedHeaders,
+            long handshakeTimeoutMillis) {
         if (handshakeTimeoutMillis <= 0) {
             throw new IllegalArgumentException("handshakeTimeoutMillis must be positive: " + handshakeTimeoutMillis);
         }
@@ -292,6 +300,7 @@ public final class WebSocketRelayStage {
         this.failureMapper = Objects.requireNonNull(failureMapper, "failureMapper");
         this.eventCounter = Objects.requireNonNull(eventCounter, "eventCounter");
         this.observer = Objects.requireNonNull(observer, "observer");
+        this.judgedHeaders = Objects.requireNonNull(judgedHeaders, "judgedHeaders");
     }
 
     /**
@@ -373,6 +382,11 @@ public final class WebSocketRelayStage {
         // context, or one the executor bound for its own purposes, and a hop onto either would run the
         // client upgrade's completion off the connection's event loop.
         clientContext.runOnContext(_ -> {
+            URISyntaxException unparsable = syntaxErrorOf(requestUri);
+            if (unparsable != null) {
+                onUpstreamFailure(ctx, route, unparsable, lifetime, retainedSecurityHeaders);
+                return;
+            }
             long dialStartedNanos = System.nanoTime();
             webSocketClient.connect(options)
                     .onSuccess(upstreamWs -> onUpstreamConnected(ctx, route, upstreamWs, lifetime,
@@ -381,6 +395,24 @@ public final class WebSocketRelayStage {
                             dialFailure(failure, System.nanoTime() - dialStartedNanos), lifetime,
                             retainedSecurityHeaders));
         });
+    }
+
+    /**
+     * The transport parses the request URI once its connection is open and before it starts the handshake
+     * timeout. An exception there ends neither the dial nor the timeout: the call would stay open, with
+     * its admission permit, for as long as the client waits. The URIs the dispatch builds are in their
+     * wire form and always parse; this check keeps the bound independent of that.
+     *
+     * @param requestUri the upstream request URI
+     * @return why the URI cannot be parsed, or {@code null} when it can
+     */
+    private static @Nullable URISyntaxException syntaxErrorOf(String requestUri) {
+        try {
+            new URI(requestUri);
+            return null;
+        } catch (URISyntaxException unparsable) {
+            return unparsable;
+        }
     }
 
     /**
@@ -410,11 +442,12 @@ public final class WebSocketRelayStage {
 
     /**
      * The subprotocols the client offers, in its order: every comma-separated token of every
-     * {@code Sec-WebSocket-Protocol} line of the request.
+     * {@code Sec-WebSocket-Protocol} line of the request, or of its first line alone when a route of the
+     * table matches on that header.
      */
-    private static List<String> offeredSubProtocols(HttpServerRequest request) {
+    private List<String> offeredSubProtocols(HttpServerRequest request) {
         List<String> offered = new ArrayList<>();
-        for (String line : request.headers().getAll(SUBPROTOCOL_HEADER)) {
+        for (String line : judgedHeaders.crossing(SUBPROTOCOL_HEADER, request.headers().getAll(SUBPROTOCOL_HEADER))) {
             for (String token : line.split(",")) {
                 String subProtocol = token.strip();
                 if (!subProtocol.isEmpty()) {

@@ -26,6 +26,7 @@ import java.util.stream.LongStream;
 import java.util.stream.Stream;
 
 
+import de.cuioss.http.security.data.CanonicalPath;
 import de.cuioss.sheriff.gateway.config.model.AuthConfig;
 import de.cuioss.sheriff.gateway.config.model.HttpMethod;
 import de.cuioss.sheriff.gateway.config.model.MatchConfig;
@@ -369,7 +370,7 @@ class UniformNotFoundTest {
                 .queryParameters(List.of())
                 .headers(Map.of())
                 .build();
-        request.canonicalPath(path);
+        request.canonicalPath(new CanonicalPath(path, path));
         request.selectedRoute(Route.builder()
                 .id(Generators.letterStrings(3, 10).next())
                 .match(MatchConfig.builder().pathPrefix("/").build())

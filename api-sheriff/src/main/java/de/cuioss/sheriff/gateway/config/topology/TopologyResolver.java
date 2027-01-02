@@ -282,7 +282,8 @@ public final class TopologyResolver {
                 return null;
             }
             int port = uri.getPort() == -1 ? defaultPort(scheme) : uri.getPort();
-            String basePath = uri.getPath() == null ? "" : uri.getPath();
+            // The raw path: an escape the operator wrote belongs on the upstream request line as written.
+            String basePath = uri.getRawPath() == null ? "" : uri.getRawPath();
             return new ResolvedUpstream(scheme, uri.getHost(), port, basePath);
         }
 

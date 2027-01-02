@@ -25,11 +25,13 @@ import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+
 import de.cuioss.sheriff.gateway.config.model.CookiesConfig;
 import de.cuioss.sheriff.gateway.edge.end.ResponseEnd;
 import de.cuioss.sheriff.gateway.edge.upstream.DispatchStage;
 import de.cuioss.sheriff.gateway.http.ConnectionHeaders;
 import de.cuioss.sheriff.gateway.http.GatewayCookies;
+import de.cuioss.sheriff.gateway.http.StorageDirectiveHeaders;
 import de.cuioss.sheriff.gateway.http.UpstreamIdentityHeaders;
 import de.cuioss.sheriff.gateway.pipeline.SecurityHeadersStage;
 import de.cuioss.sheriff.gateway.routing.LocationRewriter;
@@ -108,6 +110,7 @@ public final class ResponseStage {
     /** The {@code Vary} response header, merged rather than overwritten by the gateway headers. */
     private static final String VARY_HEADER = "Vary";
     private static final String LOCATION_HEADER = "Location";
+    private static final String SET_COOKIE_HEADER = "Set-Cookie";
 
     /** The trailer carrying the status a gRPC call ends with. */
     private static final String GRPC_STATUS_TRAILER = "grpc-status";
@@ -160,7 +163,10 @@ public final class ResponseStage {
      * {@linkplain #isForwardableResponseHeader forwardable}, it must not be an
      * {@linkplain UpstreamIdentityHeaders identity header} unless the route keeps them, and a
      * {@code Set-Cookie} line must be one the route's {@code cookies} policy relays, which then crosses
-     * with its {@code Domain} attribute removed.
+     * with its {@code Domain} attribute removed. On a response that carries a cookie of the gateway no
+     * {@linkplain StorageDirectiveHeaders#defeatsNoStore cache-targeted field} crosses either: a cache
+     * that follows one in place of the gateway's {@code Cache-Control: no-store} would store one
+     * browser's cookie and hand it to another.
      *
      * @param name               the upstream header name
      * @param value              the upstream header value
@@ -169,18 +175,31 @@ public final class ResponseStage {
      * @param keepIdentityHeaders whether the route opts out of the identity-header strip
      *                            ({@code keep_identity_headers: true}); with {@code false} an
      *                            {@link UpstreamIdentityHeaders} member does not cross
+     * @param gatewayCookieSet    whether the response carries a {@code Set-Cookie} of the gateway
      * @return the value to relay, or {@code null} when the header does not cross
      */
     @Nullable
     String relayedUpstreamHeader(String name, String value, boolean notModifiedEnabled, CookiesConfig cookies,
-            boolean keepIdentityHeaders) {
+            boolean keepIdentityHeaders, boolean gatewayCookieSet) {
         if (!isForwardableResponseHeader(name, notModifiedEnabled)) {
+            return null;
+        }
+        if (gatewayCookieSet && StorageDirectiveHeaders.defeatsNoStore(name)) {
             return null;
         }
         if (!keepIdentityHeaders && UpstreamIdentityHeaders.isIdentityHeader(name)) {
             return null;
         }
         return upstreamSetCookies.relayedValue(name, value, cookies);
+    }
+
+    /**
+     * Whether the gateway adds a cookie to the response, read before any upstream header is copied. The
+     * dispatch writes the pipeline's {@code Set-Cookie} lines to the response before it starts the relay,
+     * so at that moment every line on it is the gateway's.
+     */
+    private static boolean carriesGatewayCookie(HttpServerResponse client) {
+        return client.headers().contains(SET_COOKIE_HEADER);
     }
 
     /**
@@ -234,10 +253,11 @@ public final class ResponseStage {
         Objects.requireNonNull(end, "end");
 
         client.setStatusCode(upstream.statusCode());
+        boolean gatewayCookieSet = carriesGatewayCookie(client);
         for (Map.Entry<String, String> header : upstream.headers()) {
             String name = header.getKey();
             String relayed = relayedUpstreamHeader(name, header.getValue(), notModifiedEnabled, cookies,
-                    keepIdentityHeaders);
+                    keepIdentityHeaders, gatewayCookieSet);
             if (relayed != null) {
                 // add (not set) so multi-valued headers such as Set-Cookie are all preserved.
                 client.headers().add(name, relayedHeaderValue(name, relayed, locationRewriter));
@@ -412,9 +432,10 @@ public final class ResponseStage {
         Objects.requireNonNull(idleBound, "idleBound");
 
         client.setStatusCode(upstream.statusCode());
+        boolean gatewayCookieSet = carriesGatewayCookie(client);
         for (Map.Entry<String, String> header : upstream.headers()) {
             String relayed = relayedUpstreamHeader(header.getKey(), header.getValue(), notModifiedEnabled, cookies,
-                    keepIdentityHeaders);
+                    keepIdentityHeaders, gatewayCookieSet);
             if (relayed != null) {
                 client.headers().add(header.getKey(), relayed);
             }
@@ -450,7 +471,7 @@ public final class ResponseStage {
                 relayed.fail(piped.cause());
                 return;
             }
-            relayTrailers(upstream, client, notModifiedEnabled, cookies, keepIdentityHeaders);
+            relayTrailers(upstream, client, notModifiedEnabled, cookies, keepIdentityHeaders, gatewayCookieSet);
             end.end(client::end).onComplete(relayed);
         });
         // Started only once the body stream is set up, so a relay that fails to start arms nothing.
@@ -463,10 +484,10 @@ public final class ResponseStage {
      * each added as its own trailer so several {@code Set-Cookie} trailers are all kept.
      */
     private void relayTrailers(HttpClientResponse upstream, HttpServerResponse client, boolean notModifiedEnabled,
-            CookiesConfig cookies, boolean keepIdentityHeaders) {
+            CookiesConfig cookies, boolean keepIdentityHeaders, boolean gatewayCookieSet) {
         for (Map.Entry<String, String> trailer : upstream.trailers()) {
             String relayed = relayedUpstreamHeader(trailer.getKey(), trailer.getValue(), notModifiedEnabled, cookies,
-                    keepIdentityHeaders);
+                    keepIdentityHeaders, gatewayCookieSet);
             if (relayed != null) {
                 client.trailers().add(trailer.getKey(), relayed);
             }

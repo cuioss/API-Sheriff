@@ -24,9 +24,11 @@ import java.util.concurrent.ConcurrentHashMap;
 
 import de.cuioss.http.security.config.SecurityConfiguration;
 import de.cuioss.http.security.core.HttpSecurityValidator;
+import de.cuioss.http.security.core.UrlSecurityFailureType;
 import de.cuioss.http.security.exceptions.UrlSecurityException;
 import de.cuioss.http.security.monitoring.SecurityEventCounter;
 import de.cuioss.http.security.pipeline.PipelineFactory;
+import de.cuioss.http.security.pipeline.URLPathValidationPipeline;
 import de.cuioss.sheriff.gateway.config.model.SecurityConfigurations;
 import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.events.GatewayException;
@@ -173,7 +175,7 @@ public final class ThoroughChecksStage {
         }
         validateParameters(request, routeConfig);
         if (!routeConfig.equals(defaultConfiguration)) {
-            reRunPipelines(request, routeConfig, canonicalPath);
+            reRunPipelines(request, routeConfig);
         }
     }
 
@@ -222,15 +224,24 @@ public final class ThoroughChecksStage {
      * it applied. The parameter loop is deliberately absent: {@link #validateParameters} already
      * ran under this same configuration, so re-running it here would be duplicate hot-path work.
      * <p>
+     * <strong>The path is re-run in its raw form</strong>, as it stood on the request line — the form
+     * the pipeline decodes once itself. The canonical path is already decoded: validating it here
+     * would decode it a second time and refuse an ordinary path that holds a space, a percent sign or
+     * a non-ASCII letter.
+     * <p>
+     * <strong>The path that is forwarded is judged as well.</strong> See
+     * {@link #requireForwardedPathUnchanged}.
+     * <p>
      * Header VALUES go through the same three-way header-NAME dispatch the pre-route floor uses, so
      * the {@code Authorization} and {@code Cookie} / {@code Set-Cookie} carve-outs are not undone
      * here. See the class Javadoc for the {@code max}-bounded cap and the by-header / by-validator
      * bounds.
      */
-    private void reRunPipelines(PipelineRequest request, SecurityConfiguration routeConfig, String canonicalPath) {
+    private void reRunPipelines(PipelineRequest request, SecurityConfiguration routeConfig) {
         RoutePipelines pipelines = pipelinesFor(routeConfig);
         try {
-            pipelines.pipelines().urlPathPipeline().validate(canonicalPath);
+            pipelines.pathPipeline().validateWirePath(request.requestPath());
+            requireForwardedPathUnchanged(pipelines.pathPipeline(), request);
             for (Map.Entry<String, List<String>> header : request.headers().entrySet()) {
                 String name = header.getKey();
                 pipelines.pipelines().headerNamePipeline().validate(name);
@@ -241,6 +252,25 @@ public final class ThoroughChecksStage {
             }
         } catch (UrlSecurityException violation) {
             throw rejected(violation);
+        }
+    }
+
+    /**
+     * Refuses a request whose forwarded path the route's own policy would change. Whether a path is
+     * brought to its Unicode compatibility form is decided before route selection, by the gateway's
+     * profile. A {@code strict} route on a {@code lenient} gateway would otherwise approve the folded form
+     * of the raw path while the unfolded one is sent upstream. The wire form resolved by stage 1 is
+     * compared, not the raw path, which a {@code strict} gateway has already folded for a {@code lenient}
+     * route.
+     */
+    private void requireForwardedPathUnchanged(URLPathValidationPipeline pathPipeline, PipelineRequest request) {
+        boolean unchanged = pathPipeline.validateWirePath(request.wirePath())
+                .filter(judged -> judged.decoded().equals(request.canonicalPath()))
+                .isPresent();
+        if (!unchanged) {
+            eventCounter.increment(UrlSecurityFailureType.UNICODE_NORMALIZATION_CHANGED);
+            throw new GatewayException(EventType.SECURITY_FILTER_VIOLATION,
+                    "The route's filter would change the path that is forwarded");
         }
     }
 
@@ -266,7 +296,8 @@ public final class ThoroughChecksStage {
         HttpSecurityValidator cookie = cookieCarveOutBudget == null
                 ? routePipelines.headerValuePipeline()
                 : carveOutValuePipeline(routeConfig, cookieCarveOutBudget, routePipelines);
-        return new RoutePipelines(routePipelines, parameterName, authorization, cookie);
+        return new RoutePipelines(routePipelines,
+                PipelineFactory.createCanonicalUrlPathPipeline(routeConfig, eventCounter), parameterName, authorization, cookie);
     }
 
     /**
@@ -309,14 +340,14 @@ public final class ThoroughChecksStage {
     }
 
     /**
-     * The per-route pipelines: the common set, the dedicated query-parameter-name pipeline, and the
-     * three-way header-name dispatch, mirroring the pre-route floor: {@code Authorization} and
+     * The per-route pipelines: the common set, the path pipeline, the dedicated
+     * query-parameter-name pipeline, and the three-way header-name dispatch, mirroring the pre-route floor: {@code Authorization} and
      * {@code Cookie} / {@code Set-Cookie} each resolve to their own carve-out pipeline, everything
      * else to the route's own header-value pipeline. The two carve-out names are disjoint, so the
      * order of the branches carries no precedence decision.
      */
-    private record RoutePipelines(PipelineFactory.PipelineSet pipelines, HttpSecurityValidator parameterNamePipeline,
-    HttpSecurityValidator authorization, HttpSecurityValidator cookie) {
+    private record RoutePipelines(PipelineFactory.PipelineSet pipelines, URLPathValidationPipeline pathPipeline,
+    HttpSecurityValidator parameterNamePipeline, HttpSecurityValidator authorization, HttpSecurityValidator cookie) {
 
         HttpSecurityValidator valuePipelineFor(String name) {
             if (AUTHORIZATION_HEADER.equalsIgnoreCase(name)) {

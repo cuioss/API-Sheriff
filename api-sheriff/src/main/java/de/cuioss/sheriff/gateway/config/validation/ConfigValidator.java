@@ -246,6 +246,8 @@ public final class ConfigValidator {
             (gateway, endpoints, topology, errors) -> RouteMatchingRules.validateRouteDisjointness(endpoints, errors),
             (gateway, endpoints, topology, errors) -> RouteMatchingRules.validateHeaderMatcherConsistency(endpoints,
                     errors),
+            (gateway, endpoints, topology, errors) -> RouteMatchingRules.validateHeaderNameSpelling(endpoints,
+                    errors),
             (gateway, endpoints, topology, errors) -> TopologyRules.validateBaseUrlResolvable(endpoints, topology,
                     errors),
             (gateway, endpoints, topology, errors) -> AnchorRules.validateAnchorPrefixDisjointness(gateway, errors),

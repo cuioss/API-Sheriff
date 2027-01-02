@@ -458,7 +458,7 @@ public final class RouteTableBuilder {
         // DispatchStage and LocationRewriter both remove the whole trailing run, so a stored
         // '/upload//' cannot make the rewrite and the follow-up dispatch disagree about the path.
         String effectiveBasePath = PathSlashes.stripTrailing(aliasUpstream.basePath()) + "/"
-                + PathSlashes.stripLeading(path);
+                + ResolvedUpstream.wireForm(PathSlashes.stripLeading(path));
         return new ResolvedUpstream(aliasUpstream.scheme(), aliasUpstream.host(), aliasUpstream.port(),
                 effectiveBasePath);
     }

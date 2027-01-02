@@ -27,6 +27,7 @@ import de.cuioss.sheriff.gateway.config.model.Protocol;
 import de.cuioss.sheriff.gateway.config.model.ResolvedAsset;
 import de.cuioss.sheriff.gateway.config.model.ResolvedUpstream;
 import de.cuioss.sheriff.gateway.config.model.SecurityFilterConfig;
+import de.cuioss.sheriff.gateway.http.PathParameterPolicy;
 import de.cuioss.sheriff.gateway.routing.ProtocolProcessor;
 import de.cuioss.sheriff.gateway.routing.ProtocolProcessorRegistry;
 import de.cuioss.sheriff.gateway.routing.Route;
@@ -108,7 +109,9 @@ public final class RouteAssembler {
      * @param guardFactory          builds one {@link Guard} per resilience shape
      * @param assetSourceFactory    builds the live {@link AssetSource} for an asset route's
      *                              terminal action, handed the route's {@code keep_identity_headers}
-     *                              opt-out
+     *                              opt-out and its path-parameter policy
+     * @param gatewayPathParameters the path-parameter policy of the gateway-wide profile, which the
+     *                              pre-route path check applies to every request
      * @return the assembled routes, in the table's exact-first then longest-prefix-first order,
      *         together with the upstream clients lookup
      * @throws de.cuioss.sheriff.gateway.events.GatewayException when a route declares an unsupported
@@ -116,12 +119,13 @@ public final class RouteAssembler {
      */
     public AssembledRoutes assemble(RouteTable table, SecurityConfigurationFactory securityConfigFactory,
             UpstreamClientFactory clientFactory, ResilienceGuardFactory guardFactory,
-            AssetSourceFactory assetSourceFactory) {
+            AssetSourceFactory assetSourceFactory, PathParameterPolicy gatewayPathParameters) {
         Objects.requireNonNull(table, "table");
         Objects.requireNonNull(securityConfigFactory, "securityConfigFactory");
         Objects.requireNonNull(clientFactory, "clientFactory");
         Objects.requireNonNull(guardFactory, "guardFactory");
         Objects.requireNonNull(assetSourceFactory, "assetSourceFactory");
+        Objects.requireNonNull(gatewayPathParameters, "gatewayPathParameters");
 
         Map<@Nullable SecurityFilterConfig, SecurityPosture> securityCache = new HashMap<>();
         Map<UpstreamTarget, HttpClient> clientCache = new HashMap<>();
@@ -143,7 +147,8 @@ public final class RouteAssembler {
                     .securityConfiguration(posture.configuration());
             ResolvedAsset asset = route.asset();
             if (asset != null) {
-                completed.assetSource(assetSourceFactory.create(asset, route.keepIdentityHeaders()));
+                completed.assetSource(assetSourceFactory.create(asset, route.keepIdentityHeaders(),
+                        pathParametersOf(posture, gatewayPathParameters)));
             }
 
             // A route resolves exactly one terminal action (ADR-0014). Only a proxy
@@ -160,6 +165,20 @@ public final class RouteAssembler {
             assembled.add(completed.build());
         }
         return new AssembledRoutes(assembled, new UpstreamClients(clientCache, guardCache));
+    }
+
+    /**
+     * The path-parameter policy an asset route's confinement applies: the verdict the request path
+     * itself reaches for the route, so an asset path is refused for its {@code ;} exactly where the
+     * path checks refuse it. The pre-route check runs under the gateway-wide profile, so a gateway that
+     * refuses a path parameter refuses it on every route. Behind it the route's own configuration
+     * decides, unless the route's {@code minimal} profile turns the per-route path check off; then the
+     * gateway's verdict stands alone (ADR-0024).
+     */
+    private static PathParameterPolicy pathParametersOf(SecurityPosture posture, PathParameterPolicy gateway) {
+        return posture.profile().skippableValidationEnabled() && gateway == PathParameterPolicy.ADMIT
+                ? PathParameterPolicy.of(posture.configuration())
+                : gateway;
     }
 
     /**

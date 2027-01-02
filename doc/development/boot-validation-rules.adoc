@@ -77,7 +77,7 @@ rule that `DEFAULT_RULES` does not register through that row's class.
 | extracted
 
 | `RouteMatchingRules`
-| `validateRouteDisjointness`, `validateHeaderMatcherConsistency`, `validateMethodMembership`
+| `validateRouteDisjointness`, `validateHeaderMatcherConsistency`, `validateHeaderNameSpelling`, `validateMethodMembership`
 | `match.*`, effective `allowed_methods`
 | extracted
 

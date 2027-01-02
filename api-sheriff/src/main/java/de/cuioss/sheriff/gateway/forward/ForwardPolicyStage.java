@@ -22,7 +22,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -31,8 +30,10 @@ import java.util.TreeMap;
 import java.util.function.Function;
 import java.util.stream.Stream;
 
+
 import de.cuioss.http.forwarded.ForwardedHeaderResolver;
 import de.cuioss.http.forwarded.ResolvedForwarding;
+import de.cuioss.http.security.validation.HeaderNameFold;
 import de.cuioss.sheriff.gateway.config.model.CookieAllow;
 import de.cuioss.sheriff.gateway.config.model.CookiesConfig;
 import de.cuioss.sheriff.gateway.config.model.ForwardConfig;
@@ -87,9 +88,11 @@ import org.jspecify.annotations.Nullable;
  *       lines (RFC 9110 section 5.3). Every line of a copied header crosses, joined in order by
  *       {@code ", "} into the one line the section defines as equivalent — never the first line
  *       alone, which would cut a list-valued field such as {@code Accept} short. The exception is a
- *       header of which the gateway itself judges one value — {@code Authorization},
- *       {@code Sec-Fetch-Site}, {@code Sec-Fetch-Mode} and {@code Sec-Fetch-Dest}: it crosses as the
- *       judged first line alone.</li>
+ *       header of which the gateway itself judges one value ({@link JudgedHeaders}) —
+ *       {@code Authorization}, {@code Sec-Fetch-Site}, {@code Sec-Fetch-Mode},
+ *       {@code Sec-Fetch-Dest}, and every header some route of the table matches on in
+ *       {@code match.headers}: it crosses as the judged first line alone, on every route, and another
+ *       {@code -}/{@code _} spelling of its name does not cross.</li>
  *   <li><strong>A header the client's {@code Connection} field nominates does not cross.</strong>
  *       Each token of the request's {@code Connection} names a field meant for the hop the gateway
  *       terminates (RFC 9110 section 7.6.1), so the client's copy of that field is removed. Only
@@ -125,7 +128,9 @@ import org.jspecify.annotations.Nullable;
  *       above instead, for trusted and untrusted peers alike.</li>
  *   <li><strong>Static set headers.</strong> {@code set_headers} are merged after the client copy
  *       and the protocol set, so an operator's explicit value is never silently overridden by the
- *       inbound request.</li>
+ *       inbound request. A client header whose name is another {@code -}/{@code _} spelling of a
+ *       {@code set_headers} name is removed first: an upstream that reads the two characters as one
+ *       would otherwise see the client's value beside, or instead of, the operator's.</li>
  *   <li><strong>Mediated bearer.</strong> Stage 4 records the mediated bearer on the request in
  *       two cases. On a {@code require: session} route and on the session branch of a
  *       {@code session_fallback} route it records the session's access token, and only when the
@@ -161,7 +166,8 @@ import org.jspecify.annotations.Nullable;
  * {@code HEAD} when {@code not_modified} is off — the withholding of the conditional validators,
  * then the rebuilt {@code Cookie},
  * then the protocol set, then the removal of the client's copy of every header its {@code Connection}
- * field nominates, then {@code set_headers}, then the regenerated forwarding headers, then the
+ * field nominates, then the removal of every other spelling of a judged header and of a
+ * {@code set_headers} name, then {@code set_headers}, then the regenerated forwarding headers, then the
  * mediated bearer. Two sentences explain every step of it — <em>operator configuration beats client input</em>, so
  * {@code set_headers} is merged after everything sourced from the request; and <em>gateway-owned
  * transport truth beats operator configuration</em>, so regeneration and the mediated bearer are
@@ -191,14 +197,6 @@ public final class ForwardPolicyStage {
     private static final String CONNECTION = "Connection";
     /** The separator that joins the lines of a repeated header into one (RFC 9110 section 5.3). */
     private static final String FIELD_LINE_SEPARATOR = ", ";
-    /**
-     * The copied headers of which the gateway itself judges exactly one value, the first line, all
-     * lower case: the bearer token it validates and the fetch metadata its CSRF defence reads. Each
-     * crosses as that judged line alone, so the upstream is handed no value the gateway did not
-     * judge; none of them is a list-valued field, so nothing of a well-formed request is lost.
-     */
-    private static final Set<String> JUDGED_ON_FIRST_LINE = Set.of("authorization", "sec-fetch-site",
-            "sec-fetch-mode", "sec-fetch-dest");
     /** The separator the rebuilt {@code Cookie} header joins its kept pairs with (RFC 6265 §5.4). */
     private static final String COOKIE_PAIR_SEPARATOR = "; ";
 
@@ -251,9 +249,7 @@ public final class ForwardPolicyStage {
      * and no operator should have to enumerate. Why the three preconditions sit here rather than in
      * the gated tier is explained on {@link #CONDITIONAL_HEADERS}.
      */
-    static final List<String> UNCONDITIONAL_PROTOCOL_HEADERS = List.of(
-            "Accept", "Accept-Encoding", "Accept-Language", "Content-Type", "Range", "If-Range",
-            "If-Match", "If-Unmodified-Since");
+    static final List<String> UNCONDITIONAL_PROTOCOL_HEADERS = ConnectionHeaders.UNCONDITIONAL_PROTOCOL;
 
     /**
      * The protocol-set tier gated by {@code not_modified} — the two RFC 9110 §13 validators whose
@@ -285,7 +281,7 @@ public final class ForwardPolicyStage {
      * {@code Range} on its own, so an origin whose representation has changed answers a resumed
      * download with a {@code 206} slice of the newer version instead of the full {@code 200}.
      */
-    static final List<String> CONDITIONAL_HEADERS = List.of("If-None-Match", "If-Modified-Since");
+    static final List<String> CONDITIONAL_HEADERS = ConnectionHeaders.CONDITIONAL;
 
     /**
      * The methods on which a failed {@link #CONDITIONAL_HEADERS} validator is answered
@@ -326,6 +322,7 @@ public final class ForwardPolicyStage {
     private final TcpPeerGate peerGate;
     private final boolean emitForwarded;
     private final GatewayCookies gatewayCookies;
+    private final JudgedHeaders judgedHeaders;
 
     /**
      * @param resolver       the shared, boot-wired forwarded-header resolver
@@ -333,13 +330,15 @@ public final class ForwardPolicyStage {
      * @param emitMode       the {@code forwarded.emit} mode ({@code x-forwarded} or {@code both})
      * @param gatewayCookies the gateway's own cookies, withheld from every upstream under every
      *                       {@code cookies} mode
+     * @param judgedHeaders  the headers the gateway judges one line of, built from the whole route table
      */
     public ForwardPolicyStage(ForwardedHeaderResolver resolver, TcpPeerGate peerGate, String emitMode,
-            GatewayCookies gatewayCookies) {
+            GatewayCookies gatewayCookies, JudgedHeaders judgedHeaders) {
         this.resolver = Objects.requireNonNull(resolver, "resolver");
         this.peerGate = Objects.requireNonNull(peerGate, "peerGate");
         this.emitForwarded = EMIT_BOTH.equals(Objects.requireNonNull(emitMode, "emitMode"));
         this.gatewayCookies = Objects.requireNonNull(gatewayCookies, "gatewayCookies");
+        this.judgedHeaders = Objects.requireNonNull(judgedHeaders, "judgedHeaders");
     }
 
     /**
@@ -372,6 +371,7 @@ public final class ForwardPolicyStage {
         applyCookiePolicy(request, cookies, headers);
         applyProtocolHeaders(request, denied, validatorsCross, headers);
         removeConnectionNominated(request, headers);
+        removeOtherSpellings(forwardConfig.setHeaders().keySet(), headers);
         headers.putAll(forwardConfig.setHeaders());
         applyRegeneratedForwarding(request, headers);
         applyMediatedBearer(request, headers);
@@ -407,7 +407,7 @@ public final class ForwardPolicyStage {
      * well: {@link #applyCookiePolicy} rebuilds it from the route's {@code cookies} block, so a mode
      * copy of the client's header would bypass that block.
      */
-    private static void copyHeadersByMode(PipelineRequest request, ForwardConfig forwardConfig,
+    private void copyHeadersByMode(PipelineRequest request, ForwardConfig forwardConfig,
             Set<String> denied, Map<String, String> headers) {
         List<String> allow = forwardConfig.headersAllow();
         if (allow != null) {
@@ -417,7 +417,7 @@ public final class ForwardPolicyStage {
         copyInboundHeadersExcept(request, denied, headers);
     }
 
-    private static void copyPositiveListHeaders(PipelineRequest request, List<String> allow,
+    private void copyPositiveListHeaders(PipelineRequest request, List<String> allow,
             Map<String, String> headers) {
         for (String name : allow) {
             if (isSkippedByModeCopy(name)) {
@@ -433,21 +433,18 @@ public final class ForwardPolicyStage {
      * separate lines. A header sent once crosses as it is.
      *
      * <p>
-     * A header of {@link #JUDGED_ON_FIRST_LINE} is the exception: it crosses as its first line alone,
-     * the one the gateway judged.
+     * A header the gateway judges one line of is the exception: it crosses as that first line alone
+     * ({@link JudgedHeaders#crossing}).
      *
      * @param name   the header's name
      * @param values every line of that client header, in arrival order
      * @return the value to forward, empty when the client sent no line of that header
      */
-    private static Optional<String> forwardedValue(String name, List<String> values) {
+    private Optional<String> forwardedValue(String name, List<String> values) {
         if (values.isEmpty()) {
             return Optional.empty();
         }
-        if (JUDGED_ON_FIRST_LINE.contains(name.toLowerCase(Locale.ROOT))) {
-            return Optional.of(values.getFirst());
-        }
-        return Optional.of(String.join(FIELD_LINE_SEPARATOR, values));
+        return Optional.of(String.join(FIELD_LINE_SEPARATOR, judgedHeaders.crossing(name, values)));
     }
 
     /**
@@ -482,13 +479,28 @@ public final class ForwardPolicyStage {
     }
 
     /**
+     * Removes the client headers an upstream that reads {@code _} and {@code -} as one character
+     * would take for a header the gateway answers for: another spelling of a judged header, which the
+     * gateway did not judge, and another spelling of a {@code set_headers} name, whose value is the
+     * operator's. The name itself stays: a judged header crosses as its judged line, and a
+     * {@code set_headers} value overwrites the client's.
+     *
+     * @param setHeaderNames the names the route's {@code set_headers} declares
+     * @param headers        everything copied from the client, before {@code set_headers} is merged
+     */
+    private void removeOtherSpellings(Set<String> setHeaderNames, Map<String, String> headers) {
+        headers.keySet().removeIf(name -> judgedHeaders.isOtherSpelling(name)
+                || HeaderNameFold.isOtherSpellingOfAny(setHeaderNames, name));
+    }
+
+    /**
      * The negative-list and forward-all copy — one implementation, because forward-all is exactly a
      * negative-list denying nothing. Each inbound name is tested
      * {@linkplain ConnectionHeaders#separatorFolded separator-folded} against the already-folded
      * {@code denied} set, so membership is the case-insensitive comparison RFC 9110 field names
      * require <em>and</em> closes the {@code -}/{@code _} spellings a CGI-folding backend merges.
      */
-    private static void copyInboundHeadersExcept(PipelineRequest request, Set<String> denied,
+    private void copyInboundHeadersExcept(PipelineRequest request, Set<String> denied,
             Map<String, String> headers) {
         for (Map.Entry<String, List<String>> entry : request.headers().entrySet()) {
             String name = entry.getKey();
@@ -738,7 +750,7 @@ public final class ForwardPolicyStage {
      * {@link #applyRequestStrip}, which is safe only because the two sets are disjoint — see
      * {@link #PROTOCOL_HEADERS}.
      */
-    private static void applyProtocolHeaders(PipelineRequest request, Set<String> denied,
+    private void applyProtocolHeaders(PipelineRequest request, Set<String> denied,
             boolean validatorsCross, Map<String, String> headers) {
         admitProtocolTier(request, denied, UNCONDITIONAL_PROTOCOL_HEADERS, headers);
         if (validatorsCross) {
@@ -746,7 +758,7 @@ public final class ForwardPolicyStage {
         }
     }
 
-    private static void admitProtocolTier(PipelineRequest request, Set<String> denied, List<String> tier,
+    private void admitProtocolTier(PipelineRequest request, Set<String> denied, List<String> tier,
             Map<String, String> headers) {
         for (String name : tier) {
             if (isDenied(name, denied)) {

@@ -29,6 +29,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 
+
 import de.cuioss.http.security.config.SecurityConfiguration;
 import de.cuioss.sheriff.gateway.asset.DirectoryAssetSource;
 import de.cuioss.sheriff.gateway.asset.PathConfinement;
@@ -62,6 +63,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 
 @DisplayName("RouteAssembler — boot-time assembly and heavy-object dedup")
@@ -83,7 +85,7 @@ class RouteAssemblerTest {
                 SecurityConfiguration.builder().build());
         clientFactory = _ -> vertx.createHttpClient();
         guardFactory = _ -> new StoredOnlyGuard();
-        assetSourceFactory = (asset, keepIdentityHeaders) -> new DirectoryAssetSource(
+        assetSourceFactory = (asset, keepIdentityHeaders, pathParameters) -> new DirectoryAssetSource(
                 Path.of(Objects.requireNonNullElse(asset.directory(), "/tmp")), asset.access(), asset.index(),
                 asset.fallback(), new PathConfinement(), Map.of());
     }
@@ -283,7 +285,8 @@ class RouteAssemblerTest {
         Route proxy = route("p", protocol, Require.NONE, null, upstream("a.example"));
 
         RouteAssembler.AssembledRoutes assembled = assembler.assemble(new RouteTable(List.of(proxy)),
-                securityConfigFactory, capturingClientFactory(requestedClients), guardFactory, assetSourceFactory);
+                securityConfigFactory, capturingClientFactory(requestedClients), guardFactory, assetSourceFactory,
+                PathParameterPolicy.REFUSE);
 
         boolean needsClient = DispatchPath.of(protocol).usesDispatchStage();
         // The forced-h2 flag on the requested tuple is the observable that proves the gRPC branch ran:
@@ -448,13 +451,14 @@ class RouteAssemblerTest {
                 .build();
         RouteTable table = new RouteTable(List.of(assetRoute));
         List<ResolvedAsset> requestedSources = new ArrayList<>();
-        AssetSourceFactory capturingAssetSourceFactory = (asset, keepIdentityHeaders) -> {
+        AssetSourceFactory capturingAssetSourceFactory = (asset, keepIdentityHeaders, pathParameters) -> {
             requestedSources.add(asset);
-            return assetSourceFactory.create(asset, keepIdentityHeaders);
+            return assetSourceFactory.create(asset, keepIdentityHeaders, pathParameters);
         };
 
         RouteAssembler.AssembledRoutes assembled = assembler.assemble(table, securityConfigFactory, clientFactory,
-                guardFactory, capturingAssetSourceFactory);
+                guardFactory, capturingAssetSourceFactory,
+                PathParameterPolicy.REFUSE);
 
         Route route = assembled.routes().getFirst();
         assertNotNull(route.assetSource(), "an asset route carries a live asset source");
@@ -482,18 +486,44 @@ class RouteAssemblerTest {
                 ConfigFixtures.route("stripping", "/strip")
                         .asset(ResolvedAsset.upstream(strippingOrigin, AccessLevel.PUBLIC)).build()));
         Map<ResolvedUpstream, Boolean> requestedFlags = new HashMap<>();
-        AssetSourceFactory capturingAssetSourceFactory = (asset, keepIdentityHeaders) -> {
+        AssetSourceFactory capturingAssetSourceFactory = (asset, keepIdentityHeaders, pathParameters) -> {
             requestedFlags.put(asset.upstream(), keepIdentityHeaders);
-            return assetSourceFactory.create(asset, keepIdentityHeaders);
+            return assetSourceFactory.create(asset, keepIdentityHeaders, pathParameters);
         };
 
-        assembler.assemble(table, securityConfigFactory, clientFactory, guardFactory, capturingAssetSourceFactory);
+        assembler.assemble(table, securityConfigFactory, clientFactory, guardFactory, capturingAssetSourceFactory,
+                PathParameterPolicy.REFUSE);
 
         assertAll("the factory receives each route's own flag",
                 () -> assertEquals(Boolean.TRUE, requestedFlags.get(keepingOrigin),
                         "a keep_identity_headers route hands true to its source"),
                 () -> assertEquals(Boolean.FALSE, requestedFlags.get(strippingOrigin),
                         "a route without the key hands the strip default to its source"));
+    }
+
+    @ParameterizedTest(name = "gateway {0}, route {1} admitting {2}: {3}")
+    @CsvSource({
+            "ADMIT,  LENIENT, true,  ADMIT",
+            "ADMIT,  STRICT,  false, REFUSE",
+            "REFUSE, LENIENT, true,  REFUSE",
+            "REFUSE, STRICT,  false, REFUSE",
+            "ADMIT,  MINIMAL, false, ADMIT",
+            "REFUSE, MINIMAL, true,  REFUSE"})
+    @DisplayName("Should hand an asset route the path-parameter verdict its own request path reaches")
+    void shouldHandPathParameterPolicyToAssetSourceFactory(PathParameterPolicy gateway, SecurityProfile profile,
+            boolean routeAdmits, PathParameterPolicy expected) {
+        RouteTable table = new RouteTable(List.of(ConfigFixtures.route("bundle", "/assets")
+                .asset(ResolvedAsset.directory("/srv/assets", AccessLevel.PUBLIC, null, null)).build()));
+        List<PathParameterPolicy> handed = new ArrayList<>();
+
+        assembler.assemble(table,
+                _ -> new SecurityPosture(profile, SecurityConfiguration.strict().withPathParameters(routeAdmits)),
+                clientFactory, guardFactory, (asset, keepIdentityHeaders, pathParameters) -> {
+                    handed.add(pathParameters);
+                    return assetSourceFactory.create(asset, keepIdentityHeaders, pathParameters);
+                }, gateway);
+
+        assertEquals(List.of(expected), handed);
     }
 
     @Test
@@ -511,7 +541,8 @@ class RouteAssemblerTest {
         List<UpstreamTarget> requestedClients = new ArrayList<>();
 
         RouteAssembler.AssembledRoutes assembled = assembler.assemble(table, securityConfigFactory,
-                capturingClientFactory(requestedClients), guardFactory, assetSourceFactory);
+                capturingClientFactory(requestedClients), guardFactory, assetSourceFactory,
+                PathParameterPolicy.REFUSE);
 
         Route route = assembled.routes().getFirst();
         assertAll("a redirect route never touches the proxy data plane",
@@ -616,7 +647,8 @@ class RouteAssemblerTest {
     }
 
     private RouteAssembler.AssembledRoutes assemble(RouteTable table) {
-        return assembler.assemble(table, securityConfigFactory, clientFactory, guardFactory, assetSourceFactory);
+        return assembler.assemble(table, securityConfigFactory, clientFactory, guardFactory, assetSourceFactory,
+                PathParameterPolicy.REFUSE);
     }
 
     /**

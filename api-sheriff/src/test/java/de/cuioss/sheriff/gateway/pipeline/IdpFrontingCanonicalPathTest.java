@@ -31,6 +31,7 @@ import java.util.stream.Stream;
 
 
 import de.cuioss.http.security.config.SecurityConfiguration;
+import de.cuioss.http.security.data.CanonicalPath;
 import de.cuioss.http.security.monitoring.SecurityEventCounter;
 import de.cuioss.sheriff.gateway.config.RouteTableBuilder;
 import de.cuioss.sheriff.gateway.config.boot.ConfigBootPipeline;
@@ -548,7 +549,7 @@ class IdpFrontingCanonicalPathTest {
 
         private void canonicalise(PipelineRequest request) {
             if (basicChecks == null || guard == null) {
-                request.canonicalPath(request.requestPath());
+                request.canonicalPath(new CanonicalPath(request.requestPath(), request.requestPath()));
                 return;
             }
             basicChecks.process(request);

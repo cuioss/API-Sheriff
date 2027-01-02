@@ -36,6 +36,7 @@ import java.util.function.Consumer;
 import java.util.function.LongConsumer;
 import java.util.function.LongSupplier;
 
+
 import de.cuioss.sheriff.gateway.asset.AssetSource;
 import de.cuioss.sheriff.gateway.config.model.HttpMethod;
 import de.cuioss.sheriff.gateway.config.model.ResolvedUpstream;
@@ -594,7 +595,9 @@ public final class DispatchStage {
      * path remainder, and the mode-filtered raw query appended verbatim.
      *
      * @param upstream      the resolved upstream target
-     * @param pathRemainder the request path remainder after the route prefix is stripped
+     * @param pathRemainder the request path remainder after the route prefix is stripped, in its
+     *                      percent-encoded wire form — never the decoded one, whose space, {@code %} or
+     *                      non-ASCII letter would change the request line or break it
      * @param rawQuery      the raw query string including its leading {@code ?}, or empty when none
      * @return the upstream request URI
      */
@@ -605,7 +608,7 @@ public final class DispatchStage {
         // The whole trailing run, as LocationRewriter strips it from this same base path, so the
         // rewrite_location round trip cannot split. A base path reaches here from two places and only
         // one is normalized (RouteTableBuilder joins a configured upstream.path; an alias base path is
-        // whatever URI.getPath() returned), so the agreement is enforced here rather than assumed.
+        // whatever the topology URL held), so the agreement is enforced here rather than assumed.
         String path = PathSlashes.stripTrailing(upstream.basePath()) + pathRemainder;
         return rawQuery.isEmpty() ? path : path + rawQuery;
     }
@@ -970,12 +973,12 @@ public final class DispatchStage {
         AtomicReference<@Nullable Boolean> departedAtSettlement = new AtomicReference<>();
         // Whether a body on this client was still arriving when the wait for the connection expired: taken by the
         // failure mapper of the compose below, the moment the expiry is reported, and read by this thread only after
-        // pending settled (see expiredWaitOf). The acquisition carries that one compose and nothing else: a
+        // pending settled (see expiredWaitOf). This chain puts no step of its own ahead of that compose: a
         // connection obtained reaches its success mapper on the request's event loop, before the request is
-        // written, with no listener ahead of it.
+        // written — also from a client that obtains a request again (see UpstreamConnectionRetirement).
         AtomicBoolean bodyArrivingAtExpiry = new AtomicBoolean();
         Future<HttpClientResponse> response = httpClient.request(options)
-                .compose(request -> {
+                .compose(UpstreamConnectionRetirement.leavingAfter(request -> {
                     connectionObtained.set(true);
                     // Registered before the request is published, so every reset of it the gateway
                     // makes — the unsent release below included — finds a handler (see the class javadoc).
@@ -1014,7 +1017,7 @@ public final class DispatchStage {
                         received.pause();
                         return received;
                     });
-                }, failure -> {
+                }), failure -> {
                     if (failure instanceof TimeoutException) {
                         bodyArrivingAtExpiry.set(bodyArrivingAt(bodyTraffic, System.nanoTime()));
                     }
@@ -1776,9 +1779,9 @@ public final class DispatchStage {
          */
         void reset() {
             if (publisher == null || Thread.currentThread() == publisherThread) {
-                request.reset();
+                UpstreamConnectionRetirement.reset(request);
             } else {
-                publisher.runOnContext(_ -> request.reset());
+                publisher.runOnContext(_ -> UpstreamConnectionRetirement.reset(request));
             }
         }
     }
@@ -1901,7 +1904,9 @@ public final class DispatchStage {
      * caller's request — closing it would cut that caller. While the response is still arriving Vert.x's
      * own reset closes the connection, so nothing is left for this method in that case either.
      * <p>
-     * An HTTP/2 request resets its own stream and leaves the shared connection open. A request whose
+     * An HTTP/2 request resets its own stream and leaves the shared connection open; the reset is counted,
+     * and a connection that carried too many takes no further call ({@link UpstreamConnectionRetirement}). A
+     * request whose
      * response has not arrived keeps Vert.x's own reset: an unsent request leaves its pooled connection
      * reusable for the next dispatch.
      *
@@ -1910,7 +1915,7 @@ public final class DispatchStage {
     public static void resetUpstreamRequest(HttpClientRequest request) {
         boolean responseArrived = request.response().succeeded();
         boolean bodyStillSent = OPEN_REQUEST_BODIES.contains(request);
-        request.reset();
+        UpstreamConnectionRetirement.reset(request);
         HttpVersion version = request.version();
         if (responseArrived && bodyStillSent && (version == HttpVersion.HTTP_1_0 || version == HttpVersion.HTTP_1_1)) {
             request.connection().close();

@@ -51,6 +51,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
+
 import de.cuioss.http.security.config.SecurityConfiguration;
 import de.cuioss.sheriff.gateway.asset.AssetSource;
 import de.cuioss.sheriff.gateway.asset.DirectoryAssetSource;
@@ -76,6 +77,7 @@ import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.events.GatewayEventCounter;
 import de.cuioss.sheriff.gateway.events.GatewayException;
 import de.cuioss.sheriff.gateway.http.GatewayCookies;
+import de.cuioss.sheriff.gateway.http.PathParameterPolicy;
 import de.cuioss.sheriff.gateway.routing.ProtocolProcessorRegistry;
 import de.cuioss.sheriff.gateway.routing.Route;
 import de.cuioss.sheriff.gateway.routing.RouteTable;
@@ -4160,9 +4162,9 @@ class DispatchStageTest {
                             SecurityConfiguration.builder().build()),
                     _ -> vertx.createHttpClient(),
                     _ -> guard,
-                    (_, _) -> {
+                    (_, _, _) -> {
                         throw new UnsupportedOperationException("no asset route in this test");
-                    });
+                    }, PathParameterPolicy.REFUSE);
             route = assembled.routes().getFirst();
             bodyTraffic = assembled.upstreamClients().bodyTraffic(UpstreamTarget.of(route)).orElseThrow();
             stage = new DispatchStage(assembled.upstreamClients(), BODY_CAP, DispatchStage.NO_BODY_IDLE_TIMEOUT,

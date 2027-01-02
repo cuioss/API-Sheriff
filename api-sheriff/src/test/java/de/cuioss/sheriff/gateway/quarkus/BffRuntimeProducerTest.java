@@ -84,6 +84,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import de.cuioss.http.security.data.CanonicalPath;
 import de.cuioss.http.security.monitoring.SecurityEventCounter;
 import de.cuioss.sheriff.gateway.auth.JwksTrustProfileResolver;
 import de.cuioss.sheriff.gateway.auth.SanMismatchedJwksServer;
@@ -1536,7 +1537,7 @@ class BffRuntimeProducerTest {
                 .queryParameters(List.of())
                 .headers(Map.of("cookie", List.of(cookieHeader), "accept", List.of(accept)))
                 .build();
-        request.canonicalPath("/orders/list");
+        request.canonicalPath(new CanonicalPath("/orders/list", "/orders/list"));
         request.selectedRoute(sessionRoute(neededScopes));
         return request;
     }
@@ -3341,7 +3342,7 @@ class BffRuntimeProducerTest {
                     .queryParameters(List.of())
                     .headers(Map.of("accept", List.of("text/html")))
                     .build();
-            request.canonicalPath(SCOPED_ROUTE_PREFIX + "/list");
+            request.canonicalPath(new CanonicalPath(SCOPED_ROUTE_PREFIX + "/list", SCOPED_ROUTE_PREFIX + "/list"));
             request.selectedRoute(sessionRoute(SCOPED_NEEDED_SCOPES));
 
             StubIdentityProvider.ReceivedRequest pushed = receivedBy(

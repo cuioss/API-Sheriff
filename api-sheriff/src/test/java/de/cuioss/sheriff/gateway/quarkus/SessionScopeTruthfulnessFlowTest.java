@@ -33,6 +33,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import de.cuioss.http.forwarded.ForwardedHeaderResolver;
 import de.cuioss.http.forwarded.ForwardedResolverConfig;
 import de.cuioss.http.security.config.SecurityConfiguration;
+import de.cuioss.http.security.data.CanonicalPath;
 import de.cuioss.http.security.monitoring.SecurityEventCounter;
 import de.cuioss.sheriff.gateway.bff.login.LoginFlow;
 import de.cuioss.sheriff.gateway.bff.login.SessionWidening;
@@ -349,7 +350,7 @@ class SessionScopeTruthfulnessFlowTest {
                 .queryParameters(List.of())
                 .headers(Map.of("cookie", List.of(sessionCookie), "accept", List.of(accept)))
                 .build();
-        request.canonicalPath(ROUTE_PATH);
+        request.canonicalPath(new CanonicalPath(ROUTE_PATH, ROUTE_PATH));
         request.selectedRoute(Route.builder().id("orders")
                 .match(MatchConfig.builder().pathPrefix("/app").build())
                 .effectiveAuth(AuthConfig.builder().require(Require.SESSION).build())

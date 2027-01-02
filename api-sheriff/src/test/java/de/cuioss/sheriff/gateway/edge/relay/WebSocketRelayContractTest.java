@@ -44,6 +44,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
+
 import de.cuioss.sheriff.gateway.bff.session.SessionRelayRegistry;
 import de.cuioss.sheriff.gateway.config.model.AuthConfig;
 import de.cuioss.sheriff.gateway.config.model.MatchConfig;
@@ -53,6 +54,7 @@ import de.cuioss.sheriff.gateway.config.model.ResolvedUpstream;
 import de.cuioss.sheriff.gateway.edge.relay.WebSocketRelayStage.RelayObserver;
 import de.cuioss.sheriff.gateway.edge.upstream.UpstreamFailureMapper;
 import de.cuioss.sheriff.gateway.events.GatewayEventCounter;
+import de.cuioss.sheriff.gateway.forward.JudgedHeaders;
 import de.cuioss.sheriff.gateway.routing.Route;
 import de.cuioss.sheriff.gateway.testsupport.Awaits;
 import de.cuioss.sheriff.gateway.testsupport.LoopbackHost;
@@ -705,7 +707,7 @@ class WebSocketRelayContractTest {
                 .build();
         WebSocketRelayStage stage = new WebSocketRelayStage(dialer,
                 new UpstreamFailureMapper(new GatewayEventCounter()), new GatewayEventCounter(), RelayObserver.NO_OP,
-                handshakeTimeoutMillis);
+                JudgedHeaders.of(List.of(route)), handshakeTimeoutMillis);
         Router router = Router.router(vertx);
         router.route().handler(ctx -> {
             ctx.request().pause();

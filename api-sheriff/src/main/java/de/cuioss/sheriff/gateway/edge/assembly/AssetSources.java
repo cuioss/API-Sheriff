@@ -18,6 +18,7 @@ package de.cuioss.sheriff.gateway.edge.assembly;
 import java.nio.file.Path;
 import java.util.Map;
 
+
 import de.cuioss.sheriff.gateway.asset.AssetSource;
 import de.cuioss.sheriff.gateway.asset.DirectoryAssetSource;
 import de.cuioss.sheriff.gateway.asset.PathConfinement;
@@ -51,7 +52,7 @@ public final class AssetSources {
      * upstream source rides its own SSRF-guarded fetch seam (ADR-0014), not the proxy data plane.
      *
      * @param asset             the route's resolved asset terminal action
-     * @param confinement         the one path confinement every asset source shares, built on the
+     * @param confinement         the path confinement of the route's path-parameter policy, built on the
      *                            gateway's security event counter so a rejected asset path is counted
      *                            with every other rejected path
      * @param assetContentTypes   the gateway-wide add-only content-type additions (see

@@ -25,6 +25,7 @@ import java.util.stream.StreamSupport;
 
 
 import de.cuioss.http.security.config.SecurityConfiguration;
+import de.cuioss.http.security.data.CanonicalPath;
 import de.cuioss.http.security.database.AttackTestCase;
 import de.cuioss.http.security.database.OWASPTop10AttackDatabase;
 import de.cuioss.http.security.monitoring.SecurityEventCounter;
@@ -106,7 +107,7 @@ class ThoroughChecksStageTest {
                 .queryParameters(List.of(new QueryParameter("page", "2")))
                 .headers(Map.of("x-trace", List.of("abc123")))
                 .build();
-        request.canonicalPath("/api/orders");
+        request.canonicalPath(new CanonicalPath("/api/orders", "/api/orders"));
         request.selectedRoute(routeWithConfig(SecurityConfiguration.strict()));
 
         // Act + Assert — every pipeline (path, params, headers) passes for a benign request
@@ -169,7 +170,7 @@ class ThoroughChecksStageTest {
                 .requestPath("/api/orders")
                 .declaredContentLength(declaredContentLength)
                 .build();
-        request.canonicalPath("/api/orders");
+        request.canonicalPath(new CanonicalPath("/api/orders", "/api/orders"));
         request.selectedRoute(route);
         return request;
     }
@@ -184,7 +185,7 @@ class ThoroughChecksStageTest {
                 .requestPath("/api/orders")
                 .declaredContentLength(cap + 1)
                 .build();
-        request.canonicalPath("/api/orders");
+        request.canonicalPath(new CanonicalPath("/api/orders", "/api/orders"));
         request.selectedRoute(routeWithConfig(defaultConfiguration));
 
         // Act
@@ -416,7 +417,7 @@ class ThoroughChecksStageTest {
                     .requestPath("/api/orders")
                     .declaredContentLength(cap + 1)
                     .build();
-            request.canonicalPath("/api/orders");
+            request.canonicalPath(new CanonicalPath("/api/orders", "/api/orders"));
             request.selectedRoute(route(SecurityProfile.MINIMAL, defaultConfiguration));
 
             // Act
@@ -888,7 +889,7 @@ class ThoroughChecksStageTest {
                 .queryParameters(List.of())
                 .headers(headers)
                 .build();
-        request.canonicalPath("/api/orders");
+        request.canonicalPath(new CanonicalPath("/api/orders", "/api/orders"));
         request.selectedRoute(route);
         return request;
     }
@@ -900,7 +901,7 @@ class ThoroughChecksStageTest {
                 .queryParameters(List.of())
                 .headers(Map.of())
                 .build();
-        request.canonicalPath(canonicalPath);
+        request.canonicalPath(new CanonicalPath(canonicalPath, canonicalPath));
         request.selectedRoute(route);
         return request;
     }
@@ -913,7 +914,7 @@ class ThoroughChecksStageTest {
                 .queryParameters(parameters)
                 .headers(Map.of())
                 .build();
-        request.canonicalPath("/api/orders");
+        request.canonicalPath(new CanonicalPath("/api/orders", "/api/orders"));
         request.selectedRoute(route);
         return request;
     }

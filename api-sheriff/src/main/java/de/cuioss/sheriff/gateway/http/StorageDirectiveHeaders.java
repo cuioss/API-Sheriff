@@ -19,6 +19,7 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
 
+
 import lombok.experimental.UtilityClass;
 
 /**
@@ -37,7 +38,8 @@ import lombok.experimental.UtilityClass;
  * <p>
  * The asset paths read the set: the envelope of an authenticated asset
  * ({@code asset.AssetResponseEnvelope}) and an asset answer of an error status
- * ({@code edge.terminal.TerminalDispatch}). The failed relay's head shares the RFC 9213 suffix and
+ * ({@code edge.terminal.TerminalDispatch}). So does the relay of a proxied response the gateway adds a
+ * cookie to ({@code edge.relay.ResponseStage}), over HTTP and gRPC. The failed relay's head shares the RFC 9213 suffix and
  * builds its removal list from {@link #NAMED}, adding the validators it must drop.
  * <p>
  * Stateless and thread-safe.

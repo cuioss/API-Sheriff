@@ -367,18 +367,30 @@ or `X-Real-IP`. The value is a fixed string from the configuration, never the ca
 . the regenerated forwarding headers;
 . the mediated bearer -- gateway-owned transport truth replaces operator configuration.
 
-Two rules hold for what steps 1 to 3 take from the client. A header the client sent on several lines
-crosses with every line, joined with a comma and a space; no line of a list-valued field is
-dropped. `Authorization`, `Sec-Fetch-Site`, `Sec-Fetch-Mode` and `Sec-Fetch-Dest` are one exception:
-the gateway judges their first line, and only that line crosses. `Cookie` is the other: it is
-rebuilt from the pairs of its first line that the route's `cookies` block admits. And the client's own
-copy of every header that its `Connection` field nominates is removed before step 4 (RFC 9110,
-section 7.6.1), so a nomination never removes a `set_headers` value, a regenerated forwarding
-header or the mediated bearer. It does not remove a member of the never-forward set that
-`headers_allow` re-admitted either: such a header is the statement of a trusted component in front
-of the gateway, which a client must not be able to delete by naming it. A request whose
-`Connection` field names one of the nine framing and forwarding headers the framing gate protects,
-`Authorization` among them, is refused with `400` before this step.
+Four rules hold for what steps 1 to 3 take from the client.
+
+* *A repeated header crosses with every line*, joined with a comma and a space; no line of a
+  list-valued field is dropped.
+* *A header the gateway judged crosses as the line it judged.* The gateway reads the first line of
+  `Authorization`, `Sec-Fetch-Site`, `Sec-Fetch-Mode` and `Sec-Fetch-Dest`, and of every header that
+  a `match.headers` entry of any route names. Only that line crosses, on every route, so the
+  upstream never receives a value route selection did not see. Another spelling of such a name
+  (`X_Api_Version` for `X-Api-Version`) does not cross, since an upstream that folds `_` to `-` reads it as
+  the same header. For the same reason two `match.headers` names that differ only in `-` and `_`, in
+  one route or in two, fail the boot, and so does one that differs so from one of the four fixed names,
+  from `Sec-WebSocket-Protocol` or from a header of the protocol set. `Cookie` is rebuilt from the pairs of its first line that the route's `cookies`
+  block admits.
+* *A client header that is another spelling of a `set_headers` name does not cross.* `_` and `-`
+  are taken as equal, letter case aside: with `set_headers: {X-Tenant: acme}` a client's `X_Tenant` is removed
+  before step 4, also where `headers_allow` names it.
+* *A nominated header does not cross.* The client's own copy of every header that its `Connection`
+  field nominates is removed before step 4 (RFC 9110, section 7.6.1), so a nomination never
+  removes a `set_headers` value, a regenerated forwarding header or the mediated bearer. It does
+  not remove a member of the never-forward set that `headers_allow` re-admitted either: such a
+  header is the statement of a trusted component in front of the gateway, which a client must not
+  be able to delete by naming it. A request whose `Connection` field names one of the nine framing
+  and forwarding headers the framing gate protects, `Authorization` among them, is refused with
+  `400` before this step.
 
 [[_cookies]]
 == `cookies`
@@ -584,7 +596,9 @@ link:../user/endpoint-routes.adoc#_upstream_path[Endpoint Routes -- Upstream pat
 
 | `path`
 | *Optional.* Appended to the alias base path, joined on exactly one `/` whichever side carries a
-  slash; omitted or blank keeps the base path. The *remainder* is the request path after stripping
+  slash; omitted or blank keeps the base path. A percent-encoded character is kept as written; one
+  that cannot stand in a URI path (a space, a `?`, a `#`, a non-ASCII letter) is percent-encoded. If the value
+  holds a `%` that starts no escape, every `%` of it is taken literally. The *remainder* is the request path after stripping
   the match key (`match.path_prefix`, or the whole `match.path`, whose remainder is empty).
   Example: `/api/orders/42` on `path_prefix: /api/orders`, `upstream.path: /orders`,
   `APP1=https://app1.internal:8443/app1` reaches `https://app1.internal:8443/app1/orders/42`. The query
@@ -862,11 +876,11 @@ authoritative specification is `cui-http/doc/forwarded-header-resolution.adoc`. 
   * The client IP is found by walking the `X-Forwarded-For` (or RFC 7239 `for`) chain right-to-left,
     skipping trusted hops; the first non-trusted, well-formed address is the client.
   * An *empty* list means the TCP peer is always the client.
-  * Every listed proxy must append to or strip the `X-Forwarded-*` family (the mixed-family
-    requirement of link:../adr/0003-forwarded-headers.adoc[ADR-0003]). A proxy that does neither is
-    an *unsupported topology*: one that passes a client's `X-Forwarded-For` through unchanged lets
-    that client name the client IP, and one that appends only to `Forwarded` while passing
-    `X-Forwarded-For` through makes the two chains disagree whenever the client sends one.
+  * Every listed proxy must manage both families, `X-Forwarded-*` and `Forwarded`: append to each or strip
+    it (the mixed-family requirement of link:../adr/0003-forwarded-headers.adoc[ADR-0003]). A proxy that
+    does not is an *unsupported topology*: a client's chain that arrives unchanged as the only one lets
+    that client name the client IP, and a proxy that appends to one family while passing the other
+    through makes the two chains disagree whenever the client sends the other.
   * *No single-family fallback.* When the `X-Forwarded-For` and `Forwarded` chains of a trusted
     proxy's request disagree, no client resolves. The request does not show which family the proxy
     manages, so the gateway never resolves either family on its own (see
@@ -938,8 +952,9 @@ per-source detection
 `unresolved-via-` followed by the proxy's canonical address (canonicalized as any source). Under `block` or
 `delay`, `enumeration_detection` acts on that source like on any other, because a client can always
 send such a header. Only a request that carries no `X-Forwarded-For` or `Forwarded` value at all, or only blank ones, is
-keyed on the shared `unknown` source, which detection never acts on; a client cannot produce that
-request, since it cannot remove the header its trusted proxy appends.
+keyed on the shared `unknown` source, which detection never acts on. Behind a trusted proxy that
+writes one of the two headers on every request, no client can produce that request. Behind one that
+writes neither, every request that brings none is keyed there, and detection does not act on it.
 
 *Emission is regeneration, never propagation.* Inbound chains are never appended to or forwarded; the
 gateway emits fresh headers from the resolved, sanitized facts, and `X-Forwarded-For` carries exactly

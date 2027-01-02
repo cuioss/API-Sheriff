@@ -348,7 +348,7 @@ class ForwardPolicyStageTest {
          */
         private static ForwardPolicyStage honouringStage(String emitMode) {
             return new ForwardPolicyStage(honouringResolver(), new TcpPeerGate(List.of(TRUSTED_CIDR)), emitMode,
-                    GATEWAY_COOKIES);
+                    GATEWAY_COOKIES, JudgedHeaders.of(List.of()));
         }
 
         private static boolean noValueContains(Map<String, String> headers, String claimed) {
@@ -1566,7 +1566,8 @@ class ForwardPolicyStageTest {
                 .trustedProxies(resolverTrusted)
                 .build();
         ForwardedHeaderResolver resolver = new ForwardedHeaderResolver(config, new SecurityEventCounter());
-        return new ForwardPolicyStage(resolver, new TcpPeerGate(tcpTrusted), emitMode, GATEWAY_COOKIES);
+        return new ForwardPolicyStage(resolver, new TcpPeerGate(tcpTrusted), emitMode, GATEWAY_COOKIES,
+                JudgedHeaders.of(List.of()));
     }
 
     @Nested
