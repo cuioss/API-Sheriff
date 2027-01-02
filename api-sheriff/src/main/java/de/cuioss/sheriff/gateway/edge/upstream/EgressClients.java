@@ -147,6 +147,7 @@ public final class EgressClients {
     private final @Nullable TrustOptions upstreamTrustOptions;
     private final PoolOptions poolOptions;
     private final int webSocketRelayCap;
+    private final UpstreamConnectionRetirement connectionRetirement;
 
     /**
      * Resolves the gateway-global egress-TLS settings once, warning about each relaxed posture.
@@ -174,6 +175,7 @@ public final class EgressClients {
         this.vertx = vertx;
         this.webSocketRelayCap = webSocketRelayCap;
         this.poolOptions = poolOptionsFor(admissionCap);
+        this.connectionRetirement = new UpstreamConnectionRetirement(admissionCap);
         EgressTlsConfig egressTls = egressTlsOf(gatewayConfig);
         this.upstreamVerifyHostname = egressTls.upstreamVerifyHostname();
         String upstreamTlsProfile = egressTls.upstreamTlsProfile();
@@ -201,14 +203,16 @@ public final class EgressClients {
     /**
      * Builds the shared Vert.x client for an upstream-target tuple, bound to the gateway-global
      * egress-TLS settings. Handed to the {@link de.cuioss.sheriff.gateway.edge.assembly.RouteAssembler}
-     * as its {@link de.cuioss.sheriff.gateway.edge.assembly.UpstreamClientFactory}.
+     * as its {@link de.cuioss.sheriff.gateway.edge.assembly.UpstreamClientFactory}. The connections of a
+     * forced-HTTP/2 client are watched for the resets they carry ({@link UpstreamConnectionRetirement}).
      *
      * @param target the upstream-target tuple
      * @return a new client for the tuple
      */
     public HttpClient clientFor(UpstreamTarget target) {
-        return vertx.createHttpClient(clientOptionsFor(target, upstreamVerifyHostname, upstreamTrustOptions),
-                new PoolOptions(poolOptions));
+        HttpClient client = vertx.createHttpClient(
+                clientOptionsFor(target, upstreamVerifyHostname, upstreamTrustOptions), new PoolOptions(poolOptions));
+        return target.forcedHttp2() ? connectionRetirement.watch(client) : client;
     }
 
     /**
@@ -339,11 +343,13 @@ public final class EgressClients {
      * connection window, and no other call to that upstream received another byte. Streams past that
      * number go to further connections ({@link #poolOptionsFor(int)}).
      * <p>
-     * <strong>The resets of cancelled calls are not spread.</strong> A further connection is opened only
-     * while {@link #HTTP2_STREAMS_PER_CONNECTION} streams are open at the same time. Calls that are
-     * cancelled one after the other, by one caller or by many, are therefore reset on the same
-     * connection, and an upstream that ends a connection for the number of resets it carried ends every
-     * call in flight on it. The gateway neither limits nor spreads the resets it forwards.
+     * <strong>The resets of cancelled calls are spread.</strong> Calls that are cancelled one after the other,
+     * by one caller or by many, would all be reset on the same connection, and an upstream that ends a
+     * connection for the number of resets it carried would end every call in flight on it. A connection
+     * that carried {@link UpstreamConnectionRetirement#RESETS_PER_CONNECTION} resets within
+     * {@link UpstreamConnectionRetirement#RESET_WINDOW} therefore takes no further call: the next one goes to
+     * another connection, and those in flight run to their end ({@link UpstreamConnectionRetirement}). The
+     * gateway does not limit how many resets it forwards in all.
      */
     static HttpClientOptions clientOptionsFor(UpstreamTarget target, boolean verifyHostname,
             @Nullable TrustOptions trustOptions) {
