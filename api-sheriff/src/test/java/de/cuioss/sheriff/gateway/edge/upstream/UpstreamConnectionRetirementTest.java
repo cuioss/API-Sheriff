@@ -236,6 +236,29 @@ class UpstreamConnectionRetirementTest {
         Awaits.connect(resetSeen, "the reset to reach the upstream");
     }
 
+    @Test
+    @DisplayName("a request reset again while its reset is being counted counts once")
+    void countsAResetAskedForTwiceAtOnce() throws Exception {
+        AtomicReference<@Nullable HttpClientRequest> beingReset = new AtomicReference<>();
+        watch(new UpstreamConnectionRetirement(1, () -> {
+            // The clock is read between the claim of a reset and its send: where a second thread can arrive.
+            HttpClientRequest request = beingReset.get();
+            if (request != null) {
+                UpstreamConnectionRetirement.reset(request);
+            }
+            return 0L;
+        }, UpstreamConnectionRetirement.MAX_ACQUISITIONS));
+        HttpConnection first = null;
+        for (int call = 0; call < LIMIT; call++) {
+            HttpClientRequest request = send();
+            first = request.connection();
+            beingReset.set(request);
+            UpstreamConnectionRetirement.reset(request);
+        }
+
+        assertNotSame(first, send().connection(), "every one of the resets counted");
+    }
+
     /** Gives a reset that was sent already the time to arrive. */
     private boolean reachedTheUpstream() {
         try {

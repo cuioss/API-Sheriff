@@ -251,17 +251,19 @@ final class UpstreamConnectionRetirement {
     }
 
     /**
-     * Resets {@code request} and counts the reset on its connection. A request that was reset before is
-     * counted once, and one whose exchange has ended is not counted: no reset is sent for it.
+     * Resets {@code request} and counts the reset on its connection. Of several threads that reset one
+     * request, the first counts and sends it and the others do nothing: a second send between the count and the
+     * send of the first would make that one fail and take its count back. A request whose exchange has ended
+     * is not counted, since no reset is sent for it.
      *
      * @param request the upstream request to reset
      */
     static void reset(HttpClientRequest request) {
         WatchedConnection watched = WATCHED.get(request);
-        if (watched != null && watched.requests.remove(request)) {
-            watched.reset(request);
-        } else {
+        if (watched == null) {
             request.reset();
+        } else if (watched.requests.remove(request)) {
+            watched.reset(request);
         }
     }
 
