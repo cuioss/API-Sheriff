@@ -28,9 +28,9 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-
-
 import java.util.stream.Stream;
+
+
 import de.cuioss.http.security.config.SecurityConfiguration;
 import de.cuioss.http.security.core.UrlSecurityFailureType;
 import de.cuioss.sheriff.gateway.config.model.AccessLevel;
@@ -507,9 +507,9 @@ class GatewayEdgeCanonicalPathTest {
                 .setPort(front.actualPort()).setMethod(method).setURI(uri);
         headers.forEach(options::addHeader);
         return Awaits.connect(through.request(options)
-                .compose(request -> request.send(body))
-                .compose(response -> response.body().map(buffer -> new Response(response.statusCode(),
-                        buffer == null ? "" : buffer.toString(StandardCharsets.UTF_8)))),
+                        .compose(request -> request.send(body))
+                        .compose(response -> response.body().map(buffer -> new Response(response.statusCode(),
+                                buffer == null ? "" : buffer.toString(StandardCharsets.UTF_8)))),
                 "the edge response to " + method + " " + uri);
     }
 
