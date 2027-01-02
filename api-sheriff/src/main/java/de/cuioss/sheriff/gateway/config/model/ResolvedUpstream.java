@@ -61,10 +61,16 @@ public record ResolvedUpstream(String scheme, String host, int port, String base
      * Percent-encodes what cannot stand in a URI path and keeps every escape already there. A value
      * that is a well-formed path keeps its escapes; one that is not has every {@code %} of it read as
      * a literal percent sign, since no reading of a malformed escape is the right one. Two paths to be
-     * joined are therefore each encoded before the join, never after it.
+     * joined are therefore each encoded before the join, never after it:
+     * {@snippet :
+     * String joined = ResolvedUpstream.wireForm("/a%20b") + "/" + ResolvedUpstream.wireForm("50% off");
+     * // "/a%20b/50%25%20off"
+     * }
+     * Stateless and thread-safe.
      *
      * @param path a path, or a part of one, as the operator wrote it
      * @return the wire form, which this method leaves as it is
+     * @since 1.0
      */
     public static String wireForm(String path) {
         String origin = PARSE_ORIGIN + (path.startsWith("/") ? "" : "/");
