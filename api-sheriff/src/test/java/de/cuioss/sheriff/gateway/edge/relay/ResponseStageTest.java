@@ -372,8 +372,8 @@ class ResponseStageTest {
         @DisplayName("a hop-by-hop header does not cross under any cookie policy")
         void hopByHopNeverCrosses() {
             assertAll("the forwardability rule comes first",
-                    () -> assertNull(stage.relayedUpstreamHeader("Connection", "close", true, all, false)),
-                    () -> assertNull(stage.relayedUpstreamHeader("Transfer-Encoding", "chunked", true, all, true),
+                    () -> assertNull(stage.relayedUpstreamHeader("Connection", "close", true, all, false, false)),
+                    () -> assertNull(stage.relayedUpstreamHeader("Transfer-Encoding", "chunked", true, all, true, false),
                             "keeping the identity headers re-admits no hop-by-hop header"));
         }
 
@@ -382,15 +382,15 @@ class ResponseStageTest {
         void validatorFollowsNotModified() {
             assertAll("the not_modified gate is part of the shared judgement",
                     () -> assertEquals("\"v1\"",
-                            stage.relayedUpstreamHeader("ETag", "\"v1\"", true, CookiesConfig.NONE, false)),
-                    () -> assertNull(stage.relayedUpstreamHeader("ETag", "\"v1\"", false, CookiesConfig.NONE, false)));
+                            stage.relayedUpstreamHeader("ETag", "\"v1\"", true, CookiesConfig.NONE, false, false)),
+                    () -> assertNull(stage.relayedUpstreamHeader("ETag", "\"v1\"", false, CookiesConfig.NONE, false, false)));
         }
 
         @Test
         @DisplayName("an ordinary header crosses unchanged even under allow: none")
         void ordinaryHeaderCrossesUnchanged() {
             assertEquals("text/plain",
-                    stage.relayedUpstreamHeader("Content-Type", "text/plain", false, CookiesConfig.NONE, false));
+                    stage.relayedUpstreamHeader("Content-Type", "text/plain", false, CookiesConfig.NONE, false, false));
         }
 
         @Test
@@ -398,12 +398,12 @@ class ResponseStageTest {
         void setCookieFollowsThePolicy() {
             assertAll("the cookie policy is part of the shared judgement",
                     () -> assertNull(stage.relayedUpstreamHeader("Set-Cookie", "app=1", false, CookiesConfig.NONE,
-                                    false),
+                                    false, false),
                             "the default none relays no upstream cookie"),
                     () -> assertEquals("app=1; Path=/",
                             stage.relayedUpstreamHeader("Set-Cookie", "app=1; Domain=example.com; Path=/", false, all,
-                                    false)),
-                    () -> assertNull(stage.relayedUpstreamHeader("Set-Cookie", "__Host-sheriff-x=1", false, all, false),
+                                    false, false)),
+                    () -> assertNull(stage.relayedUpstreamHeader("Set-Cookie", "__Host-sheriff-x=1", false, all, false, false),
                             "a gateway cookie is dropped under all"));
         }
 
@@ -412,9 +412,9 @@ class ResponseStageTest {
         @DisplayName("an identity header is stripped by default and kept on the opt-out")
         void identityHeaderFollowsTheOptOut(String name) {
             assertAll("the identity strip is part of the shared judgement",
-                    () -> assertNull(stage.relayedUpstreamHeader(name, "probe/1.0", true, all, false),
+                    () -> assertNull(stage.relayedUpstreamHeader(name, "probe/1.0", true, all, false, false),
                             name + " must not cross on a route that keeps the default"),
-                    () -> assertEquals("probe/1.0", stage.relayedUpstreamHeader(name, "probe/1.0", true, all, true),
+                    () -> assertEquals("probe/1.0", stage.relayedUpstreamHeader(name, "probe/1.0", true, all, true, false),
                             name + " crosses unchanged on a keep_identity_headers route"));
         }
 
@@ -424,15 +424,27 @@ class ResponseStageTest {
         void identityStripComposesWithTheOtherRules(boolean keepIdentityHeaders) {
             assertAll("the not_modified gate and the cookie policy are independent of the identity strip",
                     () -> assertEquals("\"v1\"",
-                            stage.relayedUpstreamHeader("ETag", "\"v1\"", true, CookiesConfig.NONE, keepIdentityHeaders)),
+                            stage.relayedUpstreamHeader("ETag", "\"v1\"", true, CookiesConfig.NONE, keepIdentityHeaders, false)),
                     () -> assertNull(
-                            stage.relayedUpstreamHeader("ETag", "\"v1\"", false, CookiesConfig.NONE, keepIdentityHeaders)),
+                            stage.relayedUpstreamHeader("ETag", "\"v1\"", false, CookiesConfig.NONE, keepIdentityHeaders, false)),
                     () -> assertNull(stage.relayedUpstreamHeader("Set-Cookie", "app=1", false, CookiesConfig.NONE,
-                            keepIdentityHeaders)),
+                            keepIdentityHeaders, false)),
                     () -> assertEquals("app=1; Path=/", stage.relayedUpstreamHeader("Set-Cookie",
-                            "app=1; Domain=example.com; Path=/", false, all, keepIdentityHeaders)),
+                            "app=1; Domain=example.com; Path=/", false, all, keepIdentityHeaders, false)),
                     () -> assertEquals("kept", stage.relayedUpstreamHeader("X-Custom", "kept", false,
-                            CookiesConfig.NONE, keepIdentityHeaders)));
+                            CookiesConfig.NONE, keepIdentityHeaders, false)));
+        }
+
+        @ParameterizedTest(name = "{0}")
+        @ValueSource(strings = {"Expires", "Age", "CDN-Cache-Control", "surrogate-control", "Edge-Control"})
+        @DisplayName("a cache-targeted field does not cross beside a cookie of the gateway")
+        void cacheTargetedFieldFollowsTheGatewayCookie(String name) {
+            assertAll("a cache that follows the field would store the gateway's cookie",
+                    () -> assertNull(stage.relayedUpstreamHeader(name, "probe", true, all, true, true)),
+                    () -> assertEquals("probe", stage.relayedUpstreamHeader(name, "probe", true, all, true, false),
+                            "control: without a gateway cookie it crosses"),
+                    () -> assertEquals("kept", stage.relayedUpstreamHeader("X-Custom", "kept", true, all, true, true),
+                            "control: an ordinary header crosses beside the cookie"));
         }
     }
 

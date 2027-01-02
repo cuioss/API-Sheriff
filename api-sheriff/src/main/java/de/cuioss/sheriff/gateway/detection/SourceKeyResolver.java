@@ -63,8 +63,9 @@ import org.jspecify.annotations.Nullable;
  * must not be {@link SourceKey#UNKNOWN_SOURCE}, which the edge never acts on: it is a source like any
  * other, shared only by the requests whose chain did not resolve through that one proxy. A request
  * from a trusted proxy that carries no client-address header ({@code Forwarded} or
- * {@code X-Forwarded-For}), or only blank ones, stays {@link SourceKey#UNKNOWN_SOURCE}, because a client
- * cannot produce that request by itself. Which
+ * {@code X-Forwarded-For}), or only blank ones, stays {@link SourceKey#UNKNOWN_SOURCE}: behind a proxy
+ * that writes the header on every request no client can produce that request, and behind one that
+ * does not it is the proxy's configuration, and no client, that leaves the source unknown. Which
  * request is which is the caller's judgement; this class only writes the key.
  * <p>
  * <strong>The aggregate.</strong> {@link #aggregateSource(String)} widens a canonical {@code /64}

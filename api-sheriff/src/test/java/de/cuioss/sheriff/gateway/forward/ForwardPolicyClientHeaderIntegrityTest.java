@@ -35,6 +35,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /**
@@ -51,7 +52,8 @@ class ForwardPolicyClientHeaderIntegrityTest {
     private static ForwardPolicyStage stage() {
         ForwardedHeaderResolver resolver = new ForwardedHeaderResolver(
                 ForwardedResolverConfig.builder().trustedProxies(Set.of()).build(), new SecurityEventCounter());
-        return new ForwardPolicyStage(resolver, new TcpPeerGate(List.of()), "x-forwarded", GATEWAY_COOKIES);
+        return new ForwardPolicyStage(resolver, new TcpPeerGate(List.of()), "x-forwarded", GATEWAY_COOKIES,
+                JudgedHeaders.of(List.of()));
     }
 
     private static PipelineRequest request(Map<String, List<String>> headers) {
@@ -246,6 +248,52 @@ class ForwardPolicyClientHeaderIntegrityTest {
                     () -> assertEquals("Bearer t", valueOf(headers, "Authorization")),
                     () -> assertNull(valueOf(headers, "X-Hop"),
                             "control: an ordinary nominated header is still removed"));
+        }
+    }
+
+    @Nested
+    @DisplayName("QR-035 — another spelling of a set_headers name")
+    class OtherSpellingOfASetHeader {
+
+        private static ForwardConfig setting(String name, ForwardConfig forward) {
+            return ForwardConfig.builder().headersAllow(forward.headersAllow()).setHeaders(Map.of(name, "operator"))
+                    .build();
+        }
+
+        @ParameterizedTest(name = "set_headers {0}, client sends {1}")
+        @CsvSource({
+                "X-Tenant-Id,X_Tenant_Id",
+                "X-Tenant-Id,x-tenant_id",
+                "X-Tenant-Id,X_TENANT-ID",
+                "X_Tenant_Id,X-Tenant-Id",
+                "Content-Type,Content_Type"})
+        @DisplayName("does not cross beside the operator's value")
+        void otherSpellingDoesNotCross(String managed, String sent) {
+            // Arrange
+            Map<String, List<String>> client = Map.of(sent, List.of("client"), "X-Tenant-Ident", List.of("other"));
+
+            // Act
+            Map<String, String> underForwardAll = forwarded(client, setting(managed, forwardAll()));
+            Map<String, String> underPositiveList = forwarded(client,
+                    setting(managed, allow(sent, "X-Tenant-Ident")));
+
+            // Assert
+            assertAll("an upstream that reads '_' and '-' as one character sees the operator's value alone",
+                    () -> assertEquals("operator", valueOf(underForwardAll, managed)),
+                    () -> assertNull(valueOf(underForwardAll, sent), underForwardAll.toString()),
+                    () -> assertEquals("operator", valueOf(underPositiveList, managed)),
+                    () -> assertNull(valueOf(underPositiveList, sent), underPositiveList.toString()),
+                    () -> assertEquals("other", valueOf(underForwardAll, "X-Tenant-Ident"),
+                            "control: another name crosses"));
+        }
+
+        @Test
+        @DisplayName("control: without a set_headers entry the spelling crosses as the client sent it")
+        void spellingCrossesWhereTheNameIsNotManaged() {
+            Map<String, String> headers = forwarded(Map.of("X_Tenant_Id", List.of("client")),
+                    setting("X-Other", forwardAll()));
+
+            assertEquals("client", valueOf(headers, "X_Tenant_Id"));
         }
     }
 

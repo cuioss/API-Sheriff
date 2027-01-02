@@ -65,7 +65,8 @@ import org.jspecify.annotations.Nullable;
  *       on {@link SourceKey#UNKNOWN_SOURCE}, never on the trusted
  *       peer's own address, which every such request through that peer would otherwise share; the
  *       per-source consumers count and report that shared key but never act on it. A client cannot
- *       produce this case: it cannot remove the header its trusted proxy appends.</li>
+ *       produce this case behind a trusted proxy that writes the header on every request; behind one
+ *       that does not, this is the case of every request that brings none.</li>
  * </ul>
  * The authority host is folded to the declared {@code match.host} set by the {@link SourceKeyResolver};
  * a malformed {@code Host} folds onto the undeclared-host key ({@link SourceKey#UNDECLARED_HOST}).

@@ -47,8 +47,9 @@ import de.cuioss.sheriff.gateway.detection.SourceKeyResolver;
  *   <li>{@link Absent} — the request carries no client-address header with a non-blank value.</li>
  * </ul>
  * The two unresolved outcomes are kept apart because a client can produce the first and never the
- * second: a client can always add or break a client-address header, but it cannot take away the one
- * its trusted proxy appends. A consumer that gave both the same shared key would let any client move
+ * second as long as its trusted proxy writes the header on every request: a client can always add or break
+ * a client-address header, but that one is written behind it. Behind a proxy that does not write it, a
+ * request without the header is {@link Absent} whoever sends it. A consumer that gave both the same shared key would let any client move
  * itself onto the key a header-less proxy's requests share.
  * <p>
  * <strong>No second pass.</strong> When the two families disagree, the request gives no evidence which
