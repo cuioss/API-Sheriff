@@ -355,7 +355,9 @@ reserved-path argument.
 
 === Why the pre-route floor cannot be made skippable
 
-`BasicChecksStage.validatePath` produces the *single canonical path* that route selection consumes.
+`BasicChecksStage.validatePath` produces the *single canonical path* that route selection consumes, as
+cui-http's `CanonicalPath`: the decoded form, which every gateway decision reads, and the wire form of
+the same path, which is the one thing forwarded.
 Route selection therefore hard-requires the floor to have run: a request whose profile suppressed the
 floor would have no canonical path to match a route against -- and with no route, there is no profile
 to read in the first place.

@@ -428,8 +428,11 @@ RBAC/JWT bypass). Systematized by Orange Tsai, "Breaking Parser Logic" (Black Ha
 (percent-decoded, dot-segments and duplicate slashes collapsed, traversal/`%00`/overlong/
 backslash rejected unconditionally). The gateway's residual job is the *invariant*: route,
 the `allowed_methods` verb gate, auth selection, `allowed_paths` matching, *and* the upstream
-remainder all consume that *same* canonical output -- byte-identical -- never the raw
-request-URI. One thing cui-http leaves to the gateway and this control must add: an
+remainder all consume that *same* canonical output, never the raw request-URI. cui-http returns it in two
+forms of one value (`CanonicalPath`): every decision reads the decoded form, and the forward path --
+HTTP, gRPC, WebSocket and the upstream asset source alike -- sends the wire form, which escapes what
+a URI path cannot carry. An escaped space or `%` therefore reaches the upstream escaped and cannot
+malform the request line (`GatewayEdgeCanonicalPathTest`). One thing cui-http leaves to the gateway and this control must add: an
 *encoded-slash policy* (cui-http refuses `%2f` under `strict` and `paranoid` but decodes it to a
 structural `/` under `lenient`; the gateway's canonical-path guard refuses it under every profile,
 before routing). Route lookup and the router's match therefore read the same canonical path,
@@ -447,6 +450,9 @@ the route of another path. cui-http's path pipeline judges the decoded path, so 
 * Under a gateway-wide `lenient` the floor admits the path. A route that resolves to `strict` or
   `paranoid` refuses it in its post-route re-run (`ThoroughChecksStage`); a route that resolves to
   `lenient` or `minimal` admits it, and the upstream receives the parameter, a `%3B` as a live `;`.
+* An asset route answers the same: its confinement check (`PathConfinement`) admits the parameter only
+  where both the gateway-wide profile and the route's do, and a parameter on a dot segment
+  (`..;/`, `.;x`) never.
 
 *Accepted residual risk: the `lenient` bypass.* On a `lenient` gateway the desync of this entry is
 open for path parameters by decision (operator decision of 2026-12-27,
@@ -865,8 +871,12 @@ route's positive-list re-admitted: a client cannot delete the statement of a tru
 front of the gateway by naming it. A request header sent on several lines is forwarded with every
 line, joined with a comma, so a list-valued field is not cut short. Two kinds of header are
 excepted, each forwarded as the one value the gateway judged: `Authorization`, `Sec-Fetch-Site`,
-`Sec-Fetch-Mode` and `Sec-Fetch-Dest` cross as their first line alone, the line the gateway validated, and `Cookie` is rebuilt
-from the pairs the route's `cookies` block admits.
+`Sec-Fetch-Mode`, `Sec-Fetch-Dest` and every header a `match.headers` entry of any route names cross as
+their first line alone, the line the gateway read, and another spelling of such a name (`_` for `-`) does not cross
+(`JudgedHeaders`, `GatewayEdgeMatchedHeaderTest`); `Cookie` is rebuilt
+from the pairs the route's `cookies` block admits. A client header that is another spelling of a
+`set_headers` name is removed as well, so an upstream that folds `_` to `-` reads the operator's value
+alone (`ForwardPolicyClientHeaderIntegrityTest`).
 Two properties carry this control:
 
 * *The request-direction never-forward set applies under every forward mode* -- including the
@@ -1625,11 +1635,20 @@ wait of at most the 10 s handshake bound.
 A call that a client cancels is forwarded to an HTTP/2 upstream as `RST_STREAM`. The client for such
 an upstream opens a further connection only once 100 streams are open at the same time, so the
 resets of calls that are cancelled one after the other -- by one client or by many -- travel on one
-connection (`EgressClientsTest`: `callsCancelledInSequenceResetOnOneConnection`,
-`streamsPastTheBoundUseAFurtherConnection`). An upstream that ends a connection for the number of
-resets it carried, as this gateway's own listener does at 200 in 30 s, then ends every call in
-flight on that connection. The gateway neither limits nor spreads the resets it forwards; this
-coupling is an open residual.
+connection. An upstream that ends a connection for the number of resets it carried, as this gateway's
+own listener does at 200 in 30 s, would then end every call in flight on that connection. The gateway
+therefore takes a connection out of use once it carried 100 resets within 30 s
+(`UpstreamConnectionRetirement`): the next call goes to another connection, the calls in flight on the
+retired one run to their end, and the connection closes with the last of them. Retired connections still
+open are bounded by `edge_hardening.admission_cap`, never below 16; past the bound the calls still open on the one
+retired longest ago are reset. `EgressClientsTest` (`callsCancelledInSequenceResetOnOneConnection`,
+`streamsPastTheBoundUseAFurtherConnection`), `UpstreamConnectionRetirementTest` and, over a live edge,
+`GatewayEdgeUpstreamResetTest` pin it.
+
+Two residuals remain. The bounds are fixed values: an upstream that ends a connection at fewer than
+100 resets in 30 s still ends the calls in flight on it. And the streams still open on a retired
+connection may be reset as well, at most 99 of them, so a connection carries up to 199 resets in
+all. The gateway does not limit how many calls one client cancels; it spreads their resets.
 The `Sec-WebSocket-Protocol` offer of the client reaches the upstream whatever the route's forward
 policy says of that header.
 
@@ -3338,39 +3357,38 @@ cacheability of the answers it authors, and the path forms it lets through:
   authenticated access, whatever its origin sent (<<gw-05>>); a redirect answered on a route whose
   auth requires a credential (<<gw-13>>); every response the gateway sets a cookie on, a relayed one
   included (<<bff-21>>); a portal page rendered for a session and every error page (<<html-03>>).
-  On a relayed response that `no-store` is the `Cache-Control` field alone: the cache-targeted
-  fields an upstream sent with it (`CDN-Cache-Control` and the other RFC 9213 fields,
-  `Surrogate-Control`, `Edge-Control`) are relayed as they came, and a cache that follows one of
-  them does not read `Cache-Control`. Only an answer the gateway writes in place of a failed relay
-  has them removed (`TerminalDispatch`).
+  A cache that follows a cache-targeted field does not read `Cache-Control`, so the gateway
+  removes those fields (`CDN-Cache-Control` and the other RFC 9213 fields, `Surrogate-Control`,
+  `Edge-Control`) from every response it writes that `no-store` on: a relayed HTTP or gRPC response it sets a cookie
+  on, its trailers included (`ResponseStage`), and an answer written in place of a failed relay
+  (`TerminalDispatch`).
 
 * *The delimiter spellings of the lure do not reach an upstream under the default profile.* A path
   parameter (`;`) is refused under `strict`, `paranoid` and `minimal`, and an encoded separator
-  (`%2f`, `%5c`) under every profile (<<gw-01>>). The upstream receives the canonical path the
-  gateway routed on, so the gateway adds no second reading of the path.
+  (`%2f`, `%5c`) under every profile (<<gw-01>>). The upstream receives the wire form of the
+  canonical path the gateway routed on, so the gateway adds no second reading of the path.
 
 *Status:* PARTIAL. The controls above are covered where they are recorded; this entry adds no test
 of its own. What is not controlled is the common case: *a response relayed from an upstream on an
 authenticated route keeps the upstream's `Cache-Control`* unless the gateway set a cookie on it. The
 gateway adds no `no-store` to it and no `Vary` on the credential, so a shared cache in front of the
 gateway that stores by path or extension can store an authenticated upstream answer whose origin did
-not mark it. A second case is not controlled either: a relayed response the gateway sets a cookie on
-carries `no-store` next to whatever cache-targeted field the upstream sent, so a cache that follows
-that field can store it, session cookie included.
+not mark it. A cache-targeted field of such a response is relayed as the upstream sent it.
 The plain suffix form of the lure (`/account/profile/x.css`) is an ordinary path: the gateway routes
 and forwards it, and whether it returns the profile is the upstream's routing.
 
 *Deployment requirement.* A cache placed in front of the gateway must honour `Cache-Control`, must
 not cache by file extension, must key on the credential or not cache authenticated routes at
-all, and must never store a response that carries `Set-Cookie`, whatever a cache-targeted field
-says; an upstream must mark its per-user answers `no-store` or `private` and send no cache-targeted
+all, and must never store a response that carries `Set-Cookie`; an upstream must mark its per-user answers `no-store` or `private` and send no cache-targeted
 field that allows storing them.
 
 *Assertion.* An authenticated asset answer, an authenticated redirect, a response on which the
 gateway sets a cookie and a session-bearing portal page each carry `Cache-Control: no-store`
 (`UpstreamAssetSourceTest`, `RoutingAndResponseHeadersIT`, `GatewayEdgeGatewayCookieTest`,
-`PortalEndpointTest`). A relayed response without a gateway cookie keeps the upstream's
-`Cache-Control` (`GatewayEdgeGatewayCookieTest`), which is the residual above stated as a test.
+`PortalEndpointTest`). A relayed response on which the gateway sets a cookie carries no
+cache-targeted field of the upstream (`GatewayEdgeGatewayCookieTest`, `ResponseStageTest`). A relayed
+response without a gateway cookie keeps the upstream's `Cache-Control` and its cache-targeted
+fields (`GatewayEdgeGatewayCookieTest`), which is the residual above stated as a test.
 
 [#gw-18]
 === GW-18 -- Supply chain: the build inputs, the build image and the base image

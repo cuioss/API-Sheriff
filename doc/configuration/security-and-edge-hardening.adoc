@@ -75,7 +75,8 @@ Every refusal of this block raised before the trust boundary is answered as the 
   the gateway-wide baseline (the run that produces the canonical path), and again post-route under the
   route's own configuration when it diverges from the baseline. Only the post-route run is switched
   off by `profile: minimal`. A percent-encoded path separator (`%2F`, `%5C`) and a `..` segment that
-  ends the path are refused under every profile. A path (matrix) parameter -- a `;` in any path
+  ends the path are refused under every profile. The upstream receives
+  link:#_the_forwarded_path[the wire form of the validated path]. A path (matrix) parameter -- a `;` in any path
   segment, written literally or as `%3B` / `%3b` -- is refused `400` unless the *gateway-wide*
   `security_defaults.profile` is `lenient`; no separate key admits it, and a route's own `lenient`
   on any other gateway does not. See link:#_the_lenient_profile[What `lenient` admits in a path].
@@ -860,6 +861,26 @@ re-run.
 not compare header values byte-for-byte against ASCII allowlists, and that anything logging or
 re-emitting header values handles non-ASCII safely.
 
+[[_the_forwarded_path]]
+=== The path the upstream receives
+
+The gateway decodes and validates the request path once, selects the route on the decoded form and
+forwards the wire form of the same path. The upstream therefore never receives a spelling the gateway
+did not judge. The wire form escapes what a URI path cannot carry -- a space is sent as `%20`, `ü` as
+`%C3%BC` -- and nothing else. Three effects follow:
+
+* *Normalization.* Under `strict` and `paranoid` a path is brought to the Unicode compatibility form NFKC
+  before it is matched, and the normalized characters are what is forwarded: a full-width `Ａ` arrives
+  as `A`. A path in which this step produces a separator is refused.
+* *Needless escapes are undone.* An escaped character that may stand in a path as itself is forwarded
+  as itself: `%2B` arrives as `+`, `%7E` as `~`. An upstream that reads a `+` in a path as a space would see
+  the difference; RFC 3986 gives it no such meaning there.
+* *The length limit holds for the wire form as well.* A path whose escaped form exceeds the profile's path
+  limit is refused `400`, although the client may have sent fewer characters.
+
+A `%3F`, a `%23`, a `%2F` or a `%5C` in a path is refused `400` under every profile, because its decoded
+character would change where the path ends or how it is divided.
+
 [[_the_lenient_profile]]
 === What `lenient` admits in a path
 
@@ -899,7 +920,16 @@ selection, the selected route's authentication, `allowed_paths` and the reserved
 path as written, parameter included: `/admin;x` is not under the prefix `/admin`, `/bff/login;x` is
 not the reserved `/bff/login`, and an `allowed_paths` placeholder (`{id}`) matches a segment together
 with its parameter. The upstream receives the path with the parameter. A `%3B` arrives there as a
-live `;`, because the gateway forwards the decoded path.
+live `;`: the gateway routes on the decoded path and forwards <<_the_forwarded_path,the wire form of that
+path>>, in which a character that needs no escape is written as itself.
+
+*On an asset route.* The confinement check of an asset source judges the sub-path once more and takes
+the same answer: it admits a `;` exactly where the gateway-wide profile and the profile the route
+resolves to both admit it, for `source: directory` and `source: upstream` alike. A directory source
+then looks for a file whose name contains the `;`, and an upstream source requests the path with the
+parameter. Every other refusal of that check stays at `strict` whatever the profile. A parameter
+on a dot segment (`..;/`, `.;x`) is refused under both, because an origin that strips the parameter reads
+a dot segment there.
 
 *The consequence.* A back end that strips path parameters before it resolves a path -- Servlet
 containers do -- serves `/admin` for `/admin;x`. The gateway matched another path, so the request

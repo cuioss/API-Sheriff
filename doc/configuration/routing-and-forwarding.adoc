@@ -367,18 +367,28 @@ or `X-Real-IP`. The value is a fixed string from the configuration, never the ca
 . the regenerated forwarding headers;
 . the mediated bearer -- gateway-owned transport truth replaces operator configuration.
 
-Two rules hold for what steps 1 to 3 take from the client. A header the client sent on several lines
-crosses with every line, joined with a comma and a space; no line of a list-valued field is
-dropped. `Authorization`, `Sec-Fetch-Site`, `Sec-Fetch-Mode` and `Sec-Fetch-Dest` are one exception:
-the gateway judges their first line, and only that line crosses. `Cookie` is the other: it is
-rebuilt from the pairs of its first line that the route's `cookies` block admits. And the client's own
-copy of every header that its `Connection` field nominates is removed before step 4 (RFC 9110,
-section 7.6.1), so a nomination never removes a `set_headers` value, a regenerated forwarding
-header or the mediated bearer. It does not remove a member of the never-forward set that
-`headers_allow` re-admitted either: such a header is the statement of a trusted component in front
-of the gateway, which a client must not be able to delete by naming it. A request whose
-`Connection` field names one of the nine framing and forwarding headers the framing gate protects,
-`Authorization` among them, is refused with `400` before this step.
+Four rules hold for what steps 1 to 3 take from the client.
+
+* *A repeated header crosses with every line*, joined with a comma and a space; no line of a
+  list-valued field is dropped.
+* *A header the gateway judged crosses as the line it judged.* The gateway reads the first line of
+  `Authorization`, `Sec-Fetch-Site`, `Sec-Fetch-Mode` and `Sec-Fetch-Dest`, and of every header that
+  a `match.headers` entry of any route names. Only that line crosses, on every route, so the
+  upstream never receives a value route selection did not see. Another spelling of such a name
+  (`X_Api_Version` for `X-Api-Version`) does not cross, since an upstream that folds `_` to `-` reads it as
+  the same header. `Cookie` is rebuilt from the pairs of its first line that the route's `cookies`
+  block admits.
+* *A client header that is another spelling of a `set_headers` name does not cross.* `_` and `-`
+  are taken as equal, letter case aside: with `set_headers: {X-Tenant: acme}` a client's `X_Tenant` is removed
+  before step 4, also where `headers_allow` names it.
+* *A nominated header does not cross.* The client's own copy of every header that its `Connection`
+  field nominates is removed before step 4 (RFC 9110, section 7.6.1), so a nomination never
+  removes a `set_headers` value, a regenerated forwarding header or the mediated bearer. It does
+  not remove a member of the never-forward set that `headers_allow` re-admitted either: such a
+  header is the statement of a trusted component in front of the gateway, which a client must not
+  be able to delete by naming it. A request whose `Connection` field names one of the nine framing
+  and forwarding headers the framing gate protects, `Authorization` among them, is refused with
+  `400` before this step.
 
 [[_cookies]]
 == `cookies`
@@ -938,8 +948,9 @@ per-source detection
 `unresolved-via-` followed by the proxy's canonical address (canonicalized as any source). Under `block` or
 `delay`, `enumeration_detection` acts on that source like on any other, because a client can always
 send such a header. Only a request that carries no `X-Forwarded-For` or `Forwarded` value at all, or only blank ones, is
-keyed on the shared `unknown` source, which detection never acts on; a client cannot produce that
-request, since it cannot remove the header its trusted proxy appends.
+keyed on the shared `unknown` source, which detection never acts on. Behind a trusted proxy that
+writes one of the two headers on every request, no client can produce that request. Behind one that
+writes neither, every request that brings none is keyed there, and detection does not act on it.
 
 *Emission is regeneration, never propagation.* Inbound chains are never appended to or forwarded; the
 gateway emits fresh headers from the resolved, sanitized facts, and `X-Forwarded-For` carries exactly
