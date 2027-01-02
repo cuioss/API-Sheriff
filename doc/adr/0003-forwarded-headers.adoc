@@ -32,7 +32,7 @@ The gateway reads `Forwarded`, the `X-Forwarded-*` family and the NiFi `X-Proxy*
 
 Precedence is per field. For scheme, host, port and client IP, `X-Forwarded-*` is consulted first and RFC 7239 last. The context-path prefix comes from `X-ProxyContextPath` or `X-Forwarded-Prefix` only, because RFC 7239 defines no prefix directive.
 
-Fixed precedence makes the highest-precedence family authoritative. Each trusted proxy must therefore manage `X-Forwarded-*`: it either appends to it or strips it. One that strips it must do the same for `Forwarded`, which the gateway reads when it arrives alone. A proxy that appends only `Forwarded` and passes a client's spoofed `X-Forwarded-For` through would hand the spoofed chain the win. Where such a proxy cannot be fixed, the deployment is unsupported: the gateway does not strip a family before resolution and has no setting that names the managed one (see <<_a_family_accept_setting>>).
+Fixed precedence makes the highest-precedence family authoritative. Each trusted proxy must therefore manage both families, `X-Forwarded-*` and `Forwarded`: it either appends to each or strips it. A proxy that appends only `Forwarded` and passes a client's spoofed `X-Forwarded-For` through would hand the spoofed chain the win. Where such a proxy cannot be fixed, the deployment is unsupported: the gateway does not strip a family before resolution and has no setting that names the managed one (see <<_a_family_accept_setting>>).
 
 === A configurable canonical output
 
@@ -81,7 +81,9 @@ from the gateway. A route re-admits a member only by naming it in `headers_allow
 `X-Forwarded-For` through, and a proxy that passes a client's `X-Forwarded-For` through without
 appending to it, both leave a client-written chain in a family the gateway reads. The second hands the
 client the client IP outright. The first makes the two chains disagree whenever the client sends
-`X-Forwarded-For`, and the resolver then names no client.
+`X-Forwarded-For`, and the resolver then names no client. The same holds with the families exchanged: a
+proxy that strips `X-Forwarded-*` and passes a client's `Forwarded` through lets the client name its
+address, and one that appends to `X-Forwarded-*` alone lets a client-sent `Forwarded` contest the chain.
 
 *No single-family fallback.* A disagreeing pair carries no evidence of which family the proxy manages:
 an `X-Forwarded-For`-managing proxy behind which a client adds `Forwarded`, and a `Forwarded`-only

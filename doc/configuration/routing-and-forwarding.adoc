@@ -377,7 +377,8 @@ Four rules hold for what steps 1 to 3 take from the client.
   upstream never receives a value route selection did not see. Another spelling of such a name
   (`X_Api_Version` for `X-Api-Version`) does not cross, since an upstream that folds `_` to `-` reads it as
   the same header. For the same reason two `match.headers` names that differ only in `-` and `_`, in
-  one route or in two, fail the boot. `Cookie` is rebuilt from the pairs of its first line that the route's `cookies`
+  one route or in two, fail the boot. A route that matches on another spelling of one of the four fixed
+  names (`Sec_Fetch_Site`) is accepted, but that header does not cross. `Cookie` is rebuilt from the pairs of its first line that the route's `cookies`
   block admits.
 * *A client header that is another spelling of a `set_headers` name does not cross.* `_` and `-`
   are taken as equal, letter case aside: with `set_headers: {X-Tenant: acme}` a client's `X_Tenant` is removed
@@ -875,12 +876,11 @@ authoritative specification is `cui-http/doc/forwarded-header-resolution.adoc`. 
   * The client IP is found by walking the `X-Forwarded-For` (or RFC 7239 `for`) chain right-to-left,
     skipping trusted hops; the first non-trusted, well-formed address is the client.
   * An *empty* list means the TCP peer is always the client.
-  * Every listed proxy must append to or strip the `X-Forwarded-*` family (the mixed-family
-    requirement of link:../adr/0003-forwarded-headers.adoc[ADR-0003]), and one that strips it must also
-    append to or strip `Forwarded`, which the gateway reads when it arrives alone. A proxy that does not is
-    an *unsupported topology*: one that passes a client's `Forwarded` through as the only chain, or one that passes a client's `X-Forwarded-For` through unchanged lets
-    that client name the client IP, and one that appends only to `Forwarded` while passing
-    `X-Forwarded-For` through makes the two chains disagree whenever the client sends one.
+  * Every listed proxy must manage both families, `X-Forwarded-*` and `Forwarded`: append to each or strip
+    it (the mixed-family requirement of link:../adr/0003-forwarded-headers.adoc[ADR-0003]). A proxy that
+    does not is an *unsupported topology*: a client's chain that arrives unchanged as the only one lets
+    that client name the client IP, and a proxy that appends to one family while passing the other
+    through makes the two chains disagree whenever the client sends the other.
   * *No single-family fallback.* When the `X-Forwarded-For` and `Forwarded` chains of a trusted
     proxy's request disagree, no client resolves. The request does not show which family the proxy
     manages, so the gateway never resolves either family on its own (see
