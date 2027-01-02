@@ -21,7 +21,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -68,6 +70,7 @@ class UpstreamConnectionRetirementTest {
     private final List<HttpServerRequest> held = new CopyOnWriteArrayList<>();
     private final AtomicInteger arrived = new AtomicInteger();
     private final AtomicLong nanos = new AtomicLong();
+    private final CountDownLatch resetSeen = new CountDownLatch(1);
 
     private Vertx vertx;
     private HttpServer upstream;
@@ -81,7 +84,10 @@ class UpstreamConnectionRetirementTest {
             connection.closeHandler(_ -> connections.remove(connection));
         }).requestHandler(request -> {
             switch (request.path()) {
-                case HELD -> held.add(request);
+                case HELD -> {
+                    request.response().closeHandler(_ -> resetSeen.countDown());
+                    held.add(request);
+                }
                 case ANSWERED -> request.body().onSuccess(_ -> request.response().end("answered"));
                 default -> arrived.incrementAndGet();
             }
@@ -94,7 +100,10 @@ class UpstreamConnectionRetirementTest {
     }
 
     private void clientRetiringAtMost(int maxRetiring) {
-        UpstreamConnectionRetirement retirement = new UpstreamConnectionRetirement(maxRetiring, nanos::get);
+        watch(new UpstreamConnectionRetirement(maxRetiring, nanos::get, UpstreamConnectionRetirement.MAX_ACQUISITIONS));
+    }
+
+    private void watch(UpstreamConnectionRetirement retirement) {
         client = retirement.watch(vertx.createHttpClient(new HttpClientOptions()
                 .setProtocolVersion(HttpVersion.HTTP_2).setHttp2ClearTextUpgrade(false)));
     }
@@ -192,6 +201,63 @@ class UpstreamConnectionRetirementTest {
                 () -> Awaits.connect(waiting, "the wait to end"));
         assertInstanceOf(TimeoutException.class, expired.getCause());
         assertEquals("answered", body(sendEnded(leased)), "the call on the retired connection is not affected");
+    }
+
+    @Test
+    @DisplayName("the last attempt to obtain a request fails on a retired connection instead of using it")
+    void failsTheLastAttempt() throws Exception {
+        watch(new UpstreamConnectionRetirement(1, nanos::get, 1));
+        HttpClientRequest leased = acquire(ANSWERED);
+        cancel(LIMIT);
+
+        Future<HttpClientRequest> refused = client.request(options(ANSWERED));
+
+        ExecutionException failure = assertThrows(ExecutionException.class,
+                () -> Awaits.connect(refused, "the only attempt to end"));
+        assertInstanceOf(TimeoutException.class, failure.getCause());
+        assertEquals("answered", body(sendEnded(leased)), "the call obtained before is served");
+    }
+
+    @Test
+    @DisplayName("a reset is counted before it is sent, so no call takes its stream uncounted")
+    void countsAResetBeforeItIsSent() throws Exception {
+        AtomicReference<@Nullable Boolean> sentBeforeCount = new AtomicReference<>();
+        watch(new UpstreamConnectionRetirement(1, () -> {
+            sentBeforeCount.set(reachedTheUpstream());
+            return 0L;
+        }, UpstreamConnectionRetirement.MAX_ACQUISITIONS));
+        HttpClientRequest request = acquire(HELD);
+        sendEnded(request);
+        Awaits.until(() -> held.size() == 1, "the call to reach the upstream", 30);
+
+        UpstreamConnectionRetirement.reset(request);
+
+        assertEquals(Boolean.FALSE, sentBeforeCount.get(), "the upstream saw no reset while it was being counted");
+        Awaits.connect(resetSeen, "the reset to reach the upstream");
+    }
+
+    /** Gives a reset that was sent already the time to arrive. */
+    private boolean reachedTheUpstream() {
+        try {
+            return resetSeen.await(500, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException interrupted) {
+            throw new IllegalStateException(interrupted);
+        }
+    }
+
+    @Test
+    @DisplayName("a reset of a call that has ended already sends nothing and does not count")
+    void doesNotCountAResetOfAnEndedCall() throws Exception {
+        clientRetiringAtMost(1);
+        HttpConnection first = null;
+        for (int call = 0; call < LIMIT; call++) {
+            HttpClientRequest ended = acquire(ANSWERED);
+            first = ended.connection();
+            body(sendEnded(ended));
+            UpstreamConnectionRetirement.reset(ended);
+        }
+
+        assertSame(first, cancel(1));
     }
 
     @Test

@@ -42,6 +42,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Tests for the route-matching rules of {@link RouteMatchingRules} — route disjointness (D5, ADR-0009),
@@ -870,8 +871,21 @@ class RouteMatchingRulesTest {
             assertTrue(errors.stream().anyMatch(error -> error.message().contains(SPELLING_MESSAGE)), errors::toString);
         }
 
+        @ParameterizedTest(name = "{0}")
+        @ValueSource(strings = {"Sec_WebSocket_Protocol", "sec-websocket_protocol", "Sec_Fetch_Site", "Sec-Fetch_Mode",
+                "sec_fetch_dest"})
+        @DisplayName("refuses another spelling of a header the gateway reads itself")
+        void refusesSpellingOfAHeaderTheGatewayReads(String name) {
+            List<ConfigError> errors = validateEndpoint(route("only", MatchConfig.builder().pathPrefix("/a")
+                    .headers(List.of(headerWithPresence(name, true))).build()));
+
+            assertAll(
+                    () -> assertEquals(1, errors.size(), errors::toString),
+                    () -> assertTrue(errors.getFirst().message().contains(SPELLING_MESSAGE), errors::toString));
+        }
+
         @ParameterizedTest(name = "{0} and {1}")
-        @CsvSource({"X-Variant,x-variant", "X_Variant,X_VARIANT", "X-Variant,XVariant", "X-Variant,X-Variants"})
+        @CsvSource({"Sec-WebSocket-Protocol,Sec-Fetch-Site", "Authorization,SEC-FETCH-MODE", "X-Variant,x-variant", "X_Variant,X_VARIANT", "X-Variant,XVariant", "X-Variant,X-Variants"})
         @DisplayName("accepts one name in two letter cases, and two different names")
         void acceptsOtherNames(String first, String second) {
             assertEquals(List.of(), validateNames(first, second));

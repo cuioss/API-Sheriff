@@ -104,8 +104,13 @@ final class UpstreamConnectionRetirement {
 
     private static final String WAIT_EXPIRED = "The wait for a connection in place of a retired one timed out";
 
-    /** How often a request is obtained again because its connection was retired meanwhile. */
-    private static final int MAX_ACQUISITIONS = 16;
+    private static final String ATTEMPTS_SPENT = "Every connection obtained for the call was retired meanwhile";
+
+    /**
+     * How often a request is obtained because the connection of the one before was retired meanwhile. The last
+     * attempt fails as an expired wait does; it never sends on a retired connection.
+     */
+    static final int MAX_ACQUISITIONS = 16;
 
     /**
      * The requests handed out on a watched connection, by any instance: a reset knows its request alone. A request
@@ -116,6 +121,7 @@ final class UpstreamConnectionRetirement {
 
     private final int maxRetiring;
     private final LongSupplier nanoClock;
+    private final int maxAcquisitions;
     /**
      * The connections counted here. The keys are weak and no value refers to its connection, so one that closed
      * unnoticed leaves no entry behind.
@@ -129,14 +135,15 @@ final class UpstreamConnectionRetirement {
      *                     connections still open, never below {@link #RETIRING_FLOOR}
      */
     UpstreamConnectionRetirement(int admissionCap) {
-        this(Math.max(admissionCap, RETIRING_FLOOR), System::nanoTime);
+        this(Math.max(admissionCap, RETIRING_FLOOR), System::nanoTime, MAX_ACQUISITIONS);
     }
 
     /**
-     * <strong>Test-only.</strong> As the other constructor, with the bound taken as it is and the clock the
-     * window is measured with.
+     * <strong>Test-only.</strong> As the other constructor, with the bound taken as it is, the clock the
+     * window is measured with and the number of attempts to obtain a request.
      */
-    UpstreamConnectionRetirement(int maxRetiring, LongSupplier nanoClock) {
+    UpstreamConnectionRetirement(int maxRetiring, LongSupplier nanoClock, int maxAcquisitions) {
+        this.maxAcquisitions = maxAcquisitions;
         this.maxRetiring = maxRetiring;
         this.nanoClock = Objects.requireNonNull(nanoClock, "nanoClock");
     }
@@ -163,7 +170,7 @@ final class UpstreamConnectionRetirement {
         long startedAt = System.nanoTime();
         return client.request(options).compose(request -> {
             WatchedConnection watched = watchedConnection(request.connection());
-            if (watched.enter(request, attempts <= 1)) {
+            if (watched.enter(request)) {
                 WATCHED.put(request, watched);
                 return Future.succeededFuture(request);
             }
@@ -171,6 +178,9 @@ final class UpstreamConnectionRetirement {
             // reset as an unhandled failure.
             request.exceptionHandler(released -> LOGGER.trace(released, "Request on a retired connection released"));
             request.reset();
+            if (attempts <= 1) {
+                return Future.failedFuture(new TimeoutException(ATTEMPTS_SPENT));
+            }
             return onCurrentContext(within(remaining(options, startedAt), watched.outOfUse.future()))
                     .compose(_ -> {
                         long remaining = remaining(options, startedAt);
@@ -242,18 +252,16 @@ final class UpstreamConnectionRetirement {
 
     /**
      * Resets {@code request} and counts the reset on its connection. A request that was reset before is
-     * counted once.
+     * counted once, and one whose exchange has ended is not counted: no reset is sent for it.
      *
      * @param request the upstream request to reset
      */
     static void reset(HttpClientRequest request) {
-        if (request.reset().failed()) {
-            return;
-        }
         WatchedConnection watched = WATCHED.get(request);
-        if (watched != null) {
-            watched.requests.remove(request);
-            watched.countReset(request.connection());
+        if (watched != null && watched.requests.remove(request)) {
+            watched.reset(request);
+        } else {
+            request.reset();
         }
     }
 
@@ -289,7 +297,7 @@ final class UpstreamConnectionRetirement {
 
         @Override
         public Future<HttpClientRequest> request(RequestOptions options) {
-            return acquire(delegate, options, MAX_ACQUISITIONS);
+            return acquire(delegate, options, maxAcquisitions);
         }
 
         @Override
@@ -319,11 +327,10 @@ final class UpstreamConnectionRetirement {
 
         /**
          * @param request the request the pool handed this connection
-         * @param always  whether to enter a retired connection as well
          * @return whether the request may be sent on this connection
          */
-        private synchronized boolean enter(HttpClientRequest request, boolean always) {
-            if (retired && !always) {
+        private synchronized boolean enter(HttpClientRequest request) {
+            if (retired) {
                 return false;
             }
             entered++;
@@ -343,26 +350,44 @@ final class UpstreamConnectionRetirement {
             }
         }
 
-        private void countReset(HttpConnection connection) {
+        /**
+         * Counts the reset first and sends it then. The reset frees a stream, and a call that took it before
+         * the reset was counted would be one more on a connection that is due to be retired.
+         */
+        private void reset(HttpClientRequest request) {
+            long now = owner.nanoClock.getAsLong();
+            boolean retiredByThis;
             boolean idle;
             synchronized (this) {
-                long now = owner.nanoClock.getAsLong();
-                while (!resets.isEmpty() && now - resets.peekFirst() > RESET_WINDOW.toNanos()) {
-                    resets.removeFirst();
-                }
-                resets.addLast(now);
-                if (retired || resets.size() < RESETS_PER_CONNECTION) {
-                    return;
-                }
-                retired = true;
-                idle = entered == 0;
-                shutDown = idle;
+                retiredByThis = countReset(now);
+                idle = retiredByThis && entered == 0;
+                shutDown |= idle;
             }
-            LOGGER.debug("An upstream connection carried %s resets within %s and is taken out of use",
-                    RESETS_PER_CONNECTION, RESET_WINDOW);
+            if (request.reset().failed()) {
+                synchronized (this) {
+                    resets.removeLastOccurrence(now);
+                }
+            }
+            if (retiredByThis) {
+                LOGGER.debug("An upstream connection carried %s resets within %s and is taken out of use",
+                        RESETS_PER_CONNECTION, RESET_WINDOW);
+            }
             if (idle) {
-                shutDown(connection);
+                shutDown(request.connection());
             }
+        }
+
+        /** Counts a reset sent at {@code now}; called with the lock held. Returns whether it retires the connection. */
+        private boolean countReset(long now) {
+            while (!resets.isEmpty() && now - resets.peekFirst() > RESET_WINDOW.toNanos()) {
+                resets.removeFirst();
+            }
+            resets.addLast(now);
+            if (retired || resets.size() < RESETS_PER_CONNECTION) {
+                return false;
+            }
+            retired = true;
+            return true;
         }
 
         private void shutDown(HttpConnection connection) {

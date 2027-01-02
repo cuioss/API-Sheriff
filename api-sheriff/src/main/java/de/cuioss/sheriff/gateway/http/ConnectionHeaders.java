@@ -294,6 +294,23 @@ public class ConnectionHeaders {
             IDENTITY_OVERRIDE);
 
     /**
+     * The request headers the gateway judges on every request, all lower case: the credential it validates and
+     * the fetch metadata its CSRF defence reads. Only the line it read crosses to an upstream
+     * ({@code forward.JudgedHeaders}).
+     */
+    public static final Set<String> GATEWAY_JUDGED = Set.of("authorization", "sec-fetch-site", "sec-fetch-mode",
+            "sec-fetch-dest");
+
+    /**
+     * Every request header the gateway reads by its exact name and acts on beside route selection, all lower
+     * case: {@link #GATEWAY_JUDGED} and the WebSocket subprotocol offer, which the relay passes on from the
+     * request itself. A route must not match on another {@code -}/{@code _} spelling of one of them: an upstream
+     * that folds the two characters would read the value the route did not look at.
+     */
+    @SuppressWarnings("java:S2386") // false positive: union(...) returns Set.copyOf(...), which is unmodifiable
+    public static final Set<String> GATEWAY_READ = union(GATEWAY_JUDGED, Set.of("sec-websocket-protocol"));
+
+    /**
      * Canonicalizes a client-sent header name to the spelling the gateway-owned sets are written
      * in: lower case, with every {@code _} folded to {@code -}.
      * <p>

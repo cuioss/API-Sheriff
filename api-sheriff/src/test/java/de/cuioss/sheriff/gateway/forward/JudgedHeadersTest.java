@@ -25,7 +25,6 @@ import de.cuioss.sheriff.gateway.config.model.MatchConfig.HeaderMatcher;
 import de.cuioss.sheriff.gateway.config.model.ResolvedUpstream;
 import de.cuioss.sheriff.gateway.testsupport.ConfigFixtures;
 import org.junit.jupiter.api.DisplayName;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -66,18 +65,5 @@ class JudgedHeadersTest {
     @DisplayName("another '-'/'_' spelling of a judged name is recognised")
     void otherSpellingIsRecognised(String name) {
         assertTrue(judged.isOtherSpelling(name));
-    }
-
-    @Test
-    @DisplayName("another spelling of a fetch-metadata name never crosses, even where a route matches on it")
-    void otherSpellingOfAFixedNameNeverCrosses() {
-        JudgedHeaders matchedSpelling = JudgedHeaders.of(List.of(ConfigFixtures.route("matching", "/api")
-                .match(MatchConfig.builder().pathPrefix("/api")
-                        .headers(List.of(new HeaderMatcher("Sec_Fetch_Site", null, "cross-site"))).build())
-                .upstream(UPSTREAM).build()));
-
-        assertAll(
-                () -> assertTrue(matchedSpelling.isOtherSpelling("Sec_Fetch_Site")),
-                () -> assertFalse(matchedSpelling.isOtherSpelling("Sec-Fetch-Site")));
     }
 }

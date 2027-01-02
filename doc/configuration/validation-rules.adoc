@@ -110,7 +110,8 @@ Part of the link:../configuration.adoc[Configuration Model]; the annotated link:
   identical presence flags) are valid. Across two *different* routes the same `value` vs
   `present: false` pair stays disjoint and valid.
 * Two `match.headers` names that differ only in `-` and `_` (`X-Variant` and `X_Variant`), in one route
-  or in two, fail the boot, naming both. An upstream that folds the two characters reads them as one
+  or in two, fail the boot, naming both. So does a name that differs so from a header the gateway reads
+  itself: `Sec-Fetch-Site`, `Sec-Fetch-Mode`, `Sec-Fetch-Dest` and `Sec-WebSocket-Protocol`. An upstream that folds the two characters reads them as one
   header, so a client could hand it, under the one name, a value another route selected on under the
   other.
 * A route resolves *exactly one* terminal action: a `redirect` block together with an `asset` block or
