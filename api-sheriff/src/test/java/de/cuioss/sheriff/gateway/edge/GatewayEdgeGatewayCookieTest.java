@@ -21,6 +21,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -281,14 +282,16 @@ class GatewayEdgeGatewayCookieTest {
         }
 
         /** Every field a cache may obey in place of {@code Cache-Control}, as an upstream can spell it. */
-        private static final Map<String, String> CACHE_TARGETED = Map.of(
-                "CDN-Cache-Control", "max-age=600",
-                "cloudflare-cdn-cache-control", "max-age=600",
-                "Surrogate-Control", "max-age=600",
-                "Edge-Control", "max-age=600",
-                "X-Accel-Expires", "600",
-                "Expires", "Thu, 01 Jan 2099 00:00:00 GMT",
-                "Age", "1");
+        private static final Map<String, String> CACHE_TARGETED = cacheTargeted();
+
+        private static Map<String, String> cacheTargeted() {
+            Map<String, String> ownFormat = Map.of("x-accel-expires", "600", "age", "1",
+                    "expires", "Thu, 01 Jan 2099 00:00:00 GMT");
+            Map<String, String> fields = new HashMap<>(Map.of("CDN-Cache-Control", "max-age=600",
+                    "cloudflare-cdn-cache-control", "max-age=600"));
+            StorageDirectiveHeaders.NAMED.forEach(name -> fields.put(name, ownFormat.getOrDefault(name, "max-age=600")));
+            return Map.copyOf(fields);
+        }
 
         @Test
         @DisplayName("a proxied response the activity cookie is added to carries none of the upstream's cache-targeted fields, and one without it keeps them all")

@@ -18,6 +18,7 @@ package de.cuioss.sheriff.gateway.config.model;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.Objects;
+import java.util.regex.Pattern;
 
 /**
  * A topology alias decomposed once, at boot, into its upstream URL components
@@ -46,6 +47,10 @@ public record ResolvedUpstream(String scheme, String host, int port, String base
     private static final String PARSE_HOST = "h";
     /** A base path is parsed behind a fixed origin, so a leading {@code //} is a path and no authority. */
     private static final String PARSE_ORIGIN = PARSE_SCHEME + "://" + PARSE_HOST;
+    /** A {@code %} that starts no escape. */
+    private static final Pattern MALFORMED_ESCAPE = Pattern.compile("%(?![0-9A-Fa-f]{2})");
+    /** An escape whose own {@code %} was encoded. */
+    private static final Pattern QUOTED_ESCAPE = Pattern.compile("%25([0-9A-Fa-f]{2})");
 
     /**
      * Canonical constructor requiring {@code scheme} and {@code host} and normalizing
@@ -58,10 +63,10 @@ public record ResolvedUpstream(String scheme, String host, int port, String base
     }
 
     /**
-     * Percent-encodes what cannot stand in a URI path and keeps every escape already there. A value
-     * that is a well-formed path keeps its escapes; one that is not has every {@code %} of it read as
-     * a literal percent sign, since no reading of a malformed escape is the right one. Two paths to be
-     * joined are therefore each encoded before the join, never after it:
+     * Percent-encodes what cannot stand in a URI path and keeps every escape already there. When the value
+     * holds a {@code %} that starts no escape, every {@code %} of it is read as a literal percent sign, since
+     * no reading of a malformed escape is the right one. Two paths to be joined are therefore each encoded
+     * before the join, never after it:
      * {@snippet :
      * String joined = ResolvedUpstream.wireForm("/a%20b") + "/" + ResolvedUpstream.wireForm("50% off");
      * // "/a%20b/50%25%20off"
@@ -73,19 +78,16 @@ public record ResolvedUpstream(String scheme, String host, int port, String base
      * @since 1.0
      */
     public static String wireForm(String path) {
-        String origin = PARSE_ORIGIN + (path.startsWith("/") ? "" : "/");
-        String encoded;
-        try {
-            encoded = new URI(origin + path.replace("?", "%3F").replace("#", "%23")).toASCIIString();
-        } catch (URISyntaxException _) {
-            encoded = quoted(origin.substring(PARSE_ORIGIN.length()) + path);
-        }
-        return encoded.substring(origin.length());
+        String slash = path.startsWith("/") ? "" : "/";
+        // The constructor encodes every '%', so a well-formed escape "%20" comes back as "%2520".
+        String encoded = quoted(slash + path).substring(slash.length());
+        return MALFORMED_ESCAPE.matcher(path).find() ? encoded : QUOTED_ESCAPE.matcher(encoded).replaceAll("%$1");
     }
 
     private static String quoted(String absolutePath) {
         try {
-            return new URI(PARSE_SCHEME, PARSE_HOST, absolutePath, null).toASCIIString();
+            return new URI(PARSE_SCHEME, PARSE_HOST, absolutePath, null).toASCIIString()
+                    .substring(PARSE_ORIGIN.length());
         } catch (URISyntaxException e) {
             throw new IllegalArgumentException("The upstream base path cannot be written as a URI path", e);
         }

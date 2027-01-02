@@ -871,7 +871,10 @@ did not judge. The wire form escapes what a URI path cannot carry -- a space is 
 
 * *Normalization.* Under `strict` and `paranoid` a path is brought to the Unicode compatibility form NFKC
   before it is matched, and the normalized characters are what is forwarded: a full-width `Ａ` arrives
-  as `A`. A path in which this step produces a separator is refused.
+  as `A`. A path in which this step produces a separator is refused. The gateway-wide profile decides
+  whether the step runs, because it runs before a route is known. A `strict` or `paranoid` route on a
+  `lenient` gateway therefore refuses a path the step would change, instead of forwarding a path its
+  profile did not judge.
 * *Needless escapes are undone.* An escaped character that may stand in a path as itself is forwarded
   as itself: `%2B` arrives as `+`, `%7E` as `~`. An upstream that reads a `+` in a path as a space would see
   the difference; RFC 3986 gives it no such meaning there.

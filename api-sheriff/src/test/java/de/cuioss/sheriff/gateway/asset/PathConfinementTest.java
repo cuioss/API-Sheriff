@@ -116,7 +116,8 @@ class PathConfinementTest {
     void shouldNeverEscapeConfinedRoot(String attack) throws Exception {
         Path confinedRoot = root().toAbsolutePath().normalize();
 
-        for (PathConfinement either : List.of(confinement, admitting)) {
+        for (PathParameterPolicy policy : PathParameterPolicy.values()) {
+            PathConfinement either = new PathConfinement(policy, eventCounter);
             Optional<Path> confined = either.confine(root(), attack);
             Optional<CanonicalPath> remote = either.confineRemote(attack);
 
@@ -197,7 +198,7 @@ class PathConfinementTest {
     @ValueSource(strings = {"..;/secret.txt", "a/..;/b", "a/.;x/b", "a/..;x=1/b", ".;x", "a\\b", "a/%2e%2e/b", "a%2Fb",
             "a?b", "a#b", "a\0b", "ｉnternal/x", "ﬁle.js"})
     @DisplayName("Every other refusal is the same under both policies, and counted")
-    void everyOtherRefusalStays(String subPath) throws Exception {
+    void everyOtherRefusalStays(String subPath) {
         assertAll("refused whatever the path-parameter policy",
                 () -> assertTrue(confinement.confine(root(), subPath).isEmpty()),
                 () -> assertTrue(confinement.confineRemote(subPath).isEmpty()),

@@ -32,7 +32,7 @@ The gateway reads `Forwarded`, the `X-Forwarded-*` family and the NiFi `X-Proxy*
 
 Precedence is per field. For scheme, host, port and client IP, `X-Forwarded-*` is consulted first and RFC 7239 last. The context-path prefix comes from `X-ProxyContextPath` or `X-Forwarded-Prefix` only, because RFC 7239 defines no prefix directive.
 
-Fixed precedence makes the highest-precedence family authoritative. Each trusted proxy must therefore manage `X-Forwarded-*`: it either appends to it or strips it. A proxy that appends only `Forwarded` and passes a client's spoofed `X-Forwarded-For` through would hand the spoofed chain the win. Where such a proxy cannot be fixed, the deployment is unsupported: the gateway does not strip a family before resolution and has no setting that names the managed one (see <<_a_family_accept_setting>>).
+Fixed precedence makes the highest-precedence family authoritative. Each trusted proxy must therefore manage `X-Forwarded-*`: it either appends to it or strips it. One that strips it must do the same for `Forwarded`, which the gateway reads when it arrives alone. A proxy that appends only `Forwarded` and passes a client's spoofed `X-Forwarded-For` through would hand the spoofed chain the win. Where such a proxy cannot be fixed, the deployment is unsupported: the gateway does not strip a family before resolution and has no setting that names the managed one (see <<_a_family_accept_setting>>).
 
 === A configurable canonical output
 
@@ -128,9 +128,9 @@ The manifest lists RFC 7239 support as a requirement, and the competitive analys
 
 === A family accept setting
 
-A setting could select which family the gateway accepts on input, for a proxy that does not manage `X-Forwarded-*`.
+A setting could select which family the gateway accepts on input, for a proxy that does not manage both of them.
 
-*Not implemented.* `cui-http` 3.4 offers the capability: `ForwardedResolverConfig.managedFamilies(..)` restricts the resolver to the families the trusted proxies manage, and `unmanagedHeaderNames()` and `managedHeaderNames()` name the headers to withhold and to keep. The gateway does not adopt it. A `gateway.yaml` key for it would be a claim about a proxy that no request can confirm, and a wrong claim hands the client the client IP, which is the failure the setting is meant to prevent. A deployment fixes the proxy instead: every proxy the gateway could be placed behind can strip or overwrite `X-Forwarded-*`. Until a real deployment shows otherwise, a trusted proxy that does not manage `X-Forwarded-*` is unsupported.
+*Not implemented.* `cui-http` 3.4 offers the capability: `ForwardedResolverConfig.managedFamilies(..)` restricts the resolver to the families the trusted proxies manage, and `unmanagedHeaderNames()` and `managedHeaderNames()` name the headers to withhold and to keep. The gateway does not adopt it. A `gateway.yaml` key for it would be a claim about a proxy that no request can confirm, and a wrong claim hands the client the client IP, which is the failure the setting is meant to prevent. A deployment fixes the proxy instead: every proxy the gateway could be placed behind can strip or overwrite a request header. It has to do so for both families, `X-Forwarded-*` and `Forwarded`, and state the client address in the one it writes: the gateway also reads a `Forwarded` that arrives alone, so stripping `X-Forwarded-*` and passing a client's `Forwarded` on leaves the client in control of its address. Until a real deployment shows otherwise, a trusted proxy that does not manage both families is unsupported.
 
 === Append to or forward the inbound chain
 
@@ -162,7 +162,7 @@ RFC 7239 section 6.3 suggests obfuscated identifiers to avoid leaking internal t
 
 === Accepted costs
 
-* A trusted proxy that does not manage `X-Forwarded-*` is unsupported, and no setting covers that deployment. Passing a client's `X-Forwarded-For` through unchanged hands the spoofed chain the win. Appending only to `Forwarded` makes a client-sent `X-Forwarded-For` contest the chain: no client resolves, and every such request shares the proxy's unresolved source -- its own for an IPv4 proxy, the one of its /64 for an IPv6 proxy, shared with every trusted proxy in that /64.
+* A trusted proxy that does not manage both `X-Forwarded-*` and `Forwarded` is unsupported, and no setting covers that deployment. Stripping `X-Forwarded-*` while passing a client's `Forwarded` on lets the client name its address. Passing a client's `X-Forwarded-For` through unchanged hands the spoofed chain the win. Appending only to `Forwarded` makes a client-sent `X-Forwarded-For` contest the chain: no client resolves, and every such request shares the proxy's unresolved source -- its own for an IPv4 proxy, the one of its /64 for an IPv6 proxy, shared with every trusted proxy in that /64.
 
 == Links
 

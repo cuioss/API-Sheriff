@@ -20,11 +20,14 @@ import static de.cuioss.sheriff.gateway.config.validation.rule.RuleSupport.*;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 
+import de.cuioss.http.security.validation.HeaderNameFold;
 import de.cuioss.sheriff.gateway.config.PolicyBlock;
 import de.cuioss.sheriff.gateway.config.PolicyBlock.ScopeChain;
 import de.cuioss.sheriff.gateway.config.RouteTableBuilder;
@@ -40,7 +43,8 @@ import lombok.experimental.UtilityClass;
 /**
  * The boot-time {@link ValidationRule}s of the {@code match} block of a route: route disjointness
  * ({@link #validateRouteDisjointness}), header-matcher consistency
- * ({@link #validateHeaderMatcherConsistency}) and the membership of a route's {@code match.methods}
+ * ({@link #validateHeaderMatcherConsistency}), one spelling per matched header name
+ * ({@link #validateHeaderNameSpelling}) and the membership of a route's {@code match.methods}
  * in its effective {@code allowed_methods} ({@link #validateMethodMembership}).
  * <p>
  * The header-matcher consistency refusal runs directly after route disjointness: a
@@ -292,6 +296,36 @@ public class RouteMatchingRules {
                                 + "matcher, or make them agree")
                                 .formatted(renderForMessage(route.id()), renderForMessage(header.name()),
                                         renderForMessage(other.name()), conflict)));
+            }
+        }
+    }
+
+    /**
+     * Rule: two {@code match.headers} names, of one route or of two, must not differ only in {@code -} and
+     * {@code _}. The gateway reads {@code X-Variant} and {@code X_Variant} as two headers, and an upstream that
+     * folds the two characters reads them as one. Both would cross to it, each as a header some route
+     * judged, so the client could set the value the upstream reads under the name the selected route did not
+     * look at.
+     * <p>
+     * One error names each later spelling together with the first one. Two letter cases of one name are the
+     * same header at runtime and stay valid. Every violation collects into the shared list; the rule
+     * never fails fast (ADR-0009).
+     *
+     * @param endpoints the enabled endpoints
+     * @param errors    the shared error accumulator
+     */
+    public static void validateHeaderNameSpelling(List<EndpointConfig> endpoints, List<ConfigError> errors) {
+        Map<String, HeaderMatcher> firstSpellings = new HashMap<>();
+        for (RouteWithOwner owned : flattenRoutes(endpoints)) {
+            for (HeaderMatcher header : owned.route().match().headers()) {
+                HeaderMatcher first = firstSpellings.computeIfAbsent(HeaderNameFold.fold(header.name()), _ -> header);
+                if (!runtimeHeaderName(first).equals(runtimeHeaderName(header))) {
+                    errors.add(new ConfigError(endpointFile(owned.endpoint()), ENDPOINT_ROUTES_POINTER,
+                            ("route '%s' matches on header '%s' and the configuration also matches on '%s'; the names "
+                                    + "differ only in '-' and '_', which an upstream may read as one header — "
+                                    + "use one spelling").formatted(renderForMessage(owned.route().id()),
+                                    renderForMessage(header.name()), renderForMessage(first.name()))));
+                }
             }
         }
     }

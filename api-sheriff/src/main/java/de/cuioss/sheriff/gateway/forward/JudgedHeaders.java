@@ -64,12 +64,18 @@ public final class JudgedHeaders {
     private static final Set<String> ALWAYS = Set.of("authorization", "sec-fetch-site", "sec-fetch-mode",
             "sec-fetch-dest");
 
+    private static final Set<String> ALWAYS_FOLDED = folded(ALWAYS);
+
     private final Set<String> names;
     private final Set<String> foldedNames;
 
     private JudgedHeaders(Set<String> names) {
         this.names = names;
-        this.foldedNames = names.stream().map(HeaderNameFold::fold).collect(Collectors.toUnmodifiableSet());
+        this.foldedNames = folded(names);
+    }
+
+    private static Set<String> folded(Set<String> names) {
+        return names.stream().map(HeaderNameFold::fold).collect(Collectors.toUnmodifiableSet());
     }
 
     /**
@@ -98,13 +104,17 @@ public final class JudgedHeaders {
 
     /**
      * Whether {@code name} differs from a judged name only in {@code _} standing for {@code -} or the
-     * other way round, and is not a judged name itself.
+     * other way round, and is not a judged name itself. Another spelling of a name the gateway judges
+     * whatever the route table says stays one even where a route matches on it. Two spellings in
+     * {@code match.headers} never reach this class: the boot refuses them.
      *
      * @param name a client header's name, in any letter case
      * @return {@code true} when the header must not cross
      */
     public boolean isOtherSpelling(String name) {
         Objects.requireNonNull(name, "name");
-        return foldedNames.contains(HeaderNameFold.fold(name)) && !names.contains(name.toLowerCase(Locale.ROOT));
+        String folded = HeaderNameFold.fold(name);
+        Set<String> exact = ALWAYS_FOLDED.contains(folded) ? ALWAYS : names;
+        return foldedNames.contains(folded) && !exact.contains(name.toLowerCase(Locale.ROOT));
     }
 }

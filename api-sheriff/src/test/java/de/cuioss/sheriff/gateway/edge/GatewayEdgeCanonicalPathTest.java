@@ -291,6 +291,36 @@ class GatewayEdgeCanonicalPathTest {
                     () -> assertEquals(200, admitted.status(), "control: the same route serves an ordinary path"),
                     () -> assertEquals(List.of("/files/a%20b"), upstreamTargets));
         }
+
+        @Test
+        @DisplayName("on the path that is forwarded too: a strict route refuses one its own Unicode fold would change")
+        void refusesAPathTheRouteProfileWouldFold() throws Exception {
+            HttpServer front = startEdge(LENIENT,
+                    http("strict", "/strict")
+                            .effectiveSecurityFilter(SecurityFilterConfig.builder().profile(STRICT).build()).build(),
+                    http("lenient", "/lenient").build());
+
+            Response refused = get(front, "/strict/%EF%BD%81dmin");
+            Response admitted = get(front, "/lenient/%EF%BD%81dmin");
+
+            assertAll("U+FF41 folds to the letter a",
+                    () -> assertEquals(404, refused.status()),
+                    () -> assertEquals(200, admitted.status(), "control: the lenient route takes the path as it is"),
+                    () -> assertEquals(List.of("/lenient/%EF%BD%81dmin"), upstreamTargets));
+        }
+
+        @Test
+        @DisplayName("and a lenient route of a strict gateway forwards the path the gateway folded")
+        void lenientRouteForwardsTheFoldedPath() throws Exception {
+            HttpServer front = startEdge(STRICT, http("files", "/files")
+                    .effectiveSecurityFilter(SecurityFilterConfig.builder().profile(LENIENT).build()).build());
+
+            Response response = get(front, "/files/%EF%BD%81dmin");
+
+            assertAll(
+                    () -> assertEquals(200, response.status()),
+                    () -> assertEquals(List.of("/files/admin"), upstreamTargets));
+        }
     }
 
     @Nested

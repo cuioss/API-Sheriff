@@ -55,7 +55,7 @@ import io.vertx.core.http.RequestOptions;
  * stream has ended. Nothing bounds how long that takes, as nothing bounds a long stream on a connection in
  * use. Resets of the streams still open on it go on being sent on it: at most
  * {@link EgressClients#HTTP2_STREAMS_PER_CONNECTION} less one, so a connection carries fewer than twice
- * {@link #RESETS_PER_CONNECTION} in all.
+ * {@link #RESETS_PER_CONNECTION} within one {@link #RESET_WINDOW}; its lifetime has no such bound.
  * <p>
  * <strong>The number of retired connections still open is bounded.</strong> Each of them carries a call, and a
  * call holds an admission permit, so there are never more of them than the gateway admits requests. The
@@ -184,7 +184,7 @@ final class UpstreamConnectionRetirement {
     private static long remaining(RequestOptions options, long startedAt) {
         long timeout = options.getConnectTimeout();
         return timeout < 0 ? timeout
-                : Math.max(0, timeout - Duration.ofNanos(System.nanoTime() - startedAt).toMillis());
+                : Math.clamp(timeout - Duration.ofNanos(System.nanoTime() - startedAt).toMillis(), 0L, timeout);
     }
 
     private static Future<Void> within(long millis, Future<Void> wait) {

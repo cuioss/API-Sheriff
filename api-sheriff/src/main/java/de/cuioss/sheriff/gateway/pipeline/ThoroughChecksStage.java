@@ -24,6 +24,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 import de.cuioss.http.security.config.SecurityConfiguration;
 import de.cuioss.http.security.core.HttpSecurityValidator;
+import de.cuioss.http.security.core.UrlSecurityFailureType;
 import de.cuioss.http.security.exceptions.UrlSecurityException;
 import de.cuioss.http.security.monitoring.SecurityEventCounter;
 import de.cuioss.http.security.pipeline.PipelineFactory;
@@ -228,6 +229,9 @@ public final class ThoroughChecksStage {
      * would decode it a second time and refuse an ordinary path that holds a space, a percent sign or
      * a non-ASCII letter.
      * <p>
+     * <strong>The path that is forwarded is judged as well.</strong> See
+     * {@link #requireForwardedPathUnchanged}.
+     * <p>
      * Header VALUES go through the same three-way header-NAME dispatch the pre-route floor uses, so
      * the {@code Authorization} and {@code Cookie} / {@code Set-Cookie} carve-outs are not undone
      * here. See the class Javadoc for the {@code max}-bounded cap and the by-header / by-validator
@@ -237,6 +241,7 @@ public final class ThoroughChecksStage {
         RoutePipelines pipelines = pipelinesFor(routeConfig);
         try {
             pipelines.pathPipeline().validateWirePath(request.requestPath());
+            requireForwardedPathUnchanged(pipelines.pathPipeline(), request);
             for (Map.Entry<String, List<String>> header : request.headers().entrySet()) {
                 String name = header.getKey();
                 pipelines.pipelines().headerNamePipeline().validate(name);
@@ -247,6 +252,25 @@ public final class ThoroughChecksStage {
             }
         } catch (UrlSecurityException violation) {
             throw rejected(violation);
+        }
+    }
+
+    /**
+     * Refuses a request whose forwarded path the route's own policy would change. Whether a path is
+     * brought to its Unicode compatibility form is decided before route selection, by the gateway's
+     * profile. A {@code strict} route on a {@code lenient} gateway would otherwise approve the folded form
+     * of the raw path while the unfolded one is sent upstream. The wire form resolved by stage 1 is
+     * compared, not the raw path, which a {@code strict} gateway has already folded for a {@code lenient}
+     * route.
+     */
+    private void requireForwardedPathUnchanged(URLPathValidationPipeline pathPipeline, PipelineRequest request) {
+        boolean unchanged = pathPipeline.validateWirePath(request.wirePath())
+                .filter(judged -> judged.decoded().equals(request.canonicalPath()))
+                .isPresent();
+        if (!unchanged) {
+            eventCounter.increment(UrlSecurityFailureType.UNICODE_NORMALIZATION_CHANGED);
+            throw new GatewayException(EventType.SECURITY_FILTER_VIOLATION,
+                    "The route's filter would change the path that is forwarded");
         }
     }
 

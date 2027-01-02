@@ -872,8 +872,9 @@ front of the gateway by naming it. A request header sent on several lines is for
 line, joined with a comma, so a list-valued field is not cut short. Two kinds of header are
 excepted, each forwarded as the one value the gateway judged: `Authorization`, `Sec-Fetch-Site`,
 `Sec-Fetch-Mode`, `Sec-Fetch-Dest` and every header a `match.headers` entry of any route names cross as
-their first line alone, the line the gateway read, and another spelling of such a name (`_` for `-`) does not cross
-(`JudgedHeaders`, `GatewayEdgeMatchedHeaderTest`); `Cookie` is rebuilt
+their first line alone, the line the gateway read, and another spelling of such a name (`_` for `-`) does not cross; two
+`match.headers` names that differ only in that are refused at boot (`RouteMatchingRules`,
+`JudgedHeaders`, `GatewayEdgeMatchedHeaderTest`); `Cookie` is rebuilt
 from the pairs the route's `cookies` block admits. A client header that is another spelling of a
 `set_headers` name is removed as well, so an upstream that folds `_` to `-` reads the operator's value
 alone (`ForwardPolicyClientHeaderIntegrityTest`).
@@ -1647,8 +1648,8 @@ retired longest ago are reset. `EgressClientsTest` (`callsCancelledInSequenceLea
 
 Two residuals remain. The bounds are fixed values: an upstream that ends a connection at fewer than
 100 resets in 30 s still ends the calls in flight on it. And the streams still open on a retired
-connection may be reset as well, at most 99 of them, so a connection carries up to 199 resets in
-all. The gateway does not limit how many calls one client cancels; it spreads their resets.
+connection may be reset as well, at most 99 of them, so a connection carries up to 199 resets within one
+30 s window. Over its lifetime it can carry more, since resets older than the window no longer count. The gateway does not limit how many calls one client cancels; it spreads their resets.
 The `Sec-WebSocket-Protocol` offer of the client reaches the upstream whatever the route's forward
 policy says of that header.
 

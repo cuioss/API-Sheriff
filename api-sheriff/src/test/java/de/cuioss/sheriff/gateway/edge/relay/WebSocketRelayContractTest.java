@@ -707,7 +707,7 @@ class WebSocketRelayContractTest {
                 .build();
         WebSocketRelayStage stage = new WebSocketRelayStage(dialer,
                 new UpstreamFailureMapper(new GatewayEventCounter()), new GatewayEventCounter(), RelayObserver.NO_OP,
-                JudgedHeaders.of(List.of()), handshakeTimeoutMillis);
+                JudgedHeaders.of(List.of(route)), handshakeTimeoutMillis);
         Router router = Router.router(vertx);
         router.route().handler(ctx -> {
             ctx.request().pause();
