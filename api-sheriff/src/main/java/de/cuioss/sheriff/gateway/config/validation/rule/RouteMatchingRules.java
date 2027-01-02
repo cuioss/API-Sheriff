@@ -303,8 +303,8 @@ public class RouteMatchingRules {
 
     /**
      * Rule: a {@code match.headers} name must not differ only in {@code -} and {@code _} from the name of another
-     * matcher, of the same route or another, nor from a header the gateway reads itself
-     * ({@link ConnectionHeaders#GATEWAY_READ}). The gateway reads {@code X-Variant} and {@code X_Variant} as two
+     * matcher, of the same route or another, nor from a header the gateway knows itself
+     * ({@link ConnectionHeaders#SINGLE_SPELLING}). The gateway reads {@code X-Variant} and {@code X_Variant} as two
      * headers, and an upstream that folds the two characters reads them as one. Both would cross to it, so the
      * client could set the value the upstream reads under the name the selected route did not look at.
      * <p>
@@ -317,13 +317,13 @@ public class RouteMatchingRules {
      */
     public static void validateHeaderNameSpelling(List<EndpointConfig> endpoints, List<ConfigError> errors) {
         Map<String, String> firstSpellings = new HashMap<>();
-        ConnectionHeaders.GATEWAY_READ.forEach(name -> firstSpellings.put(HeaderNameFold.fold(name), name));
+        ConnectionHeaders.SINGLE_SPELLING.forEach(name -> firstSpellings.put(HeaderNameFold.fold(name), name));
         for (RouteWithOwner owned : flattenRoutes(endpoints)) {
             for (HeaderMatcher header : owned.route().match().headers()) {
                 String first = firstSpellings.computeIfAbsent(HeaderNameFold.fold(header.name()), _ -> header.name());
                 if (!first.toLowerCase(Locale.ROOT).equals(runtimeHeaderName(header))) {
                     errors.add(new ConfigError(endpointFile(owned.endpoint()), ENDPOINT_ROUTES_POINTER,
-                            ("route '%s' matches on header '%s', and the gateway or another matcher reads '%s'; the "
+                            ("route '%s' matches on header '%s', and the gateway or another matcher knows '%s'; the "
                                     + "names differ only in '-' and '_', which an upstream may read as one header — "
                                     + "use one spelling").formatted(renderForMessage(owned.route().id()),
                                     renderForMessage(header.name()), renderForMessage(first))));

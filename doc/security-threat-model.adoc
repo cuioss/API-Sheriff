@@ -874,7 +874,7 @@ excepted, each forwarded as the one value the gateway judged: `Authorization`, `
 `Sec-Fetch-Mode`, `Sec-Fetch-Dest` and every header a `match.headers` entry of any route names cross as
 their first line alone, the line the gateway read, and another spelling of such a name (`_` for `-`) does not cross; two
 `match.headers` names that differ only in that are refused at boot, as is one that differs so from a
-header the gateway reads itself, `Sec-WebSocket-Protocol` included (`RouteMatchingRules`,
+header the gateway knows itself, `Sec-WebSocket-Protocol` included (`RouteMatchingRules`,
 `JudgedHeaders`, `GatewayEdgeMatchedHeaderTest`); `Cookie` is rebuilt
 from the pairs the route's `cookies` block admits. A client header that is another spelling of a
 `set_headers` name is removed as well, so an upstream that folds `_` to `-` reads the operator's value

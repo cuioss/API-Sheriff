@@ -302,13 +302,17 @@ public class ConnectionHeaders {
             "sec-fetch-dest");
 
     /**
-     * Every request header the gateway reads by its exact name and acts on beside route selection, all lower
-     * case: {@link #GATEWAY_JUDGED} and the WebSocket subprotocol offer, which the relay passes on from the
-     * request itself. A route must not match on another {@code -}/{@code _} spelling of one of them: an upstream
-     * that folds the two characters would read the value the route did not look at.
+     * The request headers a route must not match on under another {@code -}/{@code _} spelling, all lower case:
+     * {@link #GATEWAY_JUDGED}; the WebSocket subprotocol offer, which the relay passes on from the request
+     * itself; and the protocol headers every route forwards ({@code forward.ForwardPolicyStage}). Of two
+     * spellings the forward policy lets only the matched one cross, so a route that matches on
+     * {@code Content_Type} would take the {@code Content-Type} from every request of the gateway; and an upstream
+     * that folds the two characters would read a subprotocol offer the route did not look at.
      */
     @SuppressWarnings("java:S2386") // false positive: union(...) returns Set.copyOf(...), which is unmodifiable
-    public static final Set<String> GATEWAY_READ = union(GATEWAY_JUDGED, Set.of("sec-websocket-protocol"));
+    public static final Set<String> SINGLE_SPELLING = union(GATEWAY_JUDGED, Set.of("sec-websocket-protocol",
+            "accept", "accept-encoding", "accept-language", "content-type", "range", "if-range", "if-match",
+            "if-unmodified-since", "if-none-match", "if-modified-since"));
 
     /**
      * Canonicalizes a client-sent header name to the spelling the gateway-owned sets are written

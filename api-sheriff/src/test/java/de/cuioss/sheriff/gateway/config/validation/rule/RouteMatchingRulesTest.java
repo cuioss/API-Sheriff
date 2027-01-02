@@ -873,9 +873,9 @@ class RouteMatchingRulesTest {
 
         @ParameterizedTest(name = "{0}")
         @ValueSource(strings = {"Sec_WebSocket_Protocol", "sec-websocket_protocol", "Sec_Fetch_Site", "Sec-Fetch_Mode",
-                "sec_fetch_dest"})
-        @DisplayName("refuses another spelling of a header the gateway reads itself")
-        void refusesSpellingOfAHeaderTheGatewayReads(String name) {
+                "sec_fetch_dest", "Content_Type", "If_None_Match"})
+        @DisplayName("refuses another spelling of a header the gateway knows itself")
+        void refusesSpellingOfAHeaderTheGatewayKnows(String name) {
             List<ConfigError> errors = validateEndpoint(route("only", MatchConfig.builder().pathPrefix("/a")
                     .headers(List.of(headerWithPresence(name, true))).build()));
 
