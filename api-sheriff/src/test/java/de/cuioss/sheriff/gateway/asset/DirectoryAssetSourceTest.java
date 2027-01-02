@@ -27,10 +27,10 @@ import java.nio.file.SecureDirectoryStream;
 import java.util.Map;
 import java.util.stream.Stream;
 
-import de.cuioss.http.security.config.SecurityConfiguration;
 import de.cuioss.http.security.monitoring.SecurityEventCounter;
 import de.cuioss.sheriff.gateway.config.model.AccessLevel;
 import de.cuioss.sheriff.gateway.config.model.HttpMethod;
+import de.cuioss.sheriff.gateway.http.PathParameterPolicy;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -145,7 +145,7 @@ class DirectoryAssetSourceTest {
     void shouldCountARejectionOnTheSharedCounter() {
         SecurityEventCounter shared = new SecurityEventCounter();
         DirectoryAssetSource source = new DirectoryAssetSource(root, AccessLevel.PUBLIC, null, null,
-                new PathConfinement(SecurityConfiguration.strict(), shared), Map.of());
+                new PathConfinement(PathParameterPolicy.REFUSE, shared), Map.of());
 
         AssetSource.Served refused = source.serve(HttpMethod.GET, "assets/..%2f..%2fsecret.txt");
         long afterRefusal = shared.getTotalCount();

@@ -37,6 +37,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import de.cuioss.http.forwarded.ForwardedHeaderResolver;
 import de.cuioss.http.forwarded.ForwardedResolverConfig;
 import de.cuioss.http.security.config.SecurityConfiguration;
+import de.cuioss.http.security.data.CanonicalPath;
 import de.cuioss.http.security.monitoring.SecurityEventCounter;
 import de.cuioss.sheriff.gateway.bff.pending.PendingAuthorizationStore;
 import de.cuioss.sheriff.gateway.bff.runtime.GatewayJson;
@@ -967,7 +968,7 @@ class ErrorResponseWriterTest {
                     .queryParameters(List.of())
                     .headers(accept.isEmpty() ? Map.of() : Map.of("accept", accept))
                     .build();
-            request.canonicalPath("/" + routeId + "/call");
+            request.canonicalPath(new CanonicalPath("/" + routeId + "/call", "/" + routeId + "/call"));
             request.responseHeaders().put(HSTS, GLOBAL_HSTS);
             request.selectedRoute(Route.builder()
                     .id(routeId)

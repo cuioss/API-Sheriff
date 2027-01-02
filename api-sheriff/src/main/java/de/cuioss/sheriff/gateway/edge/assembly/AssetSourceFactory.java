@@ -17,6 +17,7 @@ package de.cuioss.sheriff.gateway.edge.assembly;
 
 import de.cuioss.sheriff.gateway.asset.AssetSource;
 import de.cuioss.sheriff.gateway.config.model.ResolvedAsset;
+import de.cuioss.sheriff.gateway.http.PathParameterPolicy;
 
 /**
  * Factory building the live {@link AssetSource} for an asset route's resolved terminal
@@ -33,7 +34,9 @@ public interface AssetSourceFactory {
      * @param asset               the resolved asset terminal action
      * @param keepIdentityHeaders the serving route's {@code keep_identity_headers} opt-out, which an
      *                            {@code upstream} source honours when it governs the origin's headers
+     * @param pathParameters      whether the serving route admits a path parameter ({@code ;}) in an
+     *                            asset path
      * @return the built asset source
      */
-    AssetSource create(ResolvedAsset asset, boolean keepIdentityHeaders);
+    AssetSource create(ResolvedAsset asset, boolean keepIdentityHeaders, PathParameterPolicy pathParameters);
 }

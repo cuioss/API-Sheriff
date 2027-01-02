@@ -31,6 +31,7 @@ import java.util.stream.Stream;
 import de.cuioss.http.forwarded.ForwardedHeaderResolver;
 import de.cuioss.http.forwarded.ForwardedResolverConfig;
 import de.cuioss.http.security.config.SecurityConfiguration;
+import de.cuioss.http.security.data.CanonicalPath;
 import de.cuioss.http.security.monitoring.SecurityEventCounter;
 import de.cuioss.sheriff.gateway.bff.runtime.PendingQuotaKeys;
 import de.cuioss.sheriff.gateway.bff.runtime.SessionAuthenticationStage;
@@ -723,7 +724,7 @@ class AuthenticationStageTest {
                 .headers(Map.of("cookie", List.of(SessionCookieCodec.DEFAULT_COOKIE_NAME + "=" + COOKIE_HANDLE),
                         "accept", List.of("application/json")))
                 .build();
-        request.canonicalPath("/app/orders");
+        request.canonicalPath(new CanonicalPath("/app/orders", "/app/orders"));
         request.selectedRoute(route(Require.SESSION, neededScopes));
         return request;
     }
@@ -758,7 +759,7 @@ class AuthenticationStageTest {
                 .queryParameters(List.of())
                 .headers(headers)
                 .build();
-        request.canonicalPath("/api/orders");
+        request.canonicalPath(new CanonicalPath("/api/orders", "/api/orders"));
         request.selectedRoute(route(auth, neededScopes));
         return request;
     }

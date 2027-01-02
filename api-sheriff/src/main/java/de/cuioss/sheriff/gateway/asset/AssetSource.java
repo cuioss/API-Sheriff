@@ -85,7 +85,8 @@ public sealed interface AssetSource permits DirectoryAssetSource, UpstreamAssetS
      * Serves the confined asset addressed by {@code subPath}.
      *
      * @param method  the request verb; only {@code GET} and {@code HEAD} are served
-     * @param subPath the untrusted request sub-path relative to the source's root
+     * @param subPath the untrusted, already percent-decoded request sub-path relative to the source's
+     *                root
      * @return the governed {@link Served} response
      */
     Served serve(HttpMethod method, String subPath);

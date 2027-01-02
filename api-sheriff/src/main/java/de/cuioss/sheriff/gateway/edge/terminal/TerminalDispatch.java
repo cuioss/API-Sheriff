@@ -302,12 +302,11 @@ public final class TerminalDispatch {
      */
     public void dispatchAndRelay(RoutingContext ctx, PipelineRequest request, Route route,
             ForwardPolicyStage.Result forward) {
-        String remainder = EdgeRequests.remainderAfterMatchKey(route, EdgeRequests.requireCanonicalPath(request));
         // An asset route serves its terminal action directly — the buffered, gateway-governed
         // asset response — instead of streaming to an upstream. Auth (stage 4) has already run,
         // so an unauthorized request never reaches the source (auth-before-source, ADR-0014).
         if (route.assetSource() != null) {
-            serveAsset(ctx, request, route, remainder);
+            serveAsset(ctx, request, route, EdgeRequests.remainderAfterMatchKey(route, request));
             return;
         }
         String query = EdgeRequests.renderQuery(forward.query());
@@ -315,7 +314,8 @@ public final class TerminalDispatch {
         if (upstreamTarget == null) {
             throw new IllegalStateException("proxy dispatch requires a resolved upstream");
         }
-        String uri = DispatchStage.upstreamRequestUri(upstreamTarget, remainder, query);
+        String uri = DispatchStage.upstreamRequestUri(upstreamTarget,
+                EdgeRequests.wireRemainderAfterMatchKey(route, request), query);
         SecurityConfiguration routeSecurity = route.securityConfiguration();
         long cap = routeSecurity == null ? defaultMaxBodySize : routeSecurity.maxBodySize();
 
@@ -541,13 +541,13 @@ public final class TerminalDispatch {
                     refusalSetCookies, status, retiresConnection));
             return;
         }
-        String remainder = EdgeRequests.remainderAfterMatchKey(route, EdgeRequests.requireCanonicalPath(request));
         String query = EdgeRequests.renderQuery(forward.query());
         ResolvedUpstream upstreamTarget = route.upstream();
         if (upstreamTarget == null) {
             throw new IllegalStateException("WebSocket dispatch requires a resolved upstream");
         }
-        String uri = DispatchStage.upstreamRequestUri(upstreamTarget, remainder, query);
+        String uri = DispatchStage.upstreamRequestUri(upstreamTarget,
+                EdgeRequests.wireRemainderAfterMatchKey(route, request), query);
         Context clientContext = Objects.requireNonNull(ctx.get(CLIENT_CONTEXT_KEY),
                 "client connection context missing — handle() must capture it before dispatch");
         // A relay opened for a request a session was let through with is tracked under that session, so
@@ -679,13 +679,13 @@ public final class TerminalDispatch {
      */
     void dispatchGrpc(RoutingContext ctx, PipelineRequest request, Route route,
             ForwardPolicyStage.Result forward, ResponseStage.GrpcStreamIdleBound idleBound) {
-        String remainder = EdgeRequests.remainderAfterMatchKey(route, EdgeRequests.requireCanonicalPath(request));
         String query = EdgeRequests.renderQuery(forward.query());
         ResolvedUpstream upstreamTarget = route.upstream();
         if (upstreamTarget == null) {
             throw new IllegalStateException("gRPC dispatch requires a resolved upstream");
         }
-        String uri = DispatchStage.upstreamRequestUri(upstreamTarget, remainder, query);
+        String uri = DispatchStage.upstreamRequestUri(upstreamTarget,
+                EdgeRequests.wireRemainderAfterMatchKey(route, request), query);
         SecurityConfiguration routeSecurity = route.securityConfiguration();
         long cap = routeSecurity == null ? defaultMaxBodySize : routeSecurity.maxBodySize();
 

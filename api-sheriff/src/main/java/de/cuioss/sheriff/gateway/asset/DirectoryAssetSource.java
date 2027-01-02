@@ -147,8 +147,9 @@ public final class DirectoryAssetSource implements AssetSource {
      * @param access               the serving route's effective access level (mandatory)
      * @param index                the directory index file name, or {@code null} when unconfigured
      * @param fallback             the root-level fallback file name, or {@code null} when unconfigured
-     * @param confinement          the path confinement (mandatory); the gateway hands every source
-     *                             the one instance that counts on its shared security event counter
+     * @param confinement          the path confinement (mandatory); the gateway hands a source the
+     *                             one of its route's path-parameter policy, which counts on its shared
+     *                             security event counter
      * @param operatorContentTypes the boot-resolved add-only content-type additions
      *                             (mandatory; empty when unconfigured)
      * @throws IllegalArgumentException when {@code index} or {@code fallback} is not a single
@@ -250,7 +251,7 @@ public final class DirectoryAssetSource implements AssetSource {
      * {@code index} and {@code fallback} names are the operator's and are not held to that rule.
      *
      * @param method  the request verb; only {@code GET} and {@code HEAD} are served
-     * @param subPath the untrusted request sub-path relative to the root
+     * @param subPath the untrusted, already percent-decoded request sub-path relative to the root
      * @return the governed {@link Served} response — {@code 405} for a non-read verb,
      *         {@code 404} for a confinement rejection, a symlink escape, or a missing
      *         file, {@code 413} for an oversized file, {@code 500} on a read error,

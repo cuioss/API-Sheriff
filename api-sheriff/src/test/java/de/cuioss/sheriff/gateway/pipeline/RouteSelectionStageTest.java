@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Map;
 
 
+import de.cuioss.http.security.data.CanonicalPath;
 import de.cuioss.sheriff.gateway.config.model.AuthConfig;
 import de.cuioss.sheriff.gateway.config.model.HttpMethod;
 import de.cuioss.sheriff.gateway.config.model.MatchConfig;
@@ -208,7 +209,7 @@ class RouteSelectionStageTest {
                 .queryParameters(List.of())
                 .headers(headers)
                 .build();
-        request.canonicalPath(canonicalPath);
+        request.canonicalPath(new CanonicalPath(canonicalPath, canonicalPath));
         return request;
     }
 
@@ -237,7 +238,7 @@ class RouteSelectionStageTest {
                 .queryParameters(List.of())
                 .headers(Map.of())
                 .build();
-        request.canonicalPath(canonicalPath);
+        request.canonicalPath(new CanonicalPath(canonicalPath, canonicalPath));
         return request;
     }
 }

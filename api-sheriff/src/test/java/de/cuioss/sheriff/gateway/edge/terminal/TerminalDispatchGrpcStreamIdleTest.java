@@ -28,6 +28,7 @@ import java.util.concurrent.TimeUnit;
 
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import de.cuioss.http.security.data.CanonicalPath;
 import de.cuioss.sheriff.gateway.bff.runtime.BffRuntime;
 import de.cuioss.sheriff.gateway.bff.runtime.GatewayJson;
 import de.cuioss.sheriff.gateway.config.model.HttpMethod;
@@ -50,6 +51,7 @@ import de.cuioss.sheriff.gateway.edge.upstream.DispatchStage;
 import de.cuioss.sheriff.gateway.edge.upstream.UpstreamFailureMapper;
 import de.cuioss.sheriff.gateway.events.GatewayEventCounter;
 import de.cuioss.sheriff.gateway.forward.ForwardPolicyStage;
+import de.cuioss.sheriff.gateway.forward.JudgedHeaders;
 import de.cuioss.sheriff.gateway.http.GatewayCookies;
 import de.cuioss.sheriff.gateway.pipeline.FramingGate;
 import de.cuioss.sheriff.gateway.pipeline.OriginValidationStage;
@@ -295,7 +297,7 @@ class TerminalDispatchGrpcStreamIdleTest {
         Route selected = path.startsWith(OTHER_CALL_PATH) ? otherRoute : route;
         PipelineRequest request = PipelineRequest.builder().method(HttpMethod.POST).requestPath(path)
                 .declaredContentLength(-1L).build();
-        request.canonicalPath(path);
+        request.canonicalPath(new CanonicalPath(path, path));
         ForwardPolicyStage.Result forward = new ForwardPolicyStage.Result(Map.of(), List.of());
         Thread.ofVirtual().start(() -> terminalDispatch.dispatchGrpc(ctx, request, selected, forward, idleBound));
     }
@@ -332,7 +334,7 @@ class TerminalDispatchGrpcStreamIdleTest {
                 new ResponseStage(GatewayCookies.of(ConfigFixtures.gateway().build())),
                 new OriginValidationStage(),
                 new WebSocketRelayStage(vertx.createWebSocketClient(), failureMapper, eventCounter,
-                        WebSocketRelayStage.RelayObserver.NO_OP));
+                        WebSocketRelayStage.RelayObserver.NO_OP, JudgedHeaders.of(List.of())));
     }
 
     /**

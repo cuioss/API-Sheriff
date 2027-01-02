@@ -25,6 +25,7 @@ import java.util.Objects;
 import java.util.Optional;
 
 
+import de.cuioss.http.security.data.CanonicalPath;
 import de.cuioss.sheriff.gateway.config.model.HttpMethod;
 import de.cuioss.sheriff.gateway.routing.Route;
 import org.jspecify.annotations.Nullable;
@@ -78,7 +79,7 @@ public final class PipelineRequest {
     private final Map<String, String> responseHeaders = new LinkedHashMap<>();
     private final Map<String, String> responseDefaultHeaders = new LinkedHashMap<>();
     private final List<String> responseSetCookies = new ArrayList<>();
-    private @Nullable String canonicalPath;
+    private @Nullable CanonicalPath canonicalPath;
     private @Nullable Route selectedRoute;
     private @Nullable Integer shortCircuitStatus;
     private @Nullable String mediatedBearer;
@@ -288,18 +289,33 @@ public final class PipelineRequest {
     }
 
     /**
-     * @return the single canonical path resolved by stage 1, or {@code null} before stage 1 runs
+     * The decoded form of the single canonical path: the one every stage routes, authorizes and
+     * confines on. It is never put on an upstream request line; {@link #wirePath()} is.
+     *
+     * @return the decoded canonical path resolved by stage 1, or {@code null} before stage 1 runs
      */
     public @Nullable String canonicalPath() {
-        return canonicalPath;
+        return canonicalPath == null ? null : canonicalPath.decoded();
     }
 
     /**
-     * Records the single canonical path every later stage consumes (GW-01 single-path invariant).
+     * The wire form of the single canonical path: the percent-encoded spelling of
+     * {@link #canonicalPath()} the dispatch paths forward. The security filter rebuilt it from the
+     * decoded form and validated it, so it names exactly the path the gateway routed on.
      *
-     * @param canonicalPath the validated, normalized path
+     * @return the wire form resolved by stage 1, or {@code null} before stage 1 runs
      */
-    public void canonicalPath(String canonicalPath) {
+    public @Nullable String wirePath() {
+        return canonicalPath == null ? null : canonicalPath.wire();
+    }
+
+    /**
+     * Records the single canonical path every later stage consumes (GW-01 single-path invariant), in
+     * both of its forms.
+     *
+     * @param canonicalPath the validated, normalized path: its decoded form and its wire form
+     */
+    public void canonicalPath(CanonicalPath canonicalPath) {
         this.canonicalPath = Objects.requireNonNull(canonicalPath, "canonicalPath");
     }
 
@@ -445,7 +461,9 @@ public final class PipelineRequest {
      * puts {@code Cache-Control: no-store} into the {@linkplain #responseHeaders() set-header map}, so
      * every writer that applies that map marks the response uncacheable — and on a proxied response the
      * set-mode entry replaces whatever {@code Cache-Control} the upstream sent. A cookie the gateway
-     * sets belongs to one browser; a cache that stored the response would hand it to another.
+     * sets belongs to one browser; a cache that stored the response would hand it to another. The relay
+     * also drops every field a cache may follow in place of {@code Cache-Control}
+     * ({@link de.cuioss.sheriff.gateway.http.StorageDirectiveHeaders}) from the upstream's answer.
      *
      * @param setCookieHeader the fully-rendered {@code Set-Cookie} header value
      */

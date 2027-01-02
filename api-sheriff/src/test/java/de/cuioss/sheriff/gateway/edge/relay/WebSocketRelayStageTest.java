@@ -39,6 +39,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -77,6 +78,7 @@ import de.cuioss.sheriff.gateway.edge.relay.WebSocketRelayStage.RelayObserver;
 import de.cuioss.sheriff.gateway.edge.relay.WebSocketRelayStage.RelayObserver.Direction;
 import de.cuioss.sheriff.gateway.edge.upstream.UpstreamFailureMapper;
 import de.cuioss.sheriff.gateway.events.GatewayEventCounter;
+import de.cuioss.sheriff.gateway.forward.JudgedHeaders;
 import de.cuioss.sheriff.gateway.portal.PortalEndpoint;
 import de.cuioss.sheriff.gateway.quarkus.SheriffMetrics;
 import de.cuioss.sheriff.gateway.routing.Route;
@@ -1660,7 +1662,7 @@ class WebSocketRelayStageTest {
                     .effectiveCookies(new CookiesConfig(CookieAllow.ALL, null, null)).build();
             WebSocketRelayStage stage = new WebSocketRelayStage(relayUpstreamClient,
                     new UpstreamFailureMapper(new GatewayEventCounter()), new GatewayEventCounter(),
-                    relayTimeline.observer(RelayObserver.NO_OP));
+                    relayTimeline.observer(RelayObserver.NO_OP), JudgedHeaders.of(List.of()));
             Router router = Router.router(vertx);
             router.route().handler(ctx -> {
                 ctx.request().pause();
@@ -1694,6 +1696,35 @@ class WebSocketRelayStageTest {
         }
     }
 
+    @Test
+    @DisplayName("an upstream URI that cannot be parsed ends the upgrade at once and returns the permit")
+    void unparsableUpstreamUriEndsTheUpgrade() throws Exception {
+        CountDownLatch released = new CountDownLatch(1);
+        WebSocketRelayStage stage = new WebSocketRelayStage(relayUpstreamClient,
+                new UpstreamFailureMapper(new GatewayEventCounter()), new GatewayEventCounter(),
+                relayTimeline.observer(RelayObserver.NO_OP), JudgedHeaders.of(List.of()));
+        Route route = relayOnlyRoute("unparsable", upstreamServer.actualPort());
+        Router router = Router.router(vertx);
+        router.route().handler(ctx -> {
+            ctx.request().pause();
+            stage.relay(ctx, Vertx.currentContext(), route, Map.of(), Map.of(), "/a b", released::countDown,
+                    SessionRelayRegistry.untracked());
+        });
+        HttpServer relayServer = Awaits.connect(
+                vertx.createHttpServer().requestHandler(router).listen(0, LoopbackHost.ADDRESS),
+                "the relay server to start listening");
+        try {
+            ExecutionException failure = assertThrows(ExecutionException.class,
+                    () -> Awaits.connect(wsClient.connect(relayOnlyOptions(relayServer.actualPort())),
+                            "the answer to an upgrade whose upstream URI does not parse"));
+
+            assertEquals(502, assertInstanceOf(UpgradeRejectedException.class, failure.getCause()).getStatus());
+            Awaits.connect(released, "the admission permit to return");
+        } finally {
+            Awaits.teardown(relayServer.close(), "the relay server to close");
+        }
+    }
+
     /**
      * Stands up a front server whose single route hands the request straight to a fresh
      * {@link WebSocketRelayStage} — no edge, no pipeline — so {@code releaseAdmission} is observable as
@@ -1724,7 +1755,7 @@ class WebSocketRelayStageTest {
         Route route = relayOnlyRoute("relay-only", upstreamTargetPort);
         WebSocketRelayStage stage = new WebSocketRelayStage(relayUpstreamClient,
                 new UpstreamFailureMapper(new GatewayEventCounter()), new GatewayEventCounter(),
-                relayTimeline.observer(wiringDelegate));
+                relayTimeline.observer(wiringDelegate), JudgedHeaders.of(List.of()));
         Router router = Router.router(vertx);
         router.route().handler(ctx -> {
             // Mirror GatewayEdgeRoute.handle(): the request stream is paused before the dispatch, so the
@@ -1752,7 +1783,7 @@ class WebSocketRelayStageTest {
         Route route = relayOnlyRoute("hopping-relay", upstreamTargetPort);
         WebSocketRelayStage stage = new WebSocketRelayStage(dialer,
                 new UpstreamFailureMapper(new GatewayEventCounter()), new GatewayEventCounter(),
-                relayTimeline.observer(wiringDelegate));
+                relayTimeline.observer(wiringDelegate), JudgedHeaders.of(List.of()));
         Router router = Router.router(vertx);
         router.route().handler(ctx -> {
             ctx.request().pause();

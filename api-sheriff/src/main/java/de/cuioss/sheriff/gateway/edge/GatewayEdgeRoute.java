@@ -16,6 +16,7 @@
 package de.cuioss.sheriff.gateway.edge;
 
 import java.time.Clock;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -86,8 +87,10 @@ import de.cuioss.sheriff.gateway.events.EventType;
 import de.cuioss.sheriff.gateway.events.GatewayEventCounter;
 import de.cuioss.sheriff.gateway.events.GatewayException;
 import de.cuioss.sheriff.gateway.forward.ForwardPolicyStage;
+import de.cuioss.sheriff.gateway.forward.JudgedHeaders;
 import de.cuioss.sheriff.gateway.forward.TcpPeerGate;
 import de.cuioss.sheriff.gateway.http.GatewayCookies;
+import de.cuioss.sheriff.gateway.http.PathParameterPolicy;
 import de.cuioss.sheriff.gateway.pipeline.BasicChecksStage;
 import de.cuioss.sheriff.gateway.pipeline.CanonicalPathGuard;
 import de.cuioss.sheriff.gateway.pipeline.FramingGate;
@@ -469,9 +472,13 @@ public class GatewayEdgeRoute {
         // every asset source the assembler builds — so the request path performs no config lookup
         // and the sources hold an immutable map rather than a live view of configuration.
         Map<String, String> assetContentTypes = AssetSources.assetContentTypesOf(gatewayConfig);
-        // One confinement for every asset route, on the counter bound to the metrics registry below:
-        // a rejected asset path is counted where every other rejected path is.
-        PathConfinement assetConfinement = new PathConfinement(SecurityConfiguration.strict(), securityEventCounter);
+        // One confinement per path-parameter policy, shared by the asset routes of that policy and all on
+        // the counter bound to the metrics registry below: a rejected asset path is counted where every
+        // other rejected path is.
+        Map<PathParameterPolicy, PathConfinement> assetConfinements = new EnumMap<>(PathParameterPolicy.class);
+        for (PathParameterPolicy policy : PathParameterPolicy.values()) {
+            assetConfinements.put(policy, new PathConfinement(policy, securityEventCounter));
+        }
 
         // The gateway-global egress-TLS settings (ADR-0040) are resolved ONCE here, with their WARNs,
         // and bound to every governed egress client: the per-tuple clients the assembler builds below
@@ -485,8 +492,9 @@ public class GatewayEdgeRoute {
                 filter -> SecurityPostures.securityPostureFor(filter, globalProfile, allowExtendedAscii),
                 egressClients::clientFor,
                 upstreamGuards::guardFor,
-                (asset, keepIdentityHeaders) -> AssetSources.assetSourceFor(asset, assetConfinement,
-                        assetContentTypes, keepIdentityHeaders));
+                (asset, keepIdentityHeaders, pathParameters) -> AssetSources.assetSourceFor(asset,
+                        assetConfinements.get(pathParameters), assetContentTypes, keepIdentityHeaders),
+                PathParameterPolicy.of(defaultConfiguration));
         this.routes = assembled.routes();
         LOGGER.info(ApiSheriffLogMessages.INFO.ROUTE_TABLE_COMPILED, routes.size());
 
@@ -533,14 +541,17 @@ public class GatewayEdgeRoute {
         // serves both directions: stage 5 withholds them from every upstream request's Cookie header,
         // and an upstream Set-Cookie line naming one of them is not relayed.
         GatewayCookies gatewayCookies = GatewayCookies.of(gatewayConfig);
-        this.forwardPolicyStage = new ForwardPolicyStage(resolver, peerGate, emitMode, gatewayCookies);
+        // The header names some route of the table matches on. Route selection judged one line of each, so
+        // one line of each crosses, on whichever route the request was selected for.
+        JudgedHeaders judgedHeaders = JudgedHeaders.of(routes);
+        this.forwardPolicyStage = new ForwardPolicyStage(resolver, peerGate, emitMode, gatewayCookies, judgedHeaders);
         ResponseStage responseStage = new ResponseStage(gatewayCookies);
         this.redirectStage = new RedirectStage();
         OriginValidationStage originValidationStage = new OriginValidationStage();
         // One WebSocketClient for the whole edge, carrying the gateway-global egress-TLS values (see
         // EgressClients#webSocketClient).
         WebSocketRelayStage webSocketRelayStage = new WebSocketRelayStage(egressClients.webSocketClient(),
-                upstreamFailureMapper, gatewayEventCounter, relayObserver);
+                upstreamFailureMapper, gatewayEventCounter, relayObserver, judgedHeaders);
         GrpcStatusMapper grpcStatusMapper = new GrpcStatusMapper();
 
         // The collaborators the per-request flow hands its jobs to, each owning the state of its job.

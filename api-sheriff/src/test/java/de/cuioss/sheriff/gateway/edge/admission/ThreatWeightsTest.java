@@ -22,6 +22,7 @@ import java.util.EnumSet;
 import java.util.Set;
 
 
+import de.cuioss.http.security.data.CanonicalPath;
 import de.cuioss.sheriff.gateway.config.model.HttpMethod;
 import de.cuioss.sheriff.gateway.config.model.ThreatClassificationConfig;
 import de.cuioss.sheriff.gateway.events.EventCategory;
@@ -178,7 +179,7 @@ class ThreatWeightsTest {
 
     private static PipelineRequest request(String path) {
         PipelineRequest request = PipelineRequest.builder().method(HttpMethod.GET).requestPath(path).build();
-        request.canonicalPath(path);
+        request.canonicalPath(new CanonicalPath(path, path));
         return request;
     }
 }

@@ -15,6 +15,8 @@
  */
 package de.cuioss.sheriff.gateway.config.model;
 
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.Objects;
 
 /**
@@ -24,23 +26,58 @@ import java.util.Objects;
  * Decomposing the configured URL a single time — rather than re-parsing it on every
  * request — is the decompose-on-read contract: the hot path consumes the already
  * split scheme, host, port, and base path.
+ * <p>
+ * The base path is held in its wire form, percent-encoded, because every consumer puts it on a
+ * request line or compares it with the raw path of an upstream {@code Location}. An escape the
+ * operator wrote is kept; a character that cannot stand in a URI path — a space, a non-ASCII
+ * letter, a {@code %} that starts no escape — is percent-encoded here, once, at boot. A request
+ * target built from it is therefore always a valid URI.
  *
  * @param scheme   the URL scheme (e.g. {@code https})
  * @param host     the upstream host
  * @param port     the upstream port; the scheme default when the URL omits it
- * @param basePath the base path prefix, empty when the URL carries none
+ * @param basePath the percent-encoded base path prefix, empty when the URL carries none
  * @author API Sheriff Team
  * @since 1.0
  */
 public record ResolvedUpstream(String scheme, String host, int port, String basePath) {
 
+    private static final String PARSE_SCHEME = "http";
+    private static final String PARSE_HOST = "h";
+    /** A base path is parsed behind a fixed origin, so a leading {@code //} is a path and no authority. */
+    private static final String PARSE_ORIGIN = PARSE_SCHEME + "://" + PARSE_HOST;
+
     /**
      * Canonical constructor requiring {@code scheme} and {@code host} and normalizing
-     * an absent {@code basePath} to the empty string.
+     * an absent {@code basePath} to the empty string and any other to its wire form.
      */
     public ResolvedUpstream {
         Objects.requireNonNull(scheme, "scheme");
         Objects.requireNonNull(host, "host");
-        basePath = basePath == null ? "" : basePath;
+        basePath = basePath == null ? "" : wireForm(basePath);
+    }
+
+    /**
+     * Percent-encodes what cannot stand in a URI path and keeps every escape already there. A value
+     * that is a well-formed path keeps its escapes; one that is not has every {@code %} of it read as
+     * a literal percent sign, since no reading of a malformed escape is the right one.
+     */
+    private static String wireForm(String path) {
+        String origin = PARSE_ORIGIN + (path.startsWith("/") ? "" : "/");
+        String encoded;
+        try {
+            encoded = new URI(origin + path).toASCIIString();
+        } catch (URISyntaxException _) {
+            encoded = quoted(origin.substring(PARSE_ORIGIN.length()) + path);
+        }
+        return encoded.substring(origin.length());
+    }
+
+    private static String quoted(String absolutePath) {
+        try {
+            return new URI(PARSE_SCHEME, PARSE_HOST, absolutePath, null).toASCIIString();
+        } catch (URISyntaxException e) {
+            throw new IllegalArgumentException("The upstream base path cannot be written as a URI path", e);
+        }
     }
 }

@@ -34,6 +34,7 @@ import javax.crypto.spec.SecretKeySpec;
 import de.cuioss.http.forwarded.ForwardedHeaderResolver;
 import de.cuioss.http.forwarded.ForwardedResolverConfig;
 import de.cuioss.http.security.config.SecurityConfiguration;
+import de.cuioss.http.security.data.CanonicalPath;
 import de.cuioss.http.security.monitoring.SecurityEventCounter;
 import de.cuioss.sheriff.gateway.bff.cookie.CookieSessionBinding;
 import de.cuioss.sheriff.gateway.bff.cookie.SealedSessionCookieCodec;
@@ -418,7 +419,7 @@ class SessionAuthenticationStageTest {
                     .headers(navigationHeaders())
                     .peerAddress(PEER_ADDRESS)
                     .build();
-            request.canonicalPath("/app/orders");
+            request.canonicalPath(new CanonicalPath("/app/orders", "/app/orders"));
             request.selectedRoute(sessionRoute(AuthConfig.builder().require(Require.SESSION).build(), Set.of()));
 
             stage.process(request);
@@ -850,7 +851,7 @@ class SessionAuthenticationStageTest {
                     .queryParameters(query)
                     .headers(navigationHeaders())
                     .build();
-            request.canonicalPath(path);
+            request.canonicalPath(new CanonicalPath(path, path));
             request.selectedRoute(sessionRoute(AuthConfig.builder().require(Require.SESSION).build(), Set.of()));
 
             stage.process(request);
@@ -1420,7 +1421,7 @@ class SessionAuthenticationStageTest {
                 .headers(headers)
                 .peerAddress(peerAddress)
                 .build();
-        request.canonicalPath("/app/orders");
+        request.canonicalPath(new CanonicalPath("/app/orders", "/app/orders"));
         request.selectedRoute(sessionRoute(
                 AuthConfig.builder().require(Require.SESSION).tokenRelay(tokenRelay).build(), neededScopes));
         return request;

@@ -15,6 +15,7 @@
  */
 package de.cuioss.sheriff.gateway.edge.request;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -46,6 +47,9 @@ import org.jspecify.annotations.Nullable;
 public final class EdgeRequests {
 
     private static final String CONTENT_LENGTH_HEADER = "Content-Length";
+
+    /** The length of one percent escape, {@code %XX}. */
+    private static final int ESCAPE_LENGTH = 3;
 
     private EdgeRequests() {
         // static helpers only
@@ -212,25 +216,67 @@ public final class EdgeRequests {
     }
 
     /**
-     * The part of the canonical path below the selected route's match key — the remainder every
-     * dispatch path appends to the upstream base path. An exact route matched the whole address, so
-     * its remainder is empty; a prefix route strips its prefix less <em>one</em> trailing slash.
+     * The part of the decoded canonical path below the selected route's match key — what an asset
+     * source resolves. Never a form to forward: {@link #wireRemainderAfterMatchKey} is.
      * <p>
-     * Exactly one, not the whole run: the prefix matcher admits a path at or below a key by appending
-     * one {@code /} to a key that does not already end in one, so that one slash is the segment
-     * boundary, and dropping it leaves a prefix the remainder continues with its own leading
-     * {@code /} (see {@link PathSlashes#stripOneTrailing}).
+     * An exact route matched the whole address, so its remainder is empty; a prefix route strips its
+     * prefix less <em>one</em> trailing slash. Exactly one, not the whole run: the prefix matcher
+     * admits a path at or below a key by appending one {@code /} to a key that does not already end
+     * in one, so that one slash is the segment boundary, and dropping it leaves a prefix the remainder
+     * continues with its own leading {@code /} (see {@link PathSlashes#stripOneTrailing}).
      *
-     * @param route     the selected route
-     * @param canonical the request's canonical path
-     * @return the remainder below the route's match key, empty for an exact route
+     * @param route   the selected route
+     * @param request the request the route was selected for
+     * @return the decoded remainder below the route's match key, empty for an exact route
+     * @throws IllegalStateException when no canonical path was resolved
      */
-    public static String remainderAfterMatchKey(Route route, String canonical) {
+    public static String remainderAfterMatchKey(Route route, PipelineRequest request) {
+        String canonical = requireCanonicalPath(request);
         if (route.matcher().isExact()) {
             return "";
         }
-        String prefix = PathSlashes.stripOneTrailing(route.matcher().matchKey());
+        String prefix = strippedPrefix(route);
         return canonical.length() >= prefix.length() ? canonical.substring(prefix.length()) : "";
+    }
+
+    /**
+     * The part of the canonical path below the selected route's match key in its wire form — the
+     * remainder the HTTP, gRPC and WebSocket dispatch paths append to the upstream base path. It names
+     * the same segments as {@link #remainderAfterMatchKey}, percent-encoded.
+     * <p>
+     * The match key is a decoded path, so it is stripped by walking the wire form beside it: an escape
+     * in the wire form stands for one UTF-8 byte of a character of the key, and every other character
+     * stands for itself. The walk is exact because the security filter built the wire form from the
+     * decoded path one character at a time.
+     *
+     * @param route   the selected route
+     * @param request the request the route was selected for
+     * @return the percent-encoded remainder below the route's match key, empty for an exact route
+     * @throws IllegalStateException when no canonical path was resolved
+     */
+    public static String wireRemainderAfterMatchKey(Route route, PipelineRequest request) {
+        String wire = request.wirePath();
+        if (wire == null) {
+            throw new IllegalStateException("Route dispatch requires the canonical path resolved at stage 1");
+        }
+        if (route.matcher().isExact()) {
+            return "";
+        }
+        String prefix = strippedPrefix(route);
+        int position = 0;
+        int index = 0;
+        while (index < prefix.length() && position < wire.length()) {
+            int codePoint = prefix.codePointAt(index);
+            index += Character.charCount(codePoint);
+            position += wire.charAt(position) == '%'
+                    ? ESCAPE_LENGTH * Character.toString(codePoint).getBytes(StandardCharsets.UTF_8).length
+                    : Character.charCount(codePoint);
+        }
+        return position < wire.length() ? wire.substring(position) : "";
+    }
+
+    private static String strippedPrefix(Route route) {
+        return PathSlashes.stripOneTrailing(route.matcher().matchKey());
     }
 
     /**
