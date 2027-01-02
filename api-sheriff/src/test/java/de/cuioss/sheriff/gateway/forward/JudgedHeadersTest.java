@@ -18,9 +18,9 @@ package de.cuioss.sheriff.gateway.forward;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.List;
-
-
 import java.util.Locale;
+
+
 import de.cuioss.sheriff.gateway.config.model.MatchConfig;
 import de.cuioss.sheriff.gateway.config.model.MatchConfig.HeaderMatcher;
 import de.cuioss.sheriff.gateway.config.model.ResolvedUpstream;

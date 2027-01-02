@@ -377,7 +377,7 @@ Four rules hold for what steps 1 to 3 take from the client.
   upstream never receives a value route selection did not see. Another spelling of such a name
   (`X_Api_Version` for `X-Api-Version`) does not cross, since an upstream that folds `_` to `-` reads it as
   the same header. For the same reason two `match.headers` names that differ only in `-` and `_`, in
-  one route or in two, fail the boot, and so does one that differs so from one of the four fixed names
+  one route or in two, fail the boot, and so does one that differs so from one of the four fixed names,
   from `Sec-WebSocket-Protocol` or from a header of the protocol set. `Cookie` is rebuilt from the pairs of its first line that the route's `cookies`
   block admits.
 * *A client header that is another spelling of a `set_headers` name does not cross.* `_` and `-`
