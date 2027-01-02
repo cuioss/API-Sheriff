@@ -254,7 +254,9 @@ final class UpstreamConnectionRetirement {
      * Resets {@code request} and counts the reset on its connection. Of several threads that reset one
      * request, the first counts and sends it and the others do nothing: a second send between the count and the
      * send of the first would make that one fail and take its count back. A request whose exchange has ended
-     * is not counted, since no reset is sent for it.
+     * is not counted, since no reset is sent for it. Where it was taken for the last reset its connection was
+     * allowed, the connection stays retired all the same, one reset early: that costs a reconnect, and a
+     * retirement is never undone.
      *
      * @param request the upstream request to reset
      */

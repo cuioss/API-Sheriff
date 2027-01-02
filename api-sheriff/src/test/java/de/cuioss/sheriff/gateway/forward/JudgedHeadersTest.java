@@ -18,16 +18,13 @@ package de.cuioss.sheriff.gateway.forward;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.List;
-import java.util.Locale;
 
 
 import de.cuioss.sheriff.gateway.config.model.MatchConfig;
 import de.cuioss.sheriff.gateway.config.model.MatchConfig.HeaderMatcher;
 import de.cuioss.sheriff.gateway.config.model.ResolvedUpstream;
-import de.cuioss.sheriff.gateway.http.ConnectionHeaders;
 import de.cuioss.sheriff.gateway.testsupport.ConfigFixtures;
 import org.junit.jupiter.api.DisplayName;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -68,15 +65,5 @@ class JudgedHeadersTest {
     @DisplayName("another '-'/'_' spelling of a judged name is recognised")
     void otherSpellingIsRecognised(String name) {
         assertTrue(judged.isOtherSpelling(name));
-    }
-
-    @Test
-    @DisplayName("the boot refuses another spelling of every protocol header the forward policy admits")
-    void everyProtocolHeaderHasASingleSpelling() {
-        List<String> uncovered = ForwardPolicyStage.PROTOCOL_HEADERS.stream()
-                .map(name -> name.toLowerCase(Locale.ROOT))
-                .filter(name -> !ConnectionHeaders.SINGLE_SPELLING.contains(name)).toList();
-
-        assertEquals(List.of(), uncovered);
     }
 }

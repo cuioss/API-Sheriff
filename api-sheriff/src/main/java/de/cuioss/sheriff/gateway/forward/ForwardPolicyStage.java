@@ -249,9 +249,7 @@ public final class ForwardPolicyStage {
      * and no operator should have to enumerate. Why the three preconditions sit here rather than in
      * the gated tier is explained on {@link #CONDITIONAL_HEADERS}.
      */
-    static final List<String> UNCONDITIONAL_PROTOCOL_HEADERS = List.of(
-            "Accept", "Accept-Encoding", "Accept-Language", "Content-Type", "Range", "If-Range",
-            "If-Match", "If-Unmodified-Since");
+    static final List<String> UNCONDITIONAL_PROTOCOL_HEADERS = ConnectionHeaders.UNCONDITIONAL_PROTOCOL;
 
     /**
      * The protocol-set tier gated by {@code not_modified} — the two RFC 9110 §13 validators whose
@@ -283,7 +281,7 @@ public final class ForwardPolicyStage {
      * {@code Range} on its own, so an origin whose representation has changed answers a resumed
      * download with a {@code 206} slice of the newer version instead of the full {@code 200}.
      */
-    static final List<String> CONDITIONAL_HEADERS = List.of("If-None-Match", "If-Modified-Since");
+    static final List<String> CONDITIONAL_HEADERS = ConnectionHeaders.CONDITIONAL;
 
     /**
      * The methods on which a failed {@link #CONDITIONAL_HEADERS} validator is answered
