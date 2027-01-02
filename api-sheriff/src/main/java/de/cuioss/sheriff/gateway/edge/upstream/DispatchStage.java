@@ -972,9 +972,9 @@ public final class DispatchStage {
         AtomicReference<@Nullable Boolean> departedAtSettlement = new AtomicReference<>();
         // Whether a body on this client was still arriving when the wait for the connection expired: taken by the
         // failure mapper of the compose below, the moment the expiry is reported, and read by this thread only after
-        // pending settled (see expiredWaitOf). The acquisition carries that one compose and nothing else: a
+        // pending settled (see expiredWaitOf). This chain puts no step of its own ahead of that compose: a
         // connection obtained reaches its success mapper on the request's event loop, before the request is
-        // written, with no listener ahead of it.
+        // written — also from a client that obtains a request again (see UpstreamConnectionRetirement).
         AtomicBoolean bodyArrivingAtExpiry = new AtomicBoolean();
         Future<HttpClientResponse> response = httpClient.request(options)
                 .compose(UpstreamConnectionRetirement.leavingAfter(request -> {

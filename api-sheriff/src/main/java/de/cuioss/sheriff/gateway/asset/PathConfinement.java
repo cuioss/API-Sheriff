@@ -17,6 +17,7 @@ package de.cuioss.sheriff.gateway.asset;
 
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.text.Normalizer;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -60,6 +61,11 @@ import org.jspecify.annotations.Nullable;
  * {@link PathParameterPolicy#ADMIT}. Everything else stays at {@code strict} under both. A parameter on a
  * dot segment ({@code .;x}, {@code ..;x}) is refused under both as well: a server that strips the
  * parameter before it resolves the path reads a dot segment there.
+ * <p>
+ * <strong>A path that the Unicode fold would change is refused.</strong> Under a {@code strict} or
+ * {@code paranoid} gateway the sub-path arrives folded (NFKC) and the fold changes nothing. Under a
+ * {@code lenient} one the route was selected on the unfolded path; serving the folded one would serve the
+ * content of a narrower route, such as {@code /internal}, through the route enclosing it.
  * <p>
  * Rejecting the whole class — not one spelling — is deliberate: the confinement is
  * the sole gate, so a single missed encoding is a traversal. The adversarial test
@@ -144,10 +150,23 @@ public final class PathConfinement {
         }
         try {
             return pathValidator.validateDecodedPath("/" + PathSlashes.stripLeading(requestSubPath))
+                    .filter(_ -> isUnicodeNormalized(requestSubPath))
                     .filter(this::withoutParameterOnDotSegment);
         } catch (UrlSecurityException _) {
             return Optional.empty();
         }
+    }
+
+    /**
+     * Refuses, and counts, a path the Unicode fold of the {@code strict} policy changes: the gateway selected
+     * the route, and judged the request, on the path as it stands here.
+     */
+    private boolean isUnicodeNormalized(String subPath) {
+        if (Normalizer.isNormalized(subPath, Normalizer.Form.NFKC)) {
+            return true;
+        }
+        eventCounter.increment(UrlSecurityFailureType.UNICODE_NORMALIZATION_CHANGED);
+        return false;
     }
 
     /** Refuses, and counts as a traversal, a path one of whose segments is {@code .} or {@code ..} up to its {@code ;}. */

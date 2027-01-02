@@ -1608,9 +1608,9 @@ class WebSocketRelayStageTest {
             NetServer upstream = startHandshakeAnsweringUpstream(false);
             HttpServer relayServer = startAllowAllRelayServer(upstream.actualPort());
             try {
+                Future<WebSocket> upgrade = wsClient.connect(relayOnlyOptions(relayServer.actualPort()));
                 ExecutionException failure = assertThrows(ExecutionException.class,
-                        () -> Awaits.connect(wsClient.connect(relayOnlyOptions(relayServer.actualPort())),
-                                "the refused WebSocket upgrade against the relay server"));
+                        () -> Awaits.connect(upgrade, "the refused WebSocket upgrade against the relay server"));
 
                 UpgradeRejectedException rejected = assertInstanceOf(UpgradeRejectedException.class,
                         failure.getCause());
@@ -1714,9 +1714,9 @@ class WebSocketRelayStageTest {
                 vertx.createHttpServer().requestHandler(router).listen(0, LoopbackHost.ADDRESS),
                 "the relay server to start listening");
         try {
+            Future<WebSocket> upgrade = wsClient.connect(relayOnlyOptions(relayServer.actualPort()));
             ExecutionException failure = assertThrows(ExecutionException.class,
-                    () -> Awaits.connect(wsClient.connect(relayOnlyOptions(relayServer.actualPort())),
-                            "the answer to an upgrade whose upstream URI does not parse"));
+                    () -> Awaits.connect(upgrade, "the answer to an upgrade whose upstream URI does not parse"));
 
             assertEquals(502, assertInstanceOf(UpgradeRejectedException.class, failure.getCause()).getStatus());
             Awaits.connect(released, "the admission permit to return");

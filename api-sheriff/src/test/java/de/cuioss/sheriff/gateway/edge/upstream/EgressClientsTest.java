@@ -432,7 +432,7 @@ class EgressClientsTest {
         @ParameterizedTest(name = "{0} cancelled calls on {1} connections")
         @CsvSource({"99, 1", "100, 1", "101, 2", "250, 3"})
         @DisplayName("calls cancelled one after the other move to a further HTTP/2 connection at the reset bound")
-        void callsCancelledInSequenceResetOnOneConnection(int cancelledCalls, int expectedConnections)
+        void callsCancelledInSequenceLeaveTheConnectionAtTheBound(int cancelledCalls, int expectedConnections)
                 throws Exception {
             // Arrange — an upstream that answers nobody, and counts the resets each connection is sent
             Map<HttpConnection, AtomicInteger> connections = new ConcurrentHashMap<>();

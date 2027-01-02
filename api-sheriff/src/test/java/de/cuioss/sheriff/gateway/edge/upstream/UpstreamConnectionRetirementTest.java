@@ -22,12 +22,15 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 
+import java.util.concurrent.atomic.AtomicReference;
 import de.cuioss.sheriff.gateway.testsupport.Awaits;
 import de.cuioss.sheriff.gateway.testsupport.LoopbackHost;
+import io.vertx.core.Context;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
@@ -41,6 +44,7 @@ import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.HttpVersion;
 import io.vertx.core.http.RequestOptions;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -147,6 +151,47 @@ class UpstreamConnectionRetirementTest {
                 () -> assertTrue(waiting, "a request obtained after the retirement is not given the connection"),
                 () -> assertNotSame(leased.connection(), again.connection()),
                 () -> assertEquals("answered", body(sendEnded(again))));
+    }
+
+    @Test
+    @DisplayName("a request obtained again reaches its send on the context its answer arrives on")
+    void obtainsAgainOnTheContextOfTheRequest() throws Exception {
+        clientRetiringAtMost(1);
+        HttpClientRequest leased = acquire(ANSWERED);
+        cancel(LIMIT);
+        AtomicReference<@Nullable Context> sending = new AtomicReference<>();
+        AtomicReference<@Nullable Context> answering = new AtomicReference<>();
+        Future<Buffer> again = client.request(options(ANSWERED))
+                .compose(UpstreamConnectionRetirement.leavingAfter(request -> {
+                    sending.set(Vertx.currentContext());
+                    return request.send().compose(answer -> {
+                        answering.set(Vertx.currentContext());
+                        return answer.body();
+                    });
+                }));
+
+        sendEnded(leased);
+
+        assertEquals("answered", body(again));
+        assertAll(
+                () -> assertNotNull(sending.get()),
+                () -> assertSame(sending.get(), answering.get(),
+                        "a pause registered by the send therefore precedes the answer"));
+    }
+
+    @Test
+    @DisplayName("the wait for a connection in place of a retired one ends with the connect timeout of the call")
+    void boundsTheWaitForAnotherConnection() throws Exception {
+        clientRetiringAtMost(1);
+        HttpClientRequest leased = acquire(ANSWERED);
+        cancel(LIMIT);
+
+        Future<HttpClientRequest> waiting = client.request(options(ANSWERED).setConnectTimeout(200));
+
+        ExecutionException expired = assertThrows(ExecutionException.class,
+                () -> Awaits.connect(waiting, "the wait to end"));
+        assertInstanceOf(TimeoutException.class, expired.getCause());
+        assertEquals("answered", body(sendEnded(leased)), "the call on the retired connection is not affected");
     }
 
     @Test

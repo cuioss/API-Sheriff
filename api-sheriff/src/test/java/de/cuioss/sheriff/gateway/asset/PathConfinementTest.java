@@ -198,7 +198,7 @@ class PathConfinementTest {
 
     @ParameterizedTest(name = "{0}")
     @ValueSource(strings = {"..;/secret.txt", "a/..;/b", "a/.;x/b", "a/..;x=1/b", ".;x", "a\\b", "a/%2e%2e/b", "a%2Fb",
-            "a?b", "a#b", "a\0b"})
+            "a?b", "a#b", "a\0b", "ｉnternal/x", "ﬁle.js"})
     @DisplayName("Every other refusal is the same under both policies, and counted")
     void everyOtherRefusalStays(String subPath) throws Exception {
         assertAll("refused whatever the path-parameter policy",

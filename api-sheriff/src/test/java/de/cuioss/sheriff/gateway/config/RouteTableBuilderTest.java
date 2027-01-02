@@ -372,6 +372,24 @@ class RouteTableBuilderTest {
 
         @ParameterizedTest(name = "alias base ''{0}'' + upstream.path ''{1}''")
         @CsvSource({
+                "/a%20b, 50% off, /a%20b/50%25%20off",
+                "/a%20b, x y, /a%20b/x%20y",
+                "/a b, c%20d, /a%20b/c%20d"
+        })
+        @DisplayName("Should percent-encode the alias base path and upstream.path each on its own")
+        void shouldEncodeEachPartOnItsOwn(String aliasBasePath, String upstreamPath, String expected) {
+            EndpointConfig endpoint = openEndpointSeed("httpbin", "UPSTREAM")
+                    .routes(List.of(routeWithUpstreamPath("httpbin-graphql", "/graphql", upstreamPath)))
+                    .build();
+
+            RouteTable table = builder.build(validGateway().build(), List.of(endpoint),
+                    topologyWithBasePath("UPSTREAM", aliasBasePath));
+
+            assertEquals(expected, find(table, "httpbin-graphql").upstream().basePath());
+        }
+
+        @ParameterizedTest(name = "alias base ''{0}'' + upstream.path ''{1}''")
+        @CsvSource({
                 "/anything, graphql",
                 "/anything/, /graphql",
                 "/anything/, graphql",

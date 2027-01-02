@@ -30,7 +30,7 @@ import java.util.Objects;
  * The base path is held in its wire form, percent-encoded, because every consumer puts it on a
  * request line or compares it with the raw path of an upstream {@code Location}. An escape the
  * operator wrote is kept; a character that cannot stand in a URI path — a space, a non-ASCII
- * letter, a {@code %} that starts no escape — is percent-encoded here, once, at boot. A request
+ * letter, a {@code ?}, a {@code #}, a {@code %} that starts no escape — is percent-encoded here, once, at boot. A request
  * target built from it is therefore always a valid URI.
  *
  * @param scheme   the URL scheme (e.g. {@code https})
@@ -60,13 +60,17 @@ public record ResolvedUpstream(String scheme, String host, int port, String base
     /**
      * Percent-encodes what cannot stand in a URI path and keeps every escape already there. A value
      * that is a well-formed path keeps its escapes; one that is not has every {@code %} of it read as
-     * a literal percent sign, since no reading of a malformed escape is the right one.
+     * a literal percent sign, since no reading of a malformed escape is the right one. Two paths to be
+     * joined are therefore each encoded before the join, never after it.
+     *
+     * @param path a path, or a part of one, as the operator wrote it
+     * @return the wire form, which this method leaves as it is
      */
-    private static String wireForm(String path) {
+    public static String wireForm(String path) {
         String origin = PARSE_ORIGIN + (path.startsWith("/") ? "" : "/");
         String encoded;
         try {
-            encoded = new URI(origin + path).toASCIIString();
+            encoded = new URI(origin + path.replace("?", "%3F").replace("#", "%23")).toASCIIString();
         } catch (URISyntaxException _) {
             encoded = quoted(origin.substring(PARSE_ORIGIN.length()) + path);
         }

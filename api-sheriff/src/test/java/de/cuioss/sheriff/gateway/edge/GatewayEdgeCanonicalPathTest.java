@@ -399,6 +399,28 @@ class GatewayEdgeCanonicalPathTest {
                     () -> assertEquals(List.of("/cdn%20root/app;v=1.js"), upstreamTargets));
         }
 
+        @Test
+        @DisplayName("a lenient gateway serves no path the Unicode fold turns into that of a narrower route")
+        void lenientServesNoFoldedPath() throws Exception {
+            Files.createDirectory(directory.resolve("internal"));
+            file("internal/secret.js");
+            Route assets = directoryAssets().build();
+            Route guarded = ConfigFixtures.route("internal", "/assets/internal")
+                    .asset(ResolvedAsset.directory(directory.resolve("internal").toString(), AccessLevel.PUBLIC,
+                            null, null))
+                    .effectiveAllowedMethods(Set.of(HttpMethod.POST)).build();
+            HttpServer front = startEdge(LENIENT, guarded, assets);
+
+            Response folded = get(front, "/assets/%EF%BD%89nternal/secret.js");
+            Response remote = get(startEdge(LENIENT, upstreamAssets().build()), "/assets/%EF%BD%89nternal/secret.js");
+
+            assertAll("U+FF49 folds to the letter i",
+                    () -> assertEquals(404, folded.status()),
+                    () -> assertFalse(folded.body().contains("secret.js"), folded.body()),
+                    () -> assertEquals(404, remote.status()),
+                    () -> assertEquals(List.of(), upstreamTargets, "the origin is never asked"));
+        }
+
         @ParameterizedTest(name = "gateway {0}, route {1}")
         @CsvSource({"strict,", "strict,lenient", "lenient,strict"})
         @DisplayName("a path parameter is refused on both sources where the gateway or the route refuses it")

@@ -45,6 +45,9 @@ class ResolvedUpstreamTest {
             "/base dir       | /base%20dir",
             "/Jürgen         | /J%C3%BCrgen",
             "/100%           | /100%25",
+            "/a?b            | /a%3Fb",
+            "/a#b%20c        | /a%23b%20c",
+            "/a?b c          | /a%3Fb%20c",
             "/100%/a dir     | /100%25/a%20dir"})
     @DisplayName("an escape is kept, and what cannot stand in a URI path is encoded")
     void holdsTheWireForm(@Nullable String configured, String expected) {

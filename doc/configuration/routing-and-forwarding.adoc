@@ -594,7 +594,9 @@ link:../user/endpoint-routes.adoc#_upstream_path[Endpoint Routes -- Upstream pat
 
 | `path`
 | *Optional.* Appended to the alias base path, joined on exactly one `/` whichever side carries a
-  slash; omitted or blank keeps the base path. The *remainder* is the request path after stripping
+  slash; omitted or blank keeps the base path. A percent-encoded character is kept as written; one
+  that cannot stand in a URI path (a space, a `?`, a `#`, a non-ASCII letter) is percent-encoded. If the value
+  holds a `%` that starts no escape, every `%` of it is taken literally. The *remainder* is the request path after stripping
   the match key (`match.path_prefix`, or the whole `match.path`, whose remainder is empty).
   Example: `/api/orders/42` on `path_prefix: /api/orders`, `upstream.path: /orders`,
   `APP1=https://app1.internal:8443/app1` reaches `https://app1.internal:8443/app1/orders/42`. The query

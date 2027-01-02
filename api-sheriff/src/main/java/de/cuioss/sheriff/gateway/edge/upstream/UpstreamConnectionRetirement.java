@@ -24,11 +24,14 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.WeakHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
 
 
 import de.cuioss.tools.logging.CuiLogger;
+import io.vertx.core.Context;
 import io.vertx.core.Future;
 import io.vertx.core.Promise;
 import io.vertx.core.Vertx;
@@ -99,6 +102,8 @@ final class UpstreamConnectionRetirement {
      */
     private static final Duration UNBOUNDED_DRAIN = Duration.ofDays(365);
 
+    private static final String WAIT_EXPIRED = "The wait for a connection in place of a retired one timed out";
+
     /** How often a request is obtained again because its connection was retired meanwhile. */
     private static final int MAX_ACQUISITIONS = 16;
 
@@ -148,7 +153,14 @@ final class UpstreamConnectionRetirement {
         return new WatchedClient(client);
     }
 
+    /**
+     * Obtains a request on a connection that is not retired. However often it has to be obtained again, the
+     * wait for it is bounded once, by the connect timeout of {@code options}; and every further attempt is made
+     * on the context of the first one, so the caller's next step still runs on the context of the request it is
+     * given — nothing of the answer can arrive before that step returned.
+     */
     private Future<HttpClientRequest> acquire(HttpClient client, RequestOptions options, int attempts) {
+        long startedAt = System.nanoTime();
         return client.request(options).compose(request -> {
             WatchedConnection watched = watchedConnection(request.connection());
             if (watched.enter(request, attempts <= 1)) {
@@ -159,8 +171,37 @@ final class UpstreamConnectionRetirement {
             // reset as an unhandled failure.
             request.exceptionHandler(released -> LOGGER.trace(released, "Request on a retired connection released"));
             request.reset();
-            return watched.outOfUse.future().compose(_ -> acquire(client, options, attempts - 1));
+            return onCurrentContext(within(remaining(options, startedAt), watched.outOfUse.future()))
+                    .compose(_ -> {
+                        long remaining = remaining(options, startedAt);
+                        return remaining == 0 ? Future.failedFuture(new TimeoutException(WAIT_EXPIRED))
+                                : acquire(client, new RequestOptions(options).setConnectTimeout(remaining), attempts - 1);
+                    });
         });
+    }
+
+    /** What is left of the connect timeout of {@code options} in milliseconds; negative when it sets none. */
+    private static long remaining(RequestOptions options, long startedAt) {
+        long timeout = options.getConnectTimeout();
+        return timeout < 0 ? timeout
+                : Math.max(0, timeout - Duration.ofNanos(System.nanoTime() - startedAt).toMillis());
+    }
+
+    private static Future<Void> within(long millis, Future<Void> wait) {
+        if (millis < 0) {
+            return wait;
+        }
+        return millis == 0 ? Future.failedFuture(new TimeoutException(WAIT_EXPIRED))
+                : wait.timeout(millis, TimeUnit.MILLISECONDS);
+    }
+
+    /** {@code future}, completing on the context of the caller whichever thread completes it. */
+    private static Future<Void> onCurrentContext(Future<Void> future) {
+        Context context = Vertx.currentContext();
+        Promise<Void> onContext = Promise.promise();
+        future.onSuccess(_ -> context.runOnContext(_ -> onContext.complete()))
+                .onFailure(failure -> context.runOnContext(_ -> onContext.fail(failure)));
+        return onContext.future();
     }
 
     /** The count of {@code connection}, which starts with the first request obtained on it. */

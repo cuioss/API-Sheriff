@@ -130,7 +130,7 @@ The manifest lists RFC 7239 support as a requirement, and the competitive analys
 
 A setting could select which family the gateway accepts on input, for a proxy that does not manage `X-Forwarded-*`.
 
-*Not implemented.* `cui-http` 3.4 offers the capability: `ForwardedConfig.managedFamilies(..)` restricts the resolver to the families the trusted proxies manage, and `unmanagedHeaderNames()` and `managedHeaderNames()` name the headers to withhold and to keep. The gateway does not adopt it. A `gateway.yaml` key for it would be a claim about a proxy that no request can confirm, and a wrong claim hands the client the client IP, which is the failure the setting is meant to prevent. A deployment fixes the proxy instead: every proxy the gateway could be placed behind can strip or overwrite `X-Forwarded-*`. Until a real deployment shows otherwise, a trusted proxy that does not manage `X-Forwarded-*` is unsupported.
+*Not implemented.* `cui-http` 3.4 offers the capability: `ForwardedResolverConfig.managedFamilies(..)` restricts the resolver to the families the trusted proxies manage, and `unmanagedHeaderNames()` and `managedHeaderNames()` name the headers to withhold and to keep. The gateway does not adopt it. A `gateway.yaml` key for it would be a claim about a proxy that no request can confirm, and a wrong claim hands the client the client IP, which is the failure the setting is meant to prevent. A deployment fixes the proxy instead: every proxy the gateway could be placed behind can strip or overwrite `X-Forwarded-*`. Until a real deployment shows otherwise, a trusted proxy that does not manage `X-Forwarded-*` is unsupported.
 
 === Append to or forward the inbound chain
 

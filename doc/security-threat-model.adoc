@@ -1641,7 +1641,7 @@ therefore takes a connection out of use once it carried 100 resets within 30 s
 (`UpstreamConnectionRetirement`): the next call goes to another connection, the calls in flight on the
 retired one run to their end, and the connection closes with the last of them. Retired connections still
 open are bounded by `edge_hardening.admission_cap`, never below 16; past the bound the calls still open on the one
-retired longest ago are reset. `EgressClientsTest` (`callsCancelledInSequenceResetOnOneConnection`,
+retired longest ago are reset. `EgressClientsTest` (`callsCancelledInSequenceLeaveTheConnectionAtTheBound`,
 `streamsPastTheBoundUseAFurtherConnection`), `UpstreamConnectionRetirementTest` and, over a live edge,
 `GatewayEdgeUpstreamResetTest` pin it.
 
@@ -3359,7 +3359,7 @@ cacheability of the answers it authors, and the path forms it lets through:
   included (<<bff-21>>); a portal page rendered for a session and every error page (<<html-03>>).
   A cache that follows a cache-targeted field does not read `Cache-Control`, so the gateway
   removes those fields (`CDN-Cache-Control` and the other RFC 9213 fields, `Surrogate-Control`,
-  `Edge-Control`) from every response it writes that `no-store` on: a relayed HTTP or gRPC response it sets a cookie
+  `Edge-Control`) and the freshness fields `Expires`, `Age` and `X-Accel-Expires` from every response it writes that `no-store` on: a relayed HTTP or gRPC response it sets a cookie
   on, its trailers included (`ResponseStage`), and an answer written in place of a failed relay
   (`TerminalDispatch`).
 

@@ -929,7 +929,9 @@ resolves to both admit it, for `source: directory` and `source: upstream` alike.
 then looks for a file whose name contains the `;`, and an upstream source requests the path with the
 parameter. Every other refusal of that check stays at `strict` whatever the profile. A parameter
 on a dot segment (`..;/`, `.;x`) is refused under both, because an origin that strips the parameter reads
-a dot segment there.
+a dot segment there. So is a path the Unicode normalization of `strict` would change (a full-width
+letter, a ligature): the route was selected without that step, and serving the normalized path could
+serve what a narrower route protects.
 
 *The consequence.* A back end that strips path parameters before it resolves a path -- Servlet
 containers do -- serves `/admin` for `/admin;x`. The gateway matched another path, so the request
